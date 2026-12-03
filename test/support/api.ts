@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import type { LightMyRequestResponse } from 'fastify';
 import { createApp } from '../../src/bootstrap.js';
+import { createRegistrationInvite } from '../../src/operator/commands.js';
 import type { Clock } from '../../src/platform/clock.js';
 import { parseConfig, type AppConfig } from '../../src/platform/config/env.schema.js';
 import { createTestDatabase, type TestDatabase } from './test-db.js';
@@ -54,6 +55,9 @@ export interface Api {
     url: string,
     options?: { body?: unknown; token?: string; ip?: string; headers?: Record<string, string> },
   ): Promise<LightMyRequestResponse>;
+  /** Issues a registration code the way an operator does (through the audited command). */
+  registrationCode(options?: { email?: string; days?: number }): Promise<string>;
+  /** Registers a business; issues a registration code first unless `registrationCode` is given. */
   register(overrides?: Record<string, unknown>): Promise<Tenant>;
   /** Owner (or manager) creates an invite and the invitee accepts it; returns the new session. */
   addStaff(
@@ -119,8 +123,27 @@ export async function startApi(options: StartOptions = {}): Promise<Api> {
     clock,
     config,
     call,
+    async registrationCode(options = {}) {
+      const client = await db.ownerClient();
+      try {
+        const created = await createRegistrationInvite(
+          { client, operator: 'test-operator@test-host', now: () => clock.now() },
+          {
+            note: 'integration test',
+            reason: 'test fixture',
+            days: options.days ?? 14,
+            ...(options.email === undefined ? {} : { email: options.email }),
+          },
+        );
+        return created.code;
+      } finally {
+        await client.end();
+      }
+    },
     async register(overrides = {}) {
       const email = (overrides.email as string | undefined) ?? uniqueEmail('owner');
+      const registrationCode =
+        'registrationCode' in overrides ? overrides.registrationCode : await api.registrationCode();
       const res = await call('POST', '/auth/register', {
         body: {
           businessName: 'Mama Put Foods',
@@ -129,6 +152,7 @@ export async function startApi(options: StartOptions = {}): Promise<Api> {
           ownerName: 'Ada Okafor',
           email,
           password: STRONG_PASSWORD,
+          registrationCode,
           ...overrides,
         },
       });

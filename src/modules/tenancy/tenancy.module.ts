@@ -3,6 +3,7 @@ import { AuthModule } from '../auth/auth.module.js';
 import { InviteService } from './invite.service.js';
 import { OnboardingService } from './onboarding.service.js';
 import { ProfileService } from './profile.service.js';
+import { RegistrationInviteService } from './registration-invite.service.js';
 import { StaffService } from './staff.service.js';
 import {
   InviteController,
@@ -15,6 +16,12 @@ import {
 @Module({
   imports: [AuthModule],
   controllers: [OnboardingController, MeController, InviteController, StaffController],
-  providers: [OnboardingService, InviteService, StaffService, ProfileService],
+  providers: [
+    OnboardingService,
+    InviteService,
+    StaffService,
+    ProfileService,
+    RegistrationInviteService,
+  ],
 })
 export class TenancyModule {}

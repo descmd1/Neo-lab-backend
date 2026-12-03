@@ -90,3 +90,23 @@ describe('AttemptLimiter', () => {
     expect(limiter.isLimited('key-9999', 1)).toBe(true); // retained
   });
 });
+
+describe('AttemptLimiter.count and lastEventAt', () => {
+  it('report the events inside the window and the time of the latest', () => {
+    const clock = new TestClock();
+    const limiter = new AttemptLimiter(clock, WINDOW);
+    expect(limiter.count('k')).toBe(0);
+    expect(limiter.lastEventAt('k')).toBeUndefined();
+    const t0 = clock.now().getTime();
+    limiter.record('k');
+    clock.advance(10_000);
+    limiter.record('k');
+    expect(limiter.count('k')).toBe(2);
+    expect(limiter.lastEventAt('k')).toBe(t0 + 10_000);
+    clock.advance(WINDOW - 5_000); // the first event is now outside the window
+    expect(limiter.count('k')).toBe(1);
+    clock.advance(10_000);
+    expect(limiter.count('k')).toBe(0);
+    expect(limiter.lastEventAt('k')).toBeUndefined();
+  });
+});

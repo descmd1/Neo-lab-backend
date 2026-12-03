@@ -1,94 +1,69 @@
 # Handoff
 
-Last updated: 2026-12-03 · Phase: **Prompt 3 review (BE-04, BE-05, BE-06 implemented)** · State: **Prompt 3 pushed to `origin/staging`, CI green for `f9b0046`; Prompt 4 not started; awaiting your decisions**
+Last updated: 2026-12-03 · Phase: **Prompt 3 follow-up: confirmed decisions applied (invite-only registration, operator recovery, progressive delay)** · State: **implemented and verified locally; commit and CI status in "Git and CI" below; Prompt 4 not started; awaiting your review**
 
-## Completed
+## Where Prompt 3 stands
 
-- **BE-04 authentication and onboarding:** `POST /auth/register` (creates business, owner, device and first session in one tenant transaction), `/auth/login` (email or E.164 phone plus password), `/auth/refresh` (single-use rotating refresh token, reuse revokes the session), `/auth/logout`, `/auth/change-password`, `/auth/reset-password`, `GET /me`. Argon2id (Node `crypto.argon2`), HS256 access tokens with no role claim, sessions with an absolute lifetime, per-device sessions, sign-in rate limiting.
-- **BE-05 RBAC (D-012 preserved):** one permission table in code. Owner and Manager are identical except managing Managers (Owner only). Attendant: sell, record spoilage, enter counts. Global default-deny guard, role read from PostgreSQL on every request, cost-redaction interceptor, route x role matrix test over every discovered route.
-- **BE-06 staff and invites:** `POST/GET /staff/invites`, `DELETE /staff/invites/:id`, `POST /auth/accept-invite`, `GET /staff`, `PATCH /staff/:id` (rename, role, deactivate/reactivate), `POST /staff/:id/reset-code`. Invites expire, are single-use under a row lock, can be revoked, and cannot create an owner.
-- **SECURITY DEFINER login lookup and RLS (the area you asked me to watch):** migration `0003_identity_access` adds trigger-maintained `login_identity` (no runtime privileges) and `auth_resolve_login(text)` (fixed `search_path`, returns two ids, EXECUTE only for the runtime role). All five new tenant tables (`auth_session`, `refresh_token`, `invite`, `password_reset`, `audit_log`) have forced RLS and composite tenant foreign keys. Tested with a non-superuser, non-BYPASSRLS schema owner. Details: ARCHITECTURE section 7, D-034.
-- Audit log (append-only) for registration, invites, staff changes, reset codes, password changes, refresh reuse and denied privilege escalation (D-037).
-- OpenAPI and TypeScript client regenerated (15 paths, bearer scheme, documented errors). `.env.example` has the new `AUTH_*` placeholders (no real secrets). README and `engines` say Node >= 24.7 (D-031).
-- **Not touched:** frontend, P1 features (BE-24..27), `main`, any deployment. No catalogue, inventory, sync, alerts or reports code was written.
+- **BE-04, BE-05, BE-06** (authentication, RBAC, staff invites) were delivered earlier (commit `f9b0046`, CI green). This follow-up applies your seven directions on top. Nothing about Prompt 4 has been started. No frontend change, no P1 feature, nothing on `main`, nothing deployed.
 
-## Verification (this machine, 2026-12-03, Git Bash, pnpm 9.15.9, Node 26.13 host; PostgreSQL 17 in Docker on 127.0.0.1:54329)
+## Tenant model (D-041, as you stated it)
 
-| Command                                                                    | Result                                                                                                                                |
-| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm format:check`                                                        | pass                                                                                                                                  |
-| `pnpm lint`                                                                | pass, 0 errors (first run found 20 in new test files; all fixed, none suppressed)                                                     |
-| `pnpm typecheck`                                                           | pass                                                                                                                                  |
-| `pnpm build`                                                               | pass                                                                                                                                  |
-| `pnpm test:unit`                                                           | **17 files, 357 tests passed**                                                                                                        |
-| `pnpm test:integration` (real PostgreSQL, one throwaway database per file) | **12 files, 370 tests passed**; 0 leftover `afro_test_*` databases                                                                    |
-| `node dist/scripts/generate-openapi.js --check`, `pnpm client:check`       | both "up to date"                                                                                                                     |
-| `migrate.js status / up / status / down 3 / up` on an empty database       | 3 pending, then 3 applied, none pending, 3 reverted, 3 re-applied; 17 tables with RLS enabled and forced; database dropped afterwards |
+Many independent businesses, isolated in PostgreSQL (forced row-level security, composite tenant keys) and in the backend (one business per request transaction). Each business has **exactly one Owner**, created with the business when it registers; any number of Managers and Attendants. Owner and Manager have the same operational permissions; **only the Owner adds or removes Managers**. A Manager cannot promote anyone (including themselves) to Manager, cannot change anyone's role, cannot touch the Owner. Nobody changes their own role. Ownership transfer is not decided and not built.
 
-Also run: `docker build -t afro-inventory-backend:local .` built; `gitleaks dir` (Docker image) found one false positive, the fake production secret in `env.schema.test.ts`, replaced by an obviously synthetic value, then reported no leaks.
+## What changed in this follow-up
 
-**GitHub Actions (confirmed from the API):** https://github.com/descmd1/Neo-lab-backend/actions/runs/47156140605, branch `staging`, commit `f9b00467061e44d92df02c6acd557c4f2f2295b1`, `completed` / `success` in about 88 s. Every step succeeded: install, format, lint, type-check, unit tests, integration tests against the PostgreSQL service container, build, OpenAPI up to date, client up to date, Docker image builds. The CI test totals were not read from the logs.
+1. **Invite-only registration (direction 1, D-039/D-042).** `POST /auth/register` now needs a `registrationCode` issued by an operator. Checked before anything else (so a stranger learns nothing, not even whether an email exists), spent atomically with the sign-up. Migration `0004` adds `registration_invite` (global, hashes only; the application can read state and mark used, nothing else). Structured so public registration with email verification can replace `RegistrationInviteService` later.
+2. **Owner recovery by an audited operator command (direction 2, D-035/D-043).** `operator owner-reset` issues a one-time code; the Owner chooses their own password; every device is signed out; operator never sees the password. Also `operator registration-invite create|list|revoke`. Every command is one transaction with its audit row (`operator_audit`, append-only), needs a written reason. Procedure and security implications: **`OPERATOR_RUNBOOK.md`**.
+3. **Rate limiting (direction 3, D-030).** Kept in memory for the single-instance pilot, **with the requirement documented that Redis- or PostgreSQL-backed limiting must exist before horizontal scaling**.
+4. **Progressive delays (direction 4, D-044).** Replaced the hard 15-minute lock-out (which let a stranger lock the real owner out) with per-account-and-address delays of 30 s doubling to the 15-minute window, an account-wide limit that slows only unfamiliar addresses, and an unchanged per-address cap. Also fixed a latent bug: password-change failures of different people shared one bucket.
+5. **Refresh tokens (direction 5, D-032).** Strict single-use retained; no code change.
+6. **Attendant restrictions (direction 6, D-012 note 1).** Retained; documented in the new **`PERMISSIONS_MATRIX.md`** (rows marked "Pilot restriction"); a unit test keeps that page identical to the code.
+7. **Numeric defaults, D-031, D-033 to D-038 (direction 7).** Not approved by me. Every exact value, its purpose and implications are tabulated in DECISION_LOG ("Numeric defaults and design values"), each marked implemented, pending your approval.
 
-For comparison, Prompt 2 had 84 unit and 73 integration tests. These are **local** counts. The CI totals for this commit are not known until GitHub runs it.
+**D-011 and D-012 are unchanged in substance.** D-011 is refined only by your own directions 1 and 2 (explained in DECISION_LOG). D-012's permissions are identical; its note 1 is now marked retained for the pilot.
 
-**Mutation sanity checks** (temporarily broken, tests confirmed to fail, then restored): invite single-use check removed (2 integration tests fail); manager-management rule made permissive (policy unit tests and 2 integration tests fail); deactivated-user check removed from the guard (**no test failed at first**, so I added one that sets the status directly in the database; it now fails under the mutation).
+## Approved decisions
 
-**Bugs the tests caught while building (fixed, not skipped):** a manager deactivating themselves was logged as a privilege escalation (policy reordered); stale OpenAPI assertions and drift; production config needed the new JWT secret; non-hex test hashes tripped a CHECK before the intended one; identical fake-clock timestamps made audit assertions flaky (now match by actor).
+D-011 (with the two refinements above), D-012 (with corrections; note 1 retained for the pilot), D-041 (tenant model), D-039 (invite-only registration), D-035 (manual owner recovery by operator command), D-030 (in-memory limiting for one instance; Redis/PostgreSQL before scaling), D-032 (strict single-use refresh), direction 4 (progressive delays instead of lock-out), D-010 and the earlier approved set (D-002, D-004, D-006, D-007, D-009, and the blanket approvals listed in DECISION_LOG).
 
-## Files changed
+## Decisions still requiring your approval
 
-New: `migrations/0003_identity_access.{up,down}.sql`; `src/modules/auth/**`, `src/modules/tenancy/**`; `src/platform/clock.ts`, `src/platform/http/access.ts`, `src/platform/http/api-errors.ts`; unit tests beside the code; `test/integration/{auth,sessions,staff,rbac,isolation,login-lookup,identity-schema}.test.ts`; `test/support/{api,routes}.ts`. Modified: `package.json` (adds `jose`; engines), `pnpm-lock.yaml`, `src/app.module.ts`, `src/bootstrap.ts`, platform config/database/http/logging files, `.env.example`, `README.md`, `openapi/openapi.json`, `clients/typescript/schema.d.ts`, existing migration/config/openapi tests, and `docs/engineering/*`.
+1. **D-013** erasure and retention: **Open.** Nothing built.
+2. **D-018** hosting, secrets, backups, deploy: **Open.** Nothing built.
+3. **D-044** progressive-delay design and thresholds (5 per address, 50 per account, 30 per address overall, 30 s doubling, 30-day familiar-address memory).
+4. **D-042 and D-043** designs: registration code life (14 days), email binding default, the owner-recovery verification checklist (my suggestion, not enforceable), two-person rule (not built), recovery code life (24 h).
+5. **All numeric defaults** (token, session, invite, reset, registration, limits, Argon2, password policy), **D-031** (Node 24.7+) and **D-033 to D-038**: implemented, not approved.
+6. Open points I did not decide: `Retry-After` header on 429; ownership transfer; email provider (only if you later want self-service reset or public registration); notifying an Owner when a recovery code is issued.
 
-## Approved decisions used
+## Verification (this machine, 2026-12-03, Git Bash, pnpm 9.15.9, Node 26.13 host, PostgreSQL 17 in Docker on 127.0.0.1:54329)
 
-D-011 (approved defaults), D-012 (permission model), D-010 (Kysely, SQL migrations). D-013 and D-018 remain open and nothing depending on them was built.
+| Command                                                                                                                | Result                                                                                                                |
+| ---------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm build`                                                       | all pass, 0 errors                                                                                                    |
+| `pnpm test:unit` (= `vitest run --config vitest.unit.config.ts`)                                                       | **20 files, 390 tests passed**                                                                                        |
+| `pnpm test:integration` (= `vitest run --config vitest.integration.config.ts`; real PostgreSQL, one database per file) | **14 files, 406 tests passed**; 0 leftover `afro_test_*` databases                                                    |
+| `node dist/scripts/generate-openapi.js --check`, `pnpm client:check`                                                   | both up to date                                                                                                       |
+| `migrate.js status / up / status / down 4 / up` on an empty database                                                   | 4 pending, 4 applied, none pending, 4 reverted, 4 re-applied; 17 forced-RLS tables; database dropped                  |
+| Operator CLI against an empty migrated database                                                                        | code is the only stdout; missing reason and unknown email exit 1; audit rows written (checked by hand, not automated) |
+| `docker build -t afro-inventory-backend:local .`                                                                       | exit 0; image contains `dist/scripts/operator.js` and migration 0004                                                  |
+| `gitleaks dir` (Docker image)                                                                                          | no leaks found                                                                                                        |
 
-## Prompt 3 review (2026-12-03, requested before Prompt 4)
+Before this follow-up: 357 unit and 370 integration tests. **Mutation checks** (broken by hand, confirmed to fail, restored): registration spend without the single-use guard fails the race test; owner reset for non-owners fails the refusal test; lock-out keyed by account only fails 8 tests across the unit and integration suites; email binding not enforced fails its test.
 
-### Exact commands and results (re-run during the review, Git Bash, PostgreSQL 17 in Docker on 127.0.0.1:54329)
+Tests added or changed: `registration.test.ts` (18), `operator.test.ts` (13), new progressive-delay block in `auth.test.ts` (5), `rate-limit.service.test.ts`, `registration-code.test.ts`, `permissions-doc.test.ts`, additions to `attempt-limiter`, `env.schema` and `migrations` tests; the harness `api.register()` now obtains a registration code the way an operator does.
 
-| Command                                                                                                                | Result                                                             |
-| ---------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `pnpm test:unit` (= `vitest run --config vitest.unit.config.ts`)                                                       | **17 files, 357 tests passed**                                     |
-| `pnpm test:integration` (= `vitest run --config vitest.integration.config.ts`; real PostgreSQL, one database per file) | **12 files, 370 tests passed**; 0 leftover `afro_test_*` databases |
+## Git and CI
 
-The other commands (format, lint, typecheck, build, OpenAPI and client checks, migrate up/down/up, docker build, gitleaks) are in the table above, from the original Prompt 3 run. The code has not changed since.
+Recorded after the push, below.
 
-### Git and CI
+## Known limits (unchanged unless stated)
 
-- Prompt 3 **is committed and pushed** to `origin/staging`: feature commit `f9b00467061e44d92df02c6acd557c4f2f2295b1`, then docs commit `f2b9153`. Local `HEAD` equals `origin/staging` (`f2b9153`). Nothing on `main`, nothing deployed.
-- GitHub Actions for `f9b0046`: run 47156140605, `completed` / `success`, all steps passed (confirmed from the API). The run for the docs commit `f2b9153` was **not** checked, and the commit made in this review has not been run on GitHub yet.
-
-### Does the Owner/Manager model still match the agreed requirements (D-012)? Yes, with two caveats
-
-I compared `src/modules/auth/rbac/permissions.ts` with every row of the D-012 table. Owner and Manager have identical permissions except `staff.manage_managers` (Owner only). The Attendant has only record sale, spoilage and count entry, never cost, never delete or archive, no reports or exports, no product edits, no staff management, no business settings. A unit test lists all 14 permissions for all three roles against an independently written copy of the table, so a change to the table fails the build. Role and status are read from the database on every request.
-
-Caveats: (1) **only the staff routes exist yet**, so most permissions are enforced by the table but not by any route; they get end-to-end tests when their routes are built. (2) The attendant limits on stock-in, adjustment and count submit are my unconfirmed proposal (D-012 note 1). "Change ownership" is not implemented (D-012 itself puts it out of P0 scope).
-
-### Unresolved decisions and status (full register: DECISION_LOG "Prompt 3 review")
-
-Nothing here was resolved or assumed on your behalf.
-
-| Decision                                                                          | Status                        | Implemented?                                       |
-| --------------------------------------------------------------------------------- | ----------------------------- | -------------------------------------------------- |
-| **D-013** erasure and retention                                                   | **Open** until you approve    | No: nothing built                                  |
-| **D-018** hosting, secrets, backups, deploy                                       | **Open** until you approve    | No: nothing built                                  |
-| **D-035** owner password reset by email (needs an email provider)                 | Open                          | **No.** Manual only, no tool or runbook            |
-| D-012 note 1: attendant limits on stock-in, adjust, count submit                  | Unconfirmed proposal          | Yes, as proposed                                   |
-| **D-039** open registration                                                       | Not yet approved              | Yes, open, IP-limited only                         |
-| **D-030** in-memory rate limiting                                                 | Not yet approved              | Yes, single instance only                          |
-| **D-032** strict single-use refresh, no grace window                              | Not yet approved              | Yes                                                |
-| D-031 Node >= 24.7; D-033 to D-038 design choices; token, invite and limit values | Not yet approved (my choices) | Yes, all configurable by environment where numeric |
-| Ownership transfer                                                                | Not decided                   | No                                                 |
-
-### Security implications you should weigh (details in DECISION_LOG D-040)
-
-- **Open registration:** unlimited spam businesses beyond a per-IP limit; **registering an existing email returns an explicit "already exists" 409, so registration reveals which emails are registered**; unverified emails allow squatting someone else's address.
-- **In-memory rate limiting:** one instance only, resets on restart; the per-account limit is a **temporary lock-out that also blocks the correct password, so anyone who knows an owner's email can keep that account locked out** (I had documented this wrongly as "no lock-out" until this review); per-IP limits are wrong if `TRUST_PROXY` is set wrongly behind a proxy (everyone shares one address, or the address can be forged).
-- **Manual password resets:** an owner who forgets the password needs hand-written SQL from a database-owner, which is unaudited and has no defined identity check, so it is also a social-engineering target; staff reset codes are bearer secrets passed by hand and valid for 24 hours.
-
-Other limits: upgrading an old password hash at login is unit-tested only; the guard and rate-limit service are tested through HTTP; nothing yet stops a future module importing the Kysely instance directly.
+- In-memory rate limiting is single-instance (D-030); scaling out needs Redis or PostgreSQL first.
+- The operator audit is append-only by trigger; a database superuser can still disable triggers. It is evidence, not a lock. No external shipping until hosting (D-018) is decided.
+- The identity check for owner recovery is a human process; the software cannot enforce it. No notification reaches the Owner.
+- The CLI's argument parsing is checked by hand, not by an automated test. Upgrading an old password hash at login is covered only by unit tests of the decision.
+- CI totals are not read from logs; the counts above are local.
 
 ## Exact next step
 
-Stop. Prompt 3 is complete and under review. Wait for your decisions on the table above before **Prompt 4**; nothing of it has been started. Nothing has been merged to `main` or deployed.
+Stop. Wait for your review and your decisions on the "still requiring approval" list. **Prompt 4 has not been started.**

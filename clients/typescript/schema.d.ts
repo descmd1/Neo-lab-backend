@@ -106,8 +106,8 @@ export interface paths {
     readonly get?: never;
     readonly put?: never;
     /**
-     * Create a business and its owner account
-     * @description The owner signs up with an email address and password, and chooses the business currency and time zone. The currency cannot be changed once there is stock history.
+     * Create a business and its owner account (invite-only)
+     * @description Needs a registration code issued by the platform operator. The owner signs up with an email address and password, and chooses the business currency and time zone. The currency cannot be changed once there is stock history. Each business has exactly one owner.
      */
     readonly post: operations['OnboardingController_register'];
     readonly delete?: never;
@@ -507,6 +507,8 @@ export interface components {
        * @description Not trimmed. Rejected if too short, too common or similar to the account.
        */
       readonly password: string;
+      /** @description Registration code issued by the platform operator. Business sign-up is invite-only during the pilot. */
+      readonly registrationCode: string;
       /**
        * @description IANA zone; expiry and daily logic use it.
        * @example Africa/Lagos
@@ -920,6 +922,15 @@ export interface operations {
       };
       /** @description Conflicts with existing data. */
       readonly 409: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description The code has expired or was already used. */
+      readonly 410: {
         headers: {
           readonly [name: string]: unknown;
         };

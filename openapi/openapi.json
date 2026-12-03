@@ -505,6 +505,10 @@
             "minLength": 10,
             "type": "string"
           },
+          "registrationCode": {
+            "description": "Registration code issued by the platform operator. Business sign-up is invite-only during the pilot.",
+            "type": "string"
+          },
           "timezone": {
             "description": "IANA zone; expiry and daily logic use it.",
             "example": "Africa/Lagos",
@@ -512,6 +516,7 @@
           }
         },
         "required": [
+          "registrationCode",
           "businessName",
           "currency",
           "timezone",
@@ -1129,7 +1134,7 @@
     },
     "/auth/register": {
       "post": {
-        "description": "The owner signs up with an email address and password, and chooses the business currency and time zone. The currency cannot be changed once there is stock history.",
+        "description": "Needs a registration code issued by the platform operator. The owner signs up with an email address and password, and chooses the business currency and time zone. The currency cannot be changed once there is stock history. Each business has exactly one owner.",
         "operationId": "OnboardingController_register",
         "parameters": [],
         "requestBody": {
@@ -1173,6 +1178,16 @@
             },
             "description": "Conflicts with existing data."
           },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The code has expired or was already used."
+          },
           "429": {
             "content": {
               "application/json": {
@@ -1184,7 +1199,7 @@
             "description": "Too many attempts. Wait and try again."
           }
         },
-        "summary": "Create a business and its owner account",
+        "summary": "Create a business and its owner account (invite-only)",
         "tags": [
           "auth"
         ]

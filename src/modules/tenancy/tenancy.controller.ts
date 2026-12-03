@@ -50,13 +50,14 @@ export class OnboardingController {
   @Post('register')
   @Public()
   @ApiOperation({
-    summary: 'Create a business and its owner account',
+    summary: 'Create a business and its owner account (invite-only)',
     description:
-      'The owner signs up with an email address and password, and chooses the business currency ' +
-      'and time zone. The currency cannot be changed once there is stock history.',
+      'Needs a registration code issued by the platform operator. The owner signs up with an ' +
+      'email address and password, and chooses the business currency and time zone. The ' +
+      'currency cannot be changed once there is stock history. Each business has exactly one owner.',
   })
   @ApiCreatedResponse({ type: RegisterResponseDto })
-  @ApiErrors(400, 409, 429)
+  @ApiErrors(400, 409, 410, 429)
   register(@Body() dto: RegisterDto, @Ip() ip: string): Promise<RegisterResponseDto> {
     return this.onboarding.register(dto, ip);
   }

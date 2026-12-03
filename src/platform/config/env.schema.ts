@@ -47,7 +47,9 @@ const baseSchema = z.object({
   AUTH_INVITE_TTL_HOURS: intFromString(1, 720).default(72),
   AUTH_RESET_CODE_TTL_HOURS: intFromString(1, 168).default(24),
   AUTH_MAX_FAILED_LOGINS: intFromString(1, 100).default(5),
+  AUTH_MAX_FAILED_LOGINS_PER_ACCOUNT: intFromString(1, 10_000).default(50),
   AUTH_MAX_ATTEMPTS_PER_IP: intFromString(1, 10_000).default(30),
+  AUTH_REGISTRATION_INVITE_TTL_DAYS: intFromString(1, 90).default(14),
   AUTH_ATTEMPT_WINDOW_SECONDS: intFromString(1, 86_400).default(900),
   AUTH_ARGON2_MEMORY_KIB: intFromString(8, 1_048_576).default(19_456),
   AUTH_ARGON2_PASSES: intFromString(1, 20).default(2),
@@ -84,8 +86,13 @@ export interface AuthConfig {
   sessionMaxDays: number;
   inviteTtlHours: number;
   resetCodeTtlHours: number;
+  /** failures per account AND client address before that pair is slowed down */
   maxFailedLogins: number;
+  /** failures per account across all addresses before unfamiliar addresses are slowed down */
+  maxFailedLoginsPerAccount: number;
   maxAttemptsPerIp: number;
+  /** default life of a registration code an operator issues */
+  registrationInviteTtlDays: number;
   attemptWindowSeconds: number;
   argon2: { memoryKiB: number; passes: number; parallelism: number };
 }
@@ -172,6 +179,11 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
   if (e.AUTH_SESSION_MAX_DAYS < e.AUTH_REFRESH_TOKEN_TTL_DAYS) {
     problems.push('AUTH_SESSION_MAX_DAYS: must not be shorter than AUTH_REFRESH_TOKEN_TTL_DAYS');
   }
+  if (e.AUTH_MAX_FAILED_LOGINS_PER_ACCOUNT < e.AUTH_MAX_FAILED_LOGINS) {
+    problems.push(
+      'AUTH_MAX_FAILED_LOGINS_PER_ACCOUNT: must not be lower than AUTH_MAX_FAILED_LOGINS',
+    );
+  }
   if (problems.length > 0) throw new ConfigError(problems);
 
   return {
@@ -205,7 +217,9 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
       inviteTtlHours: e.AUTH_INVITE_TTL_HOURS,
       resetCodeTtlHours: e.AUTH_RESET_CODE_TTL_HOURS,
       maxFailedLogins: e.AUTH_MAX_FAILED_LOGINS,
+      maxFailedLoginsPerAccount: e.AUTH_MAX_FAILED_LOGINS_PER_ACCOUNT,
       maxAttemptsPerIp: e.AUTH_MAX_ATTEMPTS_PER_IP,
+      registrationInviteTtlDays: e.AUTH_REGISTRATION_INVITE_TTL_DAYS,
       attemptWindowSeconds: e.AUTH_ATTEMPT_WINDOW_SECONDS,
       argon2: {
         memoryKiB: e.AUTH_ARGON2_MEMORY_KIB,

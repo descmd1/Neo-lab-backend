@@ -216,10 +216,35 @@ export interface PasswordResetTable {
   business_id: string;
   user_id: string;
   token_hash: string;
-  created_by: string;
+  created_by: string | null;
+  issued_by_operator: Generated<boolean>;
   created_at: Date;
   expires_at: Date;
   used_at: Date | null;
+}
+
+export interface RegistrationInviteTable {
+  id: Generated<string>;
+  token_hash: string;
+  note: string;
+  bound_email: string | null;
+  created_by_operator: string;
+  created_at: Date;
+  expires_at: Date;
+  revoked_at: Date | null;
+  used_at: Date | null;
+  used_business_id: string | null;
+}
+
+export interface OperatorAuditTable {
+  id: Generated<string>;
+  created_at: Date;
+  operator: string;
+  action: string;
+  reason: string;
+  business_id: string | null;
+  target_user_id: string | null;
+  metadata: Generated<Record<string, unknown>>;
 }
 
 export interface AuditLogTable {
@@ -254,4 +279,6 @@ export interface DB {
   invite: InviteTable;
   password_reset: PasswordResetTable;
   audit_log: AuditLogTable;
+  registration_invite: RegistrationInviteTable;
+  operator_audit: OperatorAuditTable;
 }

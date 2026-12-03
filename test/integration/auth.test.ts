@@ -32,6 +32,7 @@ describe('POST /auth/register', () => {
     const email = uniqueEmail('reg');
     const res = await api.call('POST', '/auth/register', {
       body: {
+        registrationCode: await api.registrationCode(),
         businessName: '  Mama Put Foods ',
         currency: 'GHS',
         timezone: 'Africa/Accra',
@@ -121,6 +122,7 @@ describe('POST /auth/register', () => {
     const before = await ownerQuery<{ n: string }>('SELECT count(*)::text AS n FROM business');
     const res = await api.call('POST', '/auth/register', {
       body: {
+        registrationCode: await api.registrationCode(),
         businessName: 'Other',
         currency: 'NGN',
         timezone: 'Africa/Lagos',
@@ -153,6 +155,7 @@ describe('POST /auth/register', () => {
   ])('is a validation error: %s', async (_label, override, field) => {
     const res = await api.call('POST', '/auth/register', {
       body: {
+        registrationCode: await api.registrationCode(),
         businessName: 'Mama Put',
         currency: 'NGN',
         timezone: 'Africa/Lagos',
@@ -175,6 +178,7 @@ describe('POST /auth/register', () => {
   ])('rejects %s with the passwordCommon rule', async (_label, password) => {
     const res = await api.call('POST', '/auth/register', {
       body: {
+        registrationCode: await api.registrationCode(),
         businessName: 'Mama Put',
         currency: 'NGN',
         timezone: 'Africa/Lagos',
@@ -193,6 +197,7 @@ describe('POST /auth/register', () => {
     const email = uniqueEmail('similar');
     const res = await api.call('POST', '/auth/register', {
       body: {
+        registrationCode: await api.registrationCode(),
         businessName: 'Mama Put',
         currency: 'NGN',
         timezone: 'Africa/Lagos',
@@ -413,6 +418,7 @@ describe('brute-force protection', () => {
       await limited.register();
       const res = await limited.call('POST', '/auth/register', {
         body: {
+          registrationCode: await limited.registrationCode(),
           businessName: 'x',
           currency: 'NGN',
           timezone: 'Africa/Lagos',
@@ -489,5 +495,114 @@ describe('POST /auth/change-password', () => {
       [t.businessId],
     );
     expect(rows).toHaveLength(1);
+  });
+});
+
+describe('progressive delay (pilot decision: slow the guesser, not the owner)', () => {
+  const ATTACKER = '203.0.113.9';
+  const OWNER_HOME = '198.51.100.20';
+
+  it('the delay doubles with each further failure and never counts attempts made while locked', async () => {
+    const t = await startApi({ env: { AUTH_MAX_FAILED_LOGINS: '3' } });
+    try {
+      const { email } = await t.register();
+      for (let i = 0; i < 3; i++) {
+        expect((await t.login(email, `wrong-password-${i}x`, ATTACKER)).statusCode).toBe(401);
+      }
+      // locked for 30 s; hammering during the lock must not lengthen it
+      for (let i = 0; i < 10; i++) {
+        expect((await t.login(email, 'wrong-password-hammer', ATTACKER)).statusCode).toBe(429);
+        t.clock.advanceSeconds(1);
+      }
+      t.clock.advanceSeconds(19); // 29 s since the last counted failure
+      expect((await t.login(email, STRONG_PASSWORD, ATTACKER)).statusCode).toBe(429);
+      t.clock.advanceSeconds(1); // 30 s: allowed again
+      expect((await t.login(email, 'wrong-password-4x', ATTACKER)).statusCode).toBe(401);
+      // the fourth failure doubles the delay to 60 s
+      t.clock.advanceSeconds(59);
+      expect((await t.login(email, STRONG_PASSWORD, ATTACKER)).statusCode).toBe(429);
+      t.clock.advanceSeconds(1);
+      expect((await t.login(email, STRONG_PASSWORD, ATTACKER)).statusCode).toBe(200);
+    } finally {
+      await t.close();
+    }
+  });
+
+  it('an attacker at one address cannot lock the owner out from another address', async () => {
+    const t = await startApi({ env: { AUTH_MAX_FAILED_LOGINS: '3' } });
+    try {
+      const { email } = await t.register();
+      for (let i = 0; i < 12; i++) {
+        await t.login(email, `wrong-password-${i}x`, ATTACKER);
+      }
+      expect((await t.login(email, 'wrong-password-more', ATTACKER)).statusCode).toBe(429);
+      // the owner, from their own address, signs in straight away
+      expect((await t.login(email, STRONG_PASSWORD, OWNER_HOME)).statusCode).toBe(200);
+    } finally {
+      await t.close();
+    }
+  });
+
+  it('a distributed attack slows unfamiliar addresses but not an address the owner has used', async () => {
+    const t = await startApi({
+      env: { AUTH_MAX_FAILED_LOGINS: '3', AUTH_MAX_FAILED_LOGINS_PER_ACCOUNT: '6' },
+    });
+    try {
+      const { email } = await t.register();
+      expect((await t.login(email, STRONG_PASSWORD, OWNER_HOME)).statusCode).toBe(200);
+      // six different addresses, one failure each: the account-wide limit is reached
+      for (let i = 1; i <= 6; i++) {
+        expect((await t.login(email, `wrong-password-${i}x`, `192.0.2.${i}`)).statusCode).toBe(401);
+      }
+      // a stranger's address that has never signed in is slowed, even with the right password
+      expect((await t.login(email, STRONG_PASSWORD, '192.0.2.200')).statusCode).toBe(429);
+      // the owner's familiar address still works
+      expect((await t.login(email, STRONG_PASSWORD, OWNER_HOME)).statusCode).toBe(200);
+      // and the slow-down is temporary
+      t.clock.advanceSeconds(30);
+      expect((await t.login(email, STRONG_PASSWORD, '192.0.2.200')).statusCode).toBe(200);
+    } finally {
+      await t.close();
+    }
+  });
+
+  it('an address that signs in successfully has its own failures forgotten', async () => {
+    const t = await startApi({ env: { AUTH_MAX_FAILED_LOGINS: '3' } });
+    try {
+      const { email } = await t.register();
+      await t.login(email, 'wrong-password-1x', OWNER_HOME);
+      await t.login(email, 'wrong-password-2x', OWNER_HOME);
+      expect((await t.login(email, STRONG_PASSWORD, OWNER_HOME)).statusCode).toBe(200);
+      await t.login(email, 'wrong-password-3x', OWNER_HOME);
+      await t.login(email, 'wrong-password-4x', OWNER_HOME);
+      expect((await t.login(email, STRONG_PASSWORD, OWNER_HOME)).statusCode).toBe(200);
+    } finally {
+      await t.close();
+    }
+  });
+
+  it('failures changing one person’s password do not slow anyone else’s password change', async () => {
+    const t = await startApi({ env: { AUTH_MAX_ATTEMPTS_PER_IP: '2' } });
+    try {
+      const a = await t.register();
+      const b = await t.register();
+      for (let i = 0; i < 3; i++) {
+        const res = await t.call('POST', '/auth/change-password', {
+          token: a.owner.accessToken,
+          body: {
+            currentPassword: `wrong-password-${i}x`,
+            newPassword: 'another-long-passphrase-1',
+          },
+        });
+        expect(res.statusCode).toBe(401);
+      }
+      const ok = await t.call('POST', '/auth/change-password', {
+        token: b.owner.accessToken,
+        body: { currentPassword: STRONG_PASSWORD, newPassword: 'another-long-passphrase-2' },
+      });
+      expect(ok.statusCode).toBe(204);
+    } finally {
+      await t.close();
+    }
   });
 });

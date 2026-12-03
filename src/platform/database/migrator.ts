@@ -233,6 +233,11 @@ export async function grantRuntimeRole(client: ClientBase, role: string): Promis
     // the SECURITY DEFINER function auth_resolve_login, never directly
     ['audit_log', 'UPDATE, DELETE, TRUNCATE'],
     ['login_identity', 'ALL'],
+    // operator access (0004): the application can read a registration code's state and mark it
+    // used (column grants below) but never create, extend or delete one; the operator audit is
+    // not reachable from the application at all
+    ['registration_invite', 'ALL'],
+    ['operator_audit', 'ALL'],
   ];
   for (const [table, privileges] of revokes) {
     // stock_event does not exist yet when only the earliest migrations are applied
@@ -242,6 +247,15 @@ export async function grantRuntimeRole(client: ClientBase, role: string): Promis
     if (found.rows[0]?.t !== null && found.rows[0] !== undefined) {
       await client.query(`REVOKE ${privileges} ON ${table} FROM ${r}`);
     }
+  }
+  const registration = await client.query<{ t: string | null }>(
+    `SELECT to_regclass('public.registration_invite') AS t`,
+  );
+  if (registration.rows[0]?.t !== null && registration.rows[0] !== undefined) {
+    await client.query(
+      `GRANT SELECT (id, token_hash, bound_email, expires_at, revoked_at, used_at, used_business_id) ON registration_invite TO ${r}`,
+    );
+    await client.query(`GRANT UPDATE (used_at, used_business_id) ON registration_invite TO ${r}`);
   }
   const resolver = await client.query<{ f: string | null }>(
     `SELECT to_regprocedure('public.auth_resolve_login(text)') AS f`,

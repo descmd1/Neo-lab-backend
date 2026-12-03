@@ -36,6 +36,16 @@ export class AttemptLimiter {
     return this.live(key, this.clock.now().getTime()).length >= max;
   }
 
+  /** Events for the key inside the window. */
+  count(key: string): number {
+    return this.live(key, this.clock.now().getTime()).length;
+  }
+
+  /** Time of the most recent event inside the window, or undefined when there is none. */
+  lastEventAt(key: string): number | undefined {
+    return this.live(key, this.clock.now().getTime()).at(-1);
+  }
+
   /** Forgets a key (called after a successful sign-in). */
   clear(key: string): void {
     this.events.delete(key);

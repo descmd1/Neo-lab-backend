@@ -56,6 +56,11 @@ export class BusinessDto {
 }
 
 export class RegisterDto {
+  @CodeField(
+    'Registration code issued by the platform operator. Business sign-up is invite-only during the pilot.',
+  )
+  registrationCode!: string;
+
   @ApiProperty({ example: 'Mama Put Foods', maxLength: 200 })
   @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()

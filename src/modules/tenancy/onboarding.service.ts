@@ -8,8 +8,12 @@ import { assertPasswordPolicy, PasswordService } from '../auth/password.service.
 import { RateLimitService } from '../auth/rate-limit.service.js';
 import { SessionService } from '../auth/session.service.js';
 import type { RegisterDto, RegisterResponseDto } from './dto/tenancy.dto.js';
+import { RegistrationInviteService } from './registration-invite.service.js';
 
-/** Business sign-up: creates the business, its owner and the first session in one transaction. */
+/**
+ * Business sign-up (invite-only during the pilot): creates the business, its single Owner and the
+ * first session in one transaction, spending the operator-issued registration code with them.
+ */
 @Injectable()
 export class OnboardingService {
   constructor(
@@ -18,10 +22,13 @@ export class OnboardingService {
     private readonly sessions: SessionService,
     private readonly audit: AuditService,
     private readonly rate: RateLimitService,
+    private readonly registrations: RegistrationInviteService,
   ) {}
 
   async register(dto: RegisterDto, ip: string): Promise<RegisterResponseDto> {
     this.rate.hitIp('register', ip);
+    // invite-only: nothing else (not even the "email already exists" answer) happens without a code
+    const registration = await this.registrations.check(dto.registrationCode, dto.email);
     assertPasswordPolicy('password', dto.password, [
       dto.email,
       dto.email.split('@')[0] ?? '',
@@ -48,6 +55,7 @@ export class OnboardingService {
         })
         .returning(['id', 'name', 'currency', 'timezone'])
         .executeTakeFirstOrThrow();
+      await this.registrations.consume(trx, registration.id, businessId);
       const owner = await trx
         .insertInto('app_user')
         .values({
@@ -71,7 +79,7 @@ export class OnboardingService {
         targetUserId: owner.id,
         action: 'business.registered',
         outcome: 'success',
-        metadata: { currency: business.currency },
+        metadata: { currency: business.currency, registrationInviteId: registration.id },
       });
       return {
         ...toSessionResponse(issued, {

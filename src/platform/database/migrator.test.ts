@@ -22,6 +22,7 @@ describe('loadMigrations', () => {
       '0001_tenancy_identity',
       '0002_catalogue_inventory',
       '0003_identity_access',
+      '0004_operator_access',
     ]);
     expect(all.every((m) => /^[0-9a-f]{64}$/.test(m.checksum))).toBe(true);
     expect(all[0]?.up).toContain('CREATE TABLE business');

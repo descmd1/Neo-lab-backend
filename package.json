@@ -24,6 +24,7 @@
     "db:migrate": "pnpm build && node --env-file-if-exists=.env dist/scripts/migrate.js up",
     "db:rollback": "pnpm build && node --env-file-if-exists=.env dist/scripts/migrate.js down",
     "db:status": "pnpm build && node --env-file-if-exists=.env dist/scripts/migrate.js status",
+    "operator": "node --env-file-if-exists=.env dist/scripts/operator.js",
     "openapi:generate": "pnpm build && node dist/scripts/generate-openapi.js",
     "openapi:check": "pnpm build && node dist/scripts/generate-openapi.js --check",
     "client:generate": "node scripts/generate-client.mjs",

@@ -133,9 +133,35 @@ describe('authentication settings', () => {
       inviteTtlHours: 72,
       resetCodeTtlHours: 24,
       maxFailedLogins: 5,
+      maxFailedLoginsPerAccount: 50,
+      maxAttemptsPerIp: 30,
+      registrationInviteTtlDays: 14,
       attemptWindowSeconds: 900,
       argon2: { memoryKiB: 19_456, passes: 2, parallelism: 1 },
     });
+  });
+
+  it('refuses an account-wide failure limit lower than the per-address limit', () => {
+    expect(
+      problems({
+        ...DEV,
+        AUTH_MAX_FAILED_LOGINS: '10',
+        AUTH_MAX_FAILED_LOGINS_PER_ACCOUNT: '5',
+      }),
+    ).toEqual([expect.stringContaining('AUTH_MAX_FAILED_LOGINS_PER_ACCOUNT')]);
+    expect(
+      parseConfig({ ...DEV, AUTH_MAX_FAILED_LOGINS: '5', AUTH_MAX_FAILED_LOGINS_PER_ACCOUNT: '5' })
+        .auth.maxFailedLoginsPerAccount,
+    ).toBe(5);
+  });
+
+  it('bounds the registration code lifetime to 1..90 days', () => {
+    expect(problems({ ...DEV, AUTH_REGISTRATION_INVITE_TTL_DAYS: '0' })).toHaveLength(1);
+    expect(problems({ ...DEV, AUTH_REGISTRATION_INVITE_TTL_DAYS: '91' })).toHaveLength(1);
+    expect(
+      parseConfig({ ...DEV, AUTH_REGISTRATION_INVITE_TTL_DAYS: '30' }).auth
+        .registrationInviteTtlDays,
+    ).toBe(30);
   });
 
   it('generates a different random signing secret per process when none is set outside production', () => {
