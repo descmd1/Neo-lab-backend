@@ -1,0 +1,55 @@
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { loadMigrations, MigrationError, resolveMigrationsDir } from './migrator.js';
+
+const dirs: string[] = [];
+async function dirWith(files: Record<string, string>): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'afro-mig-'));
+  dirs.push(dir);
+  for (const [name, body] of Object.entries(files)) await writeFile(path.join(dir, name), body);
+  return dir;
+}
+afterEach(async () => {
+  await Promise.all(dirs.splice(0).map((d) => rm(d, { recursive: true, force: true })));
+});
+
+describe('loadMigrations', () => {
+  it('loads the repository migrations in order with checksums', async () => {
+    const all = await loadMigrations(resolveMigrationsDir(undefined));
+    expect(all.map((m) => m.name)).toEqual(['0001_tenancy_identity', '0002_catalogue_inventory']);
+    expect(all.every((m) => /^[0-9a-f]{64}$/.test(m.checksum))).toBe(true);
+    expect(all[0]?.up).toContain('CREATE TABLE business');
+    expect(all[0]?.down).toContain('DROP TABLE business');
+  });
+
+  it('computes a stable checksum that changes with the up file', async () => {
+    const a = await dirWith({ '0001_a.up.sql': 'select 1;', '0001_a.down.sql': 'select 2;' });
+    const b = await dirWith({ '0001_a.up.sql': 'select 1;', '0001_a.down.sql': 'select 3;' });
+    const c = await dirWith({ '0001_a.up.sql': 'select 9;', '0001_a.down.sql': 'select 2;' });
+    const [ma, mb, mc] = await Promise.all([a, b, c].map((d) => loadMigrations(d)));
+    expect(ma?.[0]?.checksum).toBe(mb?.[0]?.checksum);
+    expect(ma?.[0]?.checksum).not.toBe(mc?.[0]?.checksum);
+  });
+
+  it('rejects a migration without a down file', async () => {
+    const dir = await dirWith({ '0001_a.up.sql': 'select 1;' });
+    await expect(loadMigrations(dir)).rejects.toThrow(MigrationError);
+  });
+
+  it('rejects unrecognised file names', async () => {
+    const dir = await dirWith({ 'init.sql': 'select 1;' });
+    await expect(loadMigrations(dir)).rejects.toThrow(/Unrecognised/);
+  });
+
+  it('rejects gaps in the version sequence', async () => {
+    const dir = await dirWith({
+      '0001_a.up.sql': 'select 1;',
+      '0001_a.down.sql': 'select 1;',
+      '0003_c.up.sql': 'select 1;',
+      '0003_c.down.sql': 'select 1;',
+    });
+    await expect(loadMigrations(dir)).rejects.toThrow(/contiguous/);
+  });
+});

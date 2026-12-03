@@ -1,0 +1,183 @@
+import type { ColumnType, Generated } from 'kysely';
+
+/**
+ * Hand-maintained Kysely table types. test/integration/schema-drift.test.ts compares them with
+ * information_schema, so a migration that changes a column without updating this file fails CI.
+ *
+ * Driver mapping (see database.ts):
+ *   uuid         -> string
+ *   numeric      -> string   (exact decimal; never parsed to a JS float)
+ *   bigint       -> string   (minor units; JS numbers cannot hold every bigint)
+ *   timestamptz  -> Date
+ *   date         -> string   ("YYYY-MM-DD", no zone, no time)
+ *   jsonb        -> unknown
+ */
+type Timestamp = ColumnType<Date, Date | string | undefined, Date | string>;
+type CreatedAt = ColumnType<Date, Date | string | undefined, never>;
+type Decimal = ColumnType<string, string | number, string | number>;
+type Minor = ColumnType<string, string | number | bigint, string | number | bigint>;
+
+export type Role = 'owner' | 'manager' | 'attendant';
+export type EventType =
+  | 'stock_in'
+  | 'sale'
+  | 'adjustment'
+  | 'spoilage'
+  | 'count_started'
+  | 'count_line'
+  | 'count_submitted';
+
+export interface CurrencyTable {
+  code: string;
+  minor_unit_exponent: number;
+  name: string;
+}
+
+export interface BusinessTable {
+  id: Generated<string>;
+  name: string;
+  currency: string;
+  timezone: string;
+  created_at: CreatedAt;
+  updated_at: Timestamp;
+}
+
+export interface AppUserTable {
+  id: Generated<string>;
+  business_id: string;
+  role: Role;
+  display_name: string;
+  email: string | null;
+  phone: string | null;
+  password_hash: string;
+  status: Generated<'active' | 'deactivated'>;
+  deactivated_at: Date | string | null;
+  created_at: CreatedAt;
+  updated_at: Timestamp;
+}
+
+export interface DeviceTable {
+  id: Generated<string>;
+  business_id: string;
+  user_id: string;
+  label: string | null;
+  created_at: CreatedAt;
+  last_seen_at: Date | string | null;
+}
+
+export interface CategoryTable {
+  id: Generated<string>;
+  business_id: string;
+  name: string;
+  created_at: CreatedAt;
+}
+
+export interface ProductTable {
+  id: Generated<string>;
+  business_id: string;
+  category_id: string | null;
+  name: string;
+  sku: string | null;
+  barcode: string | null;
+  reorder_level: ColumnType<string | null, string | number | null, string | number | null>;
+  photo_key: string | null;
+  archived_at: Date | string | null;
+  created_at: CreatedAt;
+  updated_at: Timestamp;
+}
+
+export interface UnitTable {
+  id: Generated<string>;
+  business_id: string;
+  product_id: string;
+  label: string;
+  factor: Decimal;
+  is_base: Generated<boolean>;
+  default_price_minor: ColumnType<
+    string | null,
+    string | number | bigint | null,
+    string | number | bigint | null
+  >;
+  active: Generated<boolean>;
+  created_at: CreatedAt;
+}
+
+export interface SupplierTable {
+  id: Generated<string>;
+  business_id: string;
+  name: string;
+  created_at: CreatedAt;
+}
+
+export interface SyncStateTable {
+  business_id: string;
+  last_seq: ColumnType<string, never, string | number | bigint>;
+  last_change_seq: ColumnType<string, never, string | number | bigint>;
+}
+
+export interface StockEventTable {
+  id: Generated<string>;
+  business_id: string;
+  client_event_id: string;
+  device_id: string;
+  user_id: string;
+  type: EventType;
+  schema_version: Generated<number>;
+  product_id: string | null;
+  payload: ColumnType<unknown, string, never>;
+  occurred_at: ColumnType<Date, Date | string, never>;
+  received_at: ColumnType<Date, Date | string | undefined, never>;
+  seq: ColumnType<string, string | number | bigint, never>;
+  reverses_event_id: string | null;
+}
+
+export interface BatchTable {
+  id: Generated<string>;
+  business_id: string;
+  product_id: string;
+  supplier_id: string | null;
+  stock_in_event_id: string;
+  stock_in_event_type: Generated<'stock_in'>;
+  received_qty: Decimal;
+  total_cost_minor: Minor;
+  currency: string;
+  expiry_date: string | null;
+  received_at: Date | string;
+  created_at: CreatedAt;
+}
+
+export interface CountSessionTable {
+  id: Generated<string>;
+  business_id: string;
+  scope: 'full' | 'partial';
+  status: Generated<'open' | 'submitted' | 'cancelled'>;
+  started_by_user_id: string;
+  started_at: Date | string;
+  submitted_at: Date | string | null;
+  created_at: CreatedAt;
+}
+
+export interface CountLineTable {
+  id: Generated<string>;
+  business_id: string;
+  count_session_id: string;
+  product_id: string;
+  counted_qty: Decimal;
+  created_at: CreatedAt;
+}
+
+export interface DB {
+  currency: CurrencyTable;
+  business: BusinessTable;
+  app_user: AppUserTable;
+  device: DeviceTable;
+  category: CategoryTable;
+  product: ProductTable;
+  unit: UnitTable;
+  supplier: SupplierTable;
+  sync_state: SyncStateTable;
+  stock_event: StockEventTable;
+  batch: BatchTable;
+  count_session: CountSessionTable;
+  count_line: CountLineTable;
+}

@@ -1,0 +1,21 @@
+# Local development database only. Never used for staging or production.
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: afro
+      POSTGRES_PASSWORD: local-dev-only-password
+      POSTGRES_DB: afro_dev
+    ports:
+      # non-default host port so it cannot collide with a locally installed Postgres
+      - '127.0.0.1:54329:5432'
+    volumes:
+      - afro_pgdata:/var/lib/postgresql/data
+      - ./docker/postgres-init.sql:/docker-entrypoint-initdb.d/10-roles.sql:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U afro -d afro_dev']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+volumes:
+  afro_pgdata:

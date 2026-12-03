@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: afro
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: afro_ci
+        ports:
+          - 54329:5432
+        options: >-
+          --health-cmd "pg_isready -U afro -d afro_ci"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      APP_ENV: test
+      TEST_DATABASE_ADMIN_URL: postgres://afro:ci-only-password@localhost:54329/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install
+        run: pnpm install --frozen-lockfile
+      - name: Format check
+        run: pnpm format:check
+      - name: Lint
+        run: pnpm lint
+      - name: Type-check
+        run: pnpm typecheck
+      - name: Unit tests
+        run: pnpm test:unit
+      - name: Integration tests (real PostgreSQL)
+        run: pnpm test:integration
+      - name: Build
+        run: pnpm build
+      - name: OpenAPI is up to date
+        run: node dist/scripts/generate-openapi.js --check
+      - name: Generated TypeScript client is up to date
+        run: pnpm client:check
+      - name: Docker image builds
+        run: docker build -t afro-inventory-backend:ci .
