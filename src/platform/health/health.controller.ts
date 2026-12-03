@@ -2,6 +2,7 @@ import { Controller, Get, HttpCode, Res } from '@nestjs/common';
 import { ApiOkResponse, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { ApiProperty } from '@nestjs/swagger';
 import type { FastifyReply } from 'fastify';
+import { Public } from '../http/access.js';
 import { ErrorResponseDto } from '../http/error-response.dto.js';
 import { ReadinessService } from './readiness.service.js';
 
@@ -30,6 +31,7 @@ class ReadinessDto {
 }
 
 @ApiTags('health')
+@Public()
 @Controller()
 export class HealthController {
   constructor(private readonly readiness: ReadinessService) {}

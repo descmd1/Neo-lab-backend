@@ -4,7 +4,7 @@ NestJS (Fastify) + PostgreSQL + Kysely with hand-written SQL migrations. Plannin
 
 ## Local development
 
-Requires Node >= 22.18 (`.nvmrc` pins 24), pnpm 9 and Docker.
+Requires Node >= 24.7 (`crypto.argon2`; `.nvmrc` pins 24), pnpm 9 and Docker.
 
 ```bash
 pnpm install

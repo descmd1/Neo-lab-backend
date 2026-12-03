@@ -18,7 +18,11 @@ afterEach(async () => {
 describe('loadMigrations', () => {
   it('loads the repository migrations in order with checksums', async () => {
     const all = await loadMigrations(resolveMigrationsDir(undefined));
-    expect(all.map((m) => m.name)).toEqual(['0001_tenancy_identity', '0002_catalogue_inventory']);
+    expect(all.map((m) => m.name)).toEqual([
+      '0001_tenancy_identity',
+      '0002_catalogue_inventory',
+      '0003_identity_access',
+    ]);
     expect(all.every((m) => /^[0-9a-f]{64}$/.test(m.checksum))).toBe(true);
     expect(all[0]?.up).toContain('CREATE TABLE business');
     expect(all[0]?.down).toContain('DROP TABLE business');

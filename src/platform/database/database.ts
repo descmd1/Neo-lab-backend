@@ -39,7 +39,9 @@ export type Tx = Transaction<DB>;
 /**
  * The only way application code reaches the database. Every unit of work is a transaction that
  * is bound to one business via `set_config('app.business_id', ..., true)`, which activates the
- * row-level-security policies. There is deliberately no un-scoped query path here.
+ * row-level-security policies. There is deliberately no un-scoped *data* path here; the only
+ * exceptions are `resolveLogin` (one SECURITY DEFINER function that returns two ids) and the
+ * operational health checks, which read no tenant rows.
  */
 @Injectable()
 export class Database implements OnApplicationShutdown {
@@ -60,6 +62,23 @@ export class Database implements OnApplicationShutdown {
       await sql`select set_config('app.business_id', ${businessId}, true)`.execute(trx);
       return fn(trx);
     });
+  }
+
+  /**
+   * Finds which business and user own a login identifier (normalised email or phone) before any
+   * business is known. This is the single deliberate exception to tenant scoping: it calls the
+   * SECURITY DEFINER function auth_resolve_login (migration 0003), which answers one exact-match
+   * question and returns two ids, never a password hash or any other column.
+   */
+  async resolveLogin(
+    identifier: string,
+  ): Promise<{ businessId: string; userId: string } | undefined> {
+    const res = await sql<{
+      business_id: string;
+      user_id: string;
+    }>`select business_id, user_id from auth_resolve_login(${identifier})`.execute(this.kysely);
+    const row = res.rows[0];
+    return row === undefined ? undefined : { businessId: row.business_id, userId: row.user_id };
   }
 
   /** Liveness of the database connection, bounded by `timeoutMs`. */

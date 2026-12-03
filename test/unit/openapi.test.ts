@@ -6,6 +6,7 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { createApiClient } from '../../clients/typescript/index.js';
 import { createApp } from '../../src/bootstrap.js';
 import { parseConfig } from '../../src/platform/config/env.schema.js';
+import { ERROR_CODES } from '../../src/platform/http/errors.js';
 import { buildOpenApiDocument, serializeOpenApi } from '../../src/platform/http/openapi.js';
 
 const root = path.resolve(import.meta.dirname, '../..');
@@ -39,9 +40,25 @@ describe('OpenAPI document and generated client', () => {
     expect(serializeOpenApi(buildOpenApiDocument(app))).toBe(committed);
   });
 
-  it('documents health, readiness and the shared error schema', () => {
+  it('documents every public route and the shared error schema', () => {
     const doc = buildOpenApiDocument(app);
-    expect(Object.keys(doc.paths).sort()).toEqual(['/health', '/ready']);
+    expect(Object.keys(doc.paths).sort()).toEqual([
+      '/auth/accept-invite',
+      '/auth/change-password',
+      '/auth/login',
+      '/auth/logout',
+      '/auth/refresh',
+      '/auth/register',
+      '/auth/reset-password',
+      '/health',
+      '/me',
+      '/ready',
+      '/staff',
+      '/staff/invites',
+      '/staff/invites/{id}',
+      '/staff/{id}',
+      '/staff/{id}/reset-code',
+    ]);
     const schemas = doc.components?.schemas ?? {};
     expect(Object.keys(schemas)).toEqual(
       expect.arrayContaining(['ErrorResponseDto', 'ErrorDetailDto']),
@@ -50,6 +67,88 @@ describe('OpenAPI document and generated client', () => {
     expect(Object.keys(ready?.responses ?? {})).toEqual(
       expect.arrayContaining(['200', '500', '503']),
     );
+  });
+
+  it('documents the bearer scheme and marks exactly the authenticated operations with it', () => {
+    const doc = buildOpenApiDocument(app);
+    expect(doc.components?.securitySchemes).toEqual({
+      bearer: { type: 'http', scheme: 'bearer', bearerFormat: 'JWT' },
+    });
+    const secured: string[] = [];
+    for (const [route, item] of Object.entries(doc.paths)) {
+      for (const [method, op] of Object.entries(item)) {
+        if (typeof op !== 'object' || op === null || !('responses' in op)) continue;
+        const security = (op as { security?: unknown[] }).security;
+        if (security !== undefined) {
+          expect(security).toEqual([{ bearer: [] }]);
+          secured.push(`${method.toUpperCase()} ${route}`);
+        }
+      }
+    }
+    expect(secured.sort()).toEqual([
+      'DELETE /staff/invites/{id}',
+      'GET /me',
+      'GET /staff',
+      'GET /staff/invites',
+      'PATCH /staff/{id}',
+      'POST /auth/change-password',
+      'POST /staff/invites',
+      'POST /staff/{id}/reset-code',
+    ]);
+  });
+
+  it('documents 401 on every authenticated operation and 403 where a permission is required', () => {
+    const doc = buildOpenApiDocument(app);
+    for (const [route, item] of Object.entries(doc.paths)) {
+      for (const [method, op] of Object.entries(item)) {
+        if (typeof op !== 'object' || op === null || !('responses' in op)) continue;
+        const o = op as { security?: unknown[]; responses: Record<string, unknown> };
+        const label = `${method.toUpperCase()} ${route}`;
+        if (o.security !== undefined) expect(o.responses, label).toHaveProperty('401');
+        if (route.startsWith('/staff')) expect(o.responses, label).toHaveProperty('403');
+      }
+    }
+  });
+
+  it('every error response uses the shared error schema', () => {
+    const doc = buildOpenApiDocument(app);
+    for (const [route, item] of Object.entries(doc.paths)) {
+      for (const [method, op] of Object.entries(item)) {
+        if (typeof op !== 'object' || op === null || !('responses' in op)) continue;
+        const responses = (op as { responses: Record<string, unknown> }).responses;
+        for (const [status, response] of Object.entries(responses)) {
+          if (Number(status) < 400) continue;
+          if (route === '/ready' && status === '503') continue; // documented as the readiness report
+          expect(JSON.stringify(response), `${method} ${route} ${status}`).toContain(
+            '#/components/schemas/ErrorResponseDto',
+          );
+        }
+      }
+    }
+  });
+
+  it('the documented error codes are exactly the ERROR_CODES catalogue', () => {
+    const doc = buildOpenApiDocument(app);
+    const schema = doc.components?.schemas?.ErrorResponseDto as {
+      properties: { code: { enum: string[] } };
+    };
+    expect([...schema.properties.code.enum].sort()).toEqual(Object.keys(ERROR_CODES).sort());
+  });
+
+  it('never exposes password hashes, token hashes or secrets in any response schema', () => {
+    const doc = buildOpenApiDocument(app);
+    const forbidden = /passwordHash|password_hash|tokenHash|token_hash|codeHash|jwtSecret|secret/i;
+    const schemas = doc.components?.schemas ?? {};
+    for (const [name, schema] of Object.entries(schemas)) {
+      if (/^(Login|Register|ChangePassword|ResetPassword|AcceptInvite|Refresh)Dto$/.test(name))
+        continue; // request bodies legitimately carry passwords
+      expect(
+        Object.keys((schema as { properties?: object }).properties ?? {}).filter((k) =>
+          forbidden.test(k),
+        ),
+        name,
+      ).toEqual([]);
+    }
   });
 
   it('keeps clients/typescript/schema.d.ts in sync with the spec', () => {

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 
 export const APP_ENVS = ['development', 'test', 'staging', 'production'] as const;
@@ -38,6 +39,19 @@ const baseSchema = z.object({
     .transform((v) => v === 'true'),
   ENABLE_API_DOCS: z.enum(['true', 'false']).optional(),
   MIGRATIONS_DIR: z.string().min(1).optional(),
+  // --- authentication (D-011 / D-030) ---
+  AUTH_JWT_SECRET: z.string().optional(),
+  AUTH_ACCESS_TOKEN_TTL_SECONDS: intFromString(30, 3600).default(900),
+  AUTH_REFRESH_TOKEN_TTL_DAYS: intFromString(1, 90).default(30),
+  AUTH_SESSION_MAX_DAYS: intFromString(1, 365).default(90),
+  AUTH_INVITE_TTL_HOURS: intFromString(1, 720).default(72),
+  AUTH_RESET_CODE_TTL_HOURS: intFromString(1, 168).default(24),
+  AUTH_MAX_FAILED_LOGINS: intFromString(1, 100).default(5),
+  AUTH_MAX_ATTEMPTS_PER_IP: intFromString(1, 10_000).default(30),
+  AUTH_ATTEMPT_WINDOW_SECONDS: intFromString(1, 86_400).default(900),
+  AUTH_ARGON2_MEMORY_KIB: intFromString(8, 1_048_576).default(19_456),
+  AUTH_ARGON2_PASSES: intFromString(1, 20).default(2),
+  AUTH_ARGON2_PARALLELISM: intFromString(1, 16).default(1),
 });
 
 export interface AppConfig {
@@ -59,7 +73,26 @@ export interface AppConfig {
   trustProxy: boolean;
   apiDocsEnabled: boolean;
   migrationsDir: string | undefined;
+  auth: AuthConfig;
 }
+
+export interface AuthConfig {
+  /** HS256 signing secret. Generated per process outside staging/production when unset. */
+  jwtSecret: string;
+  accessTokenTtlSeconds: number;
+  refreshTokenTtlDays: number;
+  sessionMaxDays: number;
+  inviteTtlHours: number;
+  resetCodeTtlHours: number;
+  maxFailedLogins: number;
+  maxAttemptsPerIp: number;
+  attemptWindowSeconds: number;
+  argon2: { memoryKiB: number; passes: number; parallelism: number };
+}
+
+/** OWASP minimums for Argon2id (19 MiB, 2 passes, 1 lane); enforced in staging and production. */
+export const ARGON2_MIN = { memoryKiB: 19_456, passes: 2 } as const;
+export const JWT_SECRET_MIN_LENGTH = 32;
 
 export class ConfigError extends Error {
   constructor(public readonly problems: string[]) {
@@ -117,6 +150,28 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
       break;
     }
   }
+  if (productionLike) {
+    if (e.AUTH_JWT_SECRET === undefined || e.AUTH_JWT_SECRET.length < JWT_SECRET_MIN_LENGTH) {
+      problems.push(
+        `AUTH_JWT_SECRET: required in staging and production, at least ${JWT_SECRET_MIN_LENGTH} characters`,
+      );
+    }
+    if (
+      e.AUTH_ARGON2_MEMORY_KIB < ARGON2_MIN.memoryKiB ||
+      e.AUTH_ARGON2_PASSES < ARGON2_MIN.passes
+    ) {
+      problems.push('AUTH_ARGON2_*: weaker than the Argon2id minimum in staging and production');
+    }
+  } else if (
+    e.AUTH_JWT_SECRET !== undefined &&
+    e.AUTH_JWT_SECRET.length > 0 &&
+    e.AUTH_JWT_SECRET.length < JWT_SECRET_MIN_LENGTH
+  ) {
+    problems.push(`AUTH_JWT_SECRET: at least ${JWT_SECRET_MIN_LENGTH} characters when set`);
+  }
+  if (e.AUTH_SESSION_MAX_DAYS < e.AUTH_REFRESH_TOKEN_TTL_DAYS) {
+    problems.push('AUTH_SESSION_MAX_DAYS: must not be shorter than AUTH_REFRESH_TOKEN_TTL_DAYS');
+  }
   if (problems.length > 0) throw new ConfigError(problems);
 
   return {
@@ -139,6 +194,25 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
     apiDocsEnabled:
       e.ENABLE_API_DOCS === undefined ? !productionLike : e.ENABLE_API_DOCS === 'true',
     migrationsDir: e.MIGRATIONS_DIR,
+    auth: {
+      jwtSecret:
+        e.AUTH_JWT_SECRET !== undefined && e.AUTH_JWT_SECRET.length > 0
+          ? e.AUTH_JWT_SECRET
+          : randomBytes(48).toString('base64url'),
+      accessTokenTtlSeconds: e.AUTH_ACCESS_TOKEN_TTL_SECONDS,
+      refreshTokenTtlDays: e.AUTH_REFRESH_TOKEN_TTL_DAYS,
+      sessionMaxDays: e.AUTH_SESSION_MAX_DAYS,
+      inviteTtlHours: e.AUTH_INVITE_TTL_HOURS,
+      resetCodeTtlHours: e.AUTH_RESET_CODE_TTL_HOURS,
+      maxFailedLogins: e.AUTH_MAX_FAILED_LOGINS,
+      maxAttemptsPerIp: e.AUTH_MAX_ATTEMPTS_PER_IP,
+      attemptWindowSeconds: e.AUTH_ATTEMPT_WINDOW_SECONDS,
+      argon2: {
+        memoryKiB: e.AUTH_ARGON2_MEMORY_KIB,
+        passes: e.AUTH_ARGON2_PASSES,
+        parallelism: e.AUTH_ARGON2_PARALLELISM,
+      },
+    },
   };
 }
 

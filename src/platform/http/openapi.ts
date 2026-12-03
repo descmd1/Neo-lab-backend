@@ -31,9 +31,11 @@ export function buildOpenApiDocument(app: INestApplication): OpenAPIObject {
         'Branch on `code`; `message` is plain English for end users.',
         'Money is always an integer in minor units with a currency code.',
         'Quantities are decimal strings.',
+        'Authentication: sign in at POST /auth/login (or register / accept an invite) and send the access token as `Authorization: Bearer <token>`. Refresh tokens are single use.',
       ].join('\n'),
     )
     .setVersion(API_VERSION)
+    .addBearerAuth({ type: 'http', scheme: 'bearer', bearerFormat: 'JWT' }, 'bearer')
     .build();
   return SwaggerModule.createDocument(app, config);
 }

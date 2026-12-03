@@ -5,7 +5,7 @@
   "description": "Afro Food Inventory backend (NestJS + PostgreSQL)",
   "type": "module",
   "engines": {
-    "node": ">=22.18.0"
+    "node": ">=24.7.0"
   },
   "packageManager": "pnpm@9.15.9",
   "scripts": {
@@ -39,6 +39,7 @@
     "class-transformer": "0.5.1",
     "class-validator": "0.15.1",
     "fastify": "5.12.8",
+    "jose": "6.2.19",
     "kysely": "0.29.9",
     "pg": "8.23.1",
     "pino": "10.4.0",

@@ -229,6 +229,10 @@ export async function grantRuntimeRole(client: ClientBase, role: string): Promis
     ['schema_migrations', 'INSERT, UPDATE, DELETE, TRUNCATE'],
     ['currency', 'INSERT, UPDATE, DELETE, TRUNCATE'],
     ['stock_event', 'UPDATE, DELETE, TRUNCATE'],
+    // identity (0003): the audit trail is append-only; login_identity is reachable only through
+    // the SECURITY DEFINER function auth_resolve_login, never directly
+    ['audit_log', 'UPDATE, DELETE, TRUNCATE'],
+    ['login_identity', 'ALL'],
   ];
   for (const [table, privileges] of revokes) {
     // stock_event does not exist yet when only the earliest migrations are applied
@@ -238,5 +242,11 @@ export async function grantRuntimeRole(client: ClientBase, role: string): Promis
     if (found.rows[0]?.t !== null && found.rows[0] !== undefined) {
       await client.query(`REVOKE ${privileges} ON ${table} FROM ${r}`);
     }
+  }
+  const resolver = await client.query<{ f: string | null }>(
+    `SELECT to_regprocedure('public.auth_resolve_login(text)') AS f`,
+  );
+  if (resolver.rows[0]?.f !== null && resolver.rows[0] !== undefined) {
+    await client.query(`GRANT EXECUTE ON FUNCTION auth_resolve_login(text) TO ${r}`);
   }
 }

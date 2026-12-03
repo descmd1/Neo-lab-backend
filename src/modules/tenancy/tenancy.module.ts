@@ -1,0 +1,20 @@
+import { Module } from '@nestjs/common';
+import { AuthModule } from '../auth/auth.module.js';
+import { InviteService } from './invite.service.js';
+import { OnboardingService } from './onboarding.service.js';
+import { ProfileService } from './profile.service.js';
+import { StaffService } from './staff.service.js';
+import {
+  InviteController,
+  MeController,
+  OnboardingController,
+  StaffController,
+} from './tenancy.controller.js';
+
+/** Businesses and the people in them: sign-up, staff invites, staff management, `/me`. */
+@Module({
+  imports: [AuthModule],
+  controllers: [OnboardingController, MeController, InviteController, StaffController],
+  providers: [OnboardingService, InviteService, StaffService, ProfileService],
+})
+export class TenancyModule {}

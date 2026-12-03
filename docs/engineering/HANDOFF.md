@@ -1,98 +1,58 @@
 # Handoff
 
-Last updated: 2026-12-03 · Phase: **Prompt 2 - Foundation (BE-01, BE-02, BE-03)** · State: **implemented; verified locally and by a green GitHub Actions run on `staging` (2026-12-03)**
+Last updated: 2026-12-03 · Phase: **Prompt 3 - Identity and Access Management (BE-04, BE-05, BE-06)** · State: **implemented and verified locally; committed and pushed to `origin/staging` (CI result recorded below only once GitHub confirms it)**
 
 ## Completed
 
-- **BE-01 platform:** NestJS 12 (Fastify) modular-monolith skeleton, zod-validated environment (development/test/staging/production rules), structured pino logs with redaction and request correlation ids, global validation pipe, stable error envelope, `GET /health` and `GET /ready`, Docker image, local PostgreSQL via Docker Compose, GitHub Actions CI. No staging deploy step (hosting unanswered, D-018).
-- **BE-02 schema:** two hand-written SQL migrations (`0001_tenancy_identity`, `0002_catalogue_inventory`) with up and down files, runner with checksums and advisory lock, row-level security on every tenant table, append-only `stock_event`, composite tenant foreign keys, money as `bigint`, quantities as `numeric(20,6)`, UTC instants, date-only expiry with documented timezone semantics.
-- **BE-03 contract:** deterministic `openapi/openapi.json`, generated typed client `clients/typescript/`, drift checks in tests and CI.
-- No authentication or business features were implemented (Prompt 3 scope).
+- **BE-04 authentication and onboarding:** `POST /auth/register` (creates business, owner, device and first session in one tenant transaction), `/auth/login` (email or E.164 phone plus password), `/auth/refresh` (single-use rotating refresh token, reuse revokes the session), `/auth/logout`, `/auth/change-password`, `/auth/reset-password`, `GET /me`. Argon2id (Node `crypto.argon2`), HS256 access tokens with no role claim, sessions with an absolute lifetime, per-device sessions, sign-in rate limiting.
+- **BE-05 RBAC (D-012 preserved):** one permission table in code. Owner and Manager are identical except managing Managers (Owner only). Attendant: sell, record spoilage, enter counts. Global default-deny guard, role read from PostgreSQL on every request, cost-redaction interceptor, route x role matrix test over every discovered route.
+- **BE-06 staff and invites:** `POST/GET /staff/invites`, `DELETE /staff/invites/:id`, `POST /auth/accept-invite`, `GET /staff`, `PATCH /staff/:id` (rename, role, deactivate/reactivate), `POST /staff/:id/reset-code`. Invites expire, are single-use under a row lock, can be revoked, and cannot create an owner.
+- **SECURITY DEFINER login lookup and RLS (the area you asked me to watch):** migration `0003_identity_access` adds trigger-maintained `login_identity` (no runtime privileges) and `auth_resolve_login(text)` (fixed `search_path`, returns two ids, EXECUTE only for the runtime role). All five new tenant tables (`auth_session`, `refresh_token`, `invite`, `password_reset`, `audit_log`) have forced RLS and composite tenant foreign keys. Tested with a non-superuser, non-BYPASSRLS schema owner. Details: ARCHITECTURE section 7, D-034.
+- Audit log (append-only) for registration, invites, staff changes, reset codes, password changes, refresh reuse and denied privilege escalation (D-037).
+- OpenAPI and TypeScript client regenerated (15 paths, bearer scheme, documented errors). `.env.example` has the new `AUTH_*` placeholders (no real secrets). README and `engines` say Node >= 24.7 (D-031).
+- **Not touched:** frontend, P1 features (BE-24..27), `main`, any deployment. No catalogue, inventory, sync, alerts or reports code was written.
 
-## Verification (all run on this machine, 2026-12-03)
+## Verification (this machine, 2026-12-03, Git Bash, pnpm 9.15.9, Node 26.13 host; PostgreSQL 17 in Docker on 127.0.0.1:54329)
 
-| Command                                                                            | Result                                                                                                                                                                                         |
-| ---------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm install --frozen-lockfile`                                                   | up to date                                                                                                                                                                                     |
-| `pnpm format:check`                                                                | pass                                                                                                                                                                                           |
-| `pnpm lint`                                                                        | pass, 0 errors/warnings (strict type-checked ruleset)                                                                                                                                          |
-| `pnpm typecheck`                                                                   | pass (`strict`, `noUncheckedIndexedAccess`)                                                                                                                                                    |
-| `pnpm test:unit`                                                                   | **8 files, 84 tests passed**                                                                                                                                                                   |
-| `pnpm test:integration` (PostgreSQL 17 in Docker, port 54329)                      | **5 files, 73 tests passed**; 0 leftover `afro_test_*` databases afterwards                                                                                                                    |
-| `pnpm build`                                                                       | pass                                                                                                                                                                                           |
-| `node dist/scripts/generate-openapi.js --check`, `pnpm client:check`               | both "up to date"                                                                                                                                                                              |
-| `node dist/scripts/migrate.js status / up / down 2 / up` against dev DB `afro_dev` | fresh DB reported pending (exit 1), up applied both, down 2 reverted both, up re-applied; runtime role grants applied                                                                          |
-| Built server started against `afro_dev` as non-superuser `afro_app`                | `/health` 200; `/ready` 200 with `database up, migrations current, databaseRole ok`; unknown route returns documented 404 body with the supplied `x-request-id` echoed; `/openapi.json` served |
-| `docker build -t afro-inventory-backend:local .`                                   | built (479 MB); container runs as uid 1000, contains `migrations/`, `/health` 200, `/ready` 503 when DB unreachable                                                                            |
-| `actionlint` (Docker image) on `.github/workflows/ci.yml`                          | no findings                                                                                                                                                                                    |
-| `gitleaks dir` on the working tree                                                 | no leaks found                                                                                                                                                                                 |
+| Command                                                                    | Result                                                                                                                                |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm format:check`                                                        | pass                                                                                                                                  |
+| `pnpm lint`                                                                | pass, 0 errors (first run found 20 in new test files; all fixed, none suppressed)                                                     |
+| `pnpm typecheck`                                                           | pass                                                                                                                                  |
+| `pnpm build`                                                               | pass                                                                                                                                  |
+| `pnpm test:unit`                                                           | **17 files, 357 tests passed**                                                                                                        |
+| `pnpm test:integration` (real PostgreSQL, one throwaway database per file) | **12 files, 370 tests passed**; 0 leftover `afro_test_*` databases                                                                    |
+| `node dist/scripts/generate-openapi.js --check`, `pnpm client:check`       | both "up to date"                                                                                                                     |
+| `migrate.js status / up / status / down 3 / up` on an empty database       | 3 pending, then 3 applied, none pending, 3 reverted, 3 re-applied; 17 tables with RLS enabled and forced; database dropped afterwards |
 
-Bugs the tests caught while building (fixed, not skipped): the runtime role could not read `schema_migrations`, so readiness could never be green (D-022); my test for "database disappears" connected to the very database it was disabling; plain `TRUNCATE stock_event` is stopped by FKs, not the trigger (D-026).
+Also run: `docker build -t afro-inventory-backend:local .` built; `gitleaks dir` (Docker image) found one false positive, the fake production secret in `env.schema.test.ts`, replaced by an obviously synthetic value, then reported no leaks.
 
-## Verification re-run (2026-12-03, separate pass requested before Prompt 3)
+For comparison, Prompt 2 had 84 unit and 73 integration tests. These are **local** counts. The CI totals for this commit are not known until GitHub runs it.
 
-Run from Git Bash (pnpm 9.15.9, Node 26.13.0 on the host; CI and Docker use Node 24). Docker Desktop was already running; compose Postgres 17 healthy on 127.0.0.1:54329.
+**Mutation sanity checks** (temporarily broken, tests confirmed to fail, then restored): invite single-use check removed (2 integration tests fail); manager-management rule made permissive (policy unit tests and 2 integration tests fail); deactivated-user check removed from the guard (**no test failed at first**, so I added one that sets the status directly in the database; it now fails under the mutation).
 
-| Command                                                                                             | Result                                                                                  |
-| --------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| `pnpm install --frozen-lockfile`, `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm build`  | all exit 0                                                                              |
-| `pnpm test:unit`                                                                                    | 8 files, **84 passed**, exit 0                                                          |
-| `pnpm test:integration`                                                                             | 5 files, **73 passed**, exit 0; 0 leftover `afro_test_*` databases                      |
-| `node dist/scripts/migrate.js status` on a brand-new empty DB (`afro_verify`, created then dropped) | `Pending: 0001_tenancy_identity, 0002_catalogue_inventory`, exit 1 (by design: pending) |
-| `node dist/scripts/migrate.js up` on the same DB                                                    | `Applied: 0001..., 0002...`, exit 0; 12 tenant tables, all with RLS enabled and forced  |
-| `node dist/scripts/migrate.js status` afterwards                                                    | `Pending: -`, exit 0                                                                    |
-
-- **Real PostgreSQL:** yes. Integration tests (`test/support/test-db.ts`) connect to the Docker Postgres 17, create a `afro_test_<random>` database per file, run the real migrations and use a non-superuser role where RLS matters. No mocks or embedded substitutes; the helper refuses non-local hosts.
-- **Schema from scratch:** proven twice, by the CLI run above and by `migrations.test.ts` (empty to latest, up/down/up identical, 0001 with data to latest).
-- **GitHub Actions:** pushed to branch `staging` and run successfully on GitHub; see "GitHub Actions verification" below.
-- **Environment note:** in PowerShell, `pnpm` fails with `MODULE_NOT_FOUND` for `C:\Program Files\nodejs\node_modules\corepack\dist\pnpm.js` (the Node 26 install no longer ships corepack). This is a host issue, not a repo defect; use Git Bash, or `npm i -g pnpm@9.15.9` fixes the shim for PowerShell.
-- Outstanding failures: none. CI on GitHub has since been run and passed (below).
-
-## GitHub Actions verification (2026-12-03)
-
-Confirmed from the GitHub Actions API, not inferred.
-
-| Item                | Value                                                                                                                                    |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| Run                 | https://github.com/descmd1/Neo-lab-backend/actions/runs/47143170492 (workflow `CI`, branch `staging`)                                    |
-| Commit tested       | `9f3e981e953b99d123ab35ced3d9a7369262496a` (`ci: run workflow on pushes to staging`, on top of `4283b29`, the foundation commit)         |
-| Status / conclusion | `completed` / `success` (single job `verify`, about 72 s)                                                                                |
-| Runner              | `ubuntu-latest` (Linux)                                                                                                                  |
-| Node                | set from `.nvmrc` (24) via `actions/setup-node`; GitHub's API does not report the resolved version, so it is not independently confirmed |
-| PostgreSQL          | `postgres:17-alpine` service container on port 54329; the step `Integration tests (real PostgreSQL)` concluded `success`                 |
-
-Every step concluded `success`: install (frozen lockfile), format check, lint, type-check, unit tests, integration tests, build, **OpenAPI is up to date**, **Generated TypeScript client is up to date**, **Docker image builds**.
-
-**Local versus CI test counts (kept separate on purpose):**
-
-- **Local (this machine, 2026-12-03):** 84 unit tests (8 files) and 73 PostgreSQL integration tests (5 files), all passed.
-- **CI:** the unit and integration steps passed, but the totals were **not read** from the CI logs. Do not quote 84 or 73 as CI results until the logs are checked.
-
-Scope of this verification: `staging` only. No run on `main`, no deployment.
+**Bugs the tests caught while building (fixed, not skipped):** a manager deactivating themselves was logged as a privilege escalation (policy reordered); stale OpenAPI assertions and drift; production config needed the new JWT secret; non-hex test hashes tripped a CHECK before the intended one; identical fake-clock timestamps made audit assertions flaky (now match by actor).
 
 ## Files changed
 
-New: `package.json`, `pnpm-lock.yaml`, `tsconfig*.json`, `vitest.*.ts`, `eslint.config.js`, Prettier/editor/git config, `.nvmrc`, `.env.example`, `Dockerfile`, `.dockerignore`, `docker-compose.yml`, `docker/postgres-init.sql`, `.github/workflows/ci.yml`, `src/**`, `scripts/**`, `migrations/**`, `openapi/openapi.json`, `clients/typescript/**`, `test/**`. Modified: `README.md` (dev instructions), and `docs/engineering/*` (formatted with Prettier, plus new sections in ARCHITECTURE, DECISION_LOG D-020..D-029, TEST_STRATEGY). Nothing is committed; the working tree is uncommitted.
+New: `migrations/0003_identity_access.{up,down}.sql`; `src/modules/auth/**`, `src/modules/tenancy/**`; `src/platform/clock.ts`, `src/platform/http/access.ts`, `src/platform/http/api-errors.ts`; unit tests beside the code; `test/integration/{auth,sessions,staff,rbac,isolation,login-lookup,identity-schema}.test.ts`; `test/support/{api,routes}.ts`. Modified: `package.json` (adds `jose`; engines), `pnpm-lock.yaml`, `src/app.module.ts`, `src/bootstrap.ts`, platform config/database/http/logging files, `.env.example`, `README.md`, `openapi/openapi.json`, `clients/typescript/schema.d.ts`, existing migration/config/openapi tests, and `docs/engineering/*`.
 
-## Approved decisions confirmed before starting
+## Approved decisions used
 
-D-002/D-006 (server ordering, accept sales into negative stock, flag), D-004 (per-product units), D-007 (minimal supplier), D-009 (no location), D-010 (Kysely + SQL migrations), D-012 (roles), D-013 (open: nothing destructive built), GitHub Actions for CI. No blocking decision remained for this phase.
+D-011 (approved defaults), D-012 (permission model), D-010 (Kysely, SQL migrations). D-013 and D-018 remain open and nothing depending on them was built.
 
-## Not done / known limits (read these)
+## Unresolved decisions and known limits (read these)
 
-1. **CI has run on GitHub only for `staging`** (green, below). It has not run on `main`, which is still at the initial commit, and CI test totals were not read from the logs (only step conclusions).
-2. **No deployment.** Hosting, secrets store, managed Postgres, SSL mode and the staging deploy step need D-018.
-3. **`app_user` columns are provisional** (D-011 unanswered). BE-04 also needs a `SECURITY DEFINER` login lookup because RLS hides users before a business is selected.
-4. **No role/audit/refresh-token/invite tables yet** (arrive with BE-04 to BE-06). No projection tables (BE-11).
-5. **Application-level validation is still to come** for things the database cannot express (for example numeric inputs with more than 6 decimal places are silently rounded by `numeric(20,6)`; the API layer must reject them, per D-004).
-6. `Database.withBusiness` is the only tenant data path, but nothing yet prevents a future module from importing the Kysely instance directly. The module-boundary lint (dependency-cruiser) is planned when the second module appears.
-7. Prettier reformatted the earlier planning documents (tables re-aligned); content is unchanged except for the appended sections.
-
-## Remaining decisions (none block Prompt 3 except D-011)
-
-- **D-011 login identity and reset (blocks BE-04):** proposal unchanged: owner email + password; staff email-or-phone + password via owner invite code; no SMS in P0; owner reset by email (needs a provider) or manual during the pilot.
-- D-013 erasure/retention (blocks any deletion feature), D-018 hosting/backups, attendant limits on stock-in/adjustment/count submit (D-012 note 1), photo storage provider, push mechanism.
+1. **Owner password reset by email is NOT implemented (D-035).** It needs an email provider. In the pilot an owner who forgets their password needs a manual reset by someone with database access. Decide: provider, or accept manual for the pilot.
+2. **Rate limiting is in process memory (D-030).** Correct for one API instance only; move it to PostgreSQL or Redis before scaling out.
+3. **Refresh is strictly single-use (D-032).** A client that loses the response to a refresh call is signed out. Say if you want a short grace window.
+4. **Registration is open (D-039)** and only IP-limited; no CAPTCHA or email verification.
+5. **Attendant limits** on stock-in, adjustment and count submit are still my proposal (D-012 note 1); the permission table follows it and one line changes it.
+6. **D-013 erasure/retention** and **D-018 hosting/backups** are still open. The audit log has no retention rule.
+7. Upgrading an old password hash at login is covered by unit tests of the decision, not an end-to-end test. The guard and rate-limit service are tested through HTTP, not as mocked units.
+8. CI test totals for this commit are not known until GitHub runs the workflow; the local counts above are not CI results.
+9. The new code reads `request.auth` and tenant-scopes through `Database.withBusiness`, but nothing yet prevents a future module from importing the Kysely instance directly (dependency-cruiser planned once more modules exist).
 
 ## Exact next step
 
-Wait for approval, then **Prompt 3: Identity (BE-04, BE-05, BE-06)** after D-011 is answered: password hashing (Argon2id), JWT access + rotating refresh tokens, `refresh_token`/`invite` migration, business onboarding in one tenant-scoped transaction, the `SECURITY DEFINER` login lookup, RBAC policy table implementing D-012, route x role matrix test, staff invites. The repository is pushed to `origin/staging` and CI is green there; nothing has been merged to `main` or deployed.
+Stop. Prompt 3 is complete. Wait for your review and approval before **Prompt 4**; nothing of it has been started. Nothing has been merged to `main` or deployed.

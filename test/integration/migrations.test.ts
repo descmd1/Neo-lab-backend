@@ -54,8 +54,16 @@ async function tableNames(c: pg.Client): Promise<string[]> {
   return r.rows.map((x) => x.t);
 }
 
+const ALL_MIGRATIONS = [
+  '0001_tenancy_identity',
+  '0002_catalogue_inventory',
+  '0003_identity_access',
+];
+
 const EXPECTED_TABLES = [
   'app_user',
+  'audit_log',
+  'auth_session',
   'batch',
   'business',
   'category',
@@ -63,7 +71,11 @@ const EXPECTED_TABLES = [
   'count_session',
   'currency',
   'device',
+  'invite',
+  'login_identity',
+  'password_reset',
   'product',
+  'refresh_token',
   'schema_migrations',
   'stock_event',
   'supplier',
@@ -78,7 +90,7 @@ describe('migrations from an empty database', () => {
     try {
       expect(await tableNames(c)).toEqual([]);
       const ran = await migrateUp(c, dir);
-      expect(ran).toEqual(['0001_tenancy_identity', '0002_catalogue_inventory']);
+      expect(ran).toEqual(ALL_MIGRATIONS);
       expect(await tableNames(c)).toEqual(EXPECTED_TABLES);
       const status = await migrationStatus(c, dir);
       expect(status).toEqual({
@@ -117,13 +129,24 @@ describe('migrations from an empty database', () => {
       }>(`
         SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity FROM pg_class c
         JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relname NOT IN ('currency', 'schema_migrations')
+        WHERE n.nspname = 'public' AND c.relkind = 'r'
+          AND c.relname NOT IN ('currency', 'schema_migrations', 'login_identity')
         ORDER BY 1`);
-      expect(r.rows.length).toBe(12);
+      expect(r.rows.length).toBe(17);
       for (const row of r.rows) {
         expect(row.relrowsecurity, row.relname).toBe(true);
         expect(row.relforcerowsecurity, row.relname).toBe(true);
       }
+      // login_identity is the one deliberate exception: RLS is on with no policy (denies the
+      // runtime role) and is not forced, so the SECURITY DEFINER lookup owner can read it
+      const li = await c.query<{ relrowsecurity: boolean; relforcerowsecurity: boolean }>(
+        `SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE relname = 'login_identity'`,
+      );
+      expect(li.rows[0]).toEqual({ relrowsecurity: true, relforcerowsecurity: false });
+      const policies = await c.query(
+        `SELECT 1 FROM pg_policies WHERE tablename = 'login_identity'`,
+      );
+      expect(policies.rowCount).toBe(0);
     } finally {
       await c.end();
     }
@@ -151,10 +174,7 @@ describe('rollback', () => {
     const c = await db.ownerClient();
     try {
       const before = await schemaSnapshot(c);
-      expect(await migrateDown(c, dir, 2)).toEqual([
-        '0002_catalogue_inventory',
-        '0001_tenancy_identity',
-      ]);
+      expect(await migrateDown(c, dir, 3)).toEqual([...ALL_MIGRATIONS].reverse());
       expect(await tableNames(c)).toEqual(['schema_migrations']);
       const fns = await c.query(`SELECT 1 FROM pg_proc WHERE pronamespace='public'::regnamespace`);
       expect(fns.rowCount).toBe(0);
@@ -169,11 +189,15 @@ describe('rollback', () => {
     const db = await freshDb(true);
     const c = await db.ownerClient();
     try {
+      expect(await migrateDown(c, dir, 1)).toEqual(['0003_identity_access']);
+      expect((await tableNames(c)).includes('login_identity')).toBe(false);
+      expect((await tableNames(c)).includes('stock_event')).toBe(true);
       expect(await migrateDown(c, dir, 1)).toEqual(['0002_catalogue_inventory']);
       expect((await tableNames(c)).includes('stock_event')).toBe(false);
       expect((await tableNames(c)).includes('business')).toBe(true);
       await migrateUp(c, dir);
       expect((await tableNames(c)).includes('stock_event')).toBe(true);
+      expect((await tableNames(c)).includes('login_identity')).toBe(true);
     } finally {
       await c.end();
     }
@@ -212,7 +236,19 @@ describe('migration from the immediately previous schema version', () => {
       );
 
       // upgrade to the latest version
-      expect(await migrateUp(c, dir)).toEqual(['0002_catalogue_inventory']);
+      expect(await migrateUp(c, dir)).toEqual(['0002_catalogue_inventory', '0003_identity_access']);
+
+      // the user created before identity existed can still be found by the login lookup
+      const li = await c.query<{ identifier: string; business_id: string; user_id: string }>(
+        'SELECT identifier, business_id, user_id FROM login_identity',
+      );
+      expect(li.rows).toEqual([
+        { identifier: 'ada@example.com', business_id: businessId, user_id: userId },
+      ]);
+      const resolved = await c.query('SELECT business_id, user_id FROM auth_resolve_login($1)', [
+        ' Ada@Example.com ',
+      ]);
+      expect(resolved.rows).toEqual([{ business_id: businessId, user_id: userId }]);
 
       const biz = await c.query('SELECT name, currency, timezone FROM business WHERE id = $1', [
         businessId,
@@ -312,7 +348,7 @@ describe('migration safety', () => {
     const [a, b] = await Promise.all([db.ownerClient(), db.ownerClient()]);
     try {
       const [ra, rb] = await Promise.all([migrateUp(a, dir), migrateUp(b, dir)]);
-      expect([ra.length, rb.length].sort()).toEqual([0, 2]);
+      expect([ra.length, rb.length].sort()).toEqual([0, 3]);
     } finally {
       await a.end();
       await b.end();
@@ -321,7 +357,7 @@ describe('migration safety', () => {
 
   it('the committed migration files are the ones the loader returns (no stray files)', async () => {
     const all = await loadMigrations(dir);
-    expect(all).toHaveLength(2);
+    expect(all).toHaveLength(3);
     const upSql = await readFile(
       path.join(root, 'migrations', '0001_tenancy_identity.up.sql'),
       'utf8',
@@ -348,7 +384,7 @@ describe('runtime role privileges', () => {
     const db = await freshDb(true);
     const c = await db.appClient();
     try {
-      expect((await c.query('SELECT name FROM schema_migrations')).rowCount).toBe(2);
+      expect((await c.query('SELECT name FROM schema_migrations')).rowCount).toBe(3);
       await expect(c.query(`DELETE FROM schema_migrations`)).rejects.toMatchObject({
         code: '42501',
       });

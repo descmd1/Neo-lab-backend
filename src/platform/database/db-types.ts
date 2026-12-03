@@ -166,6 +166,74 @@ export interface CountLineTable {
   created_at: CreatedAt;
 }
 
+export type SessionRevokedReason =
+  'logout' | 'reuse_detected' | 'password_changed' | 'password_reset' | 'user_deactivated';
+
+/** Only reachable through auth_resolve_login(); the runtime role has no privilege on it. */
+export interface LoginIdentityTable {
+  identifier: string;
+  business_id: string;
+  user_id: string;
+}
+
+export interface AuthSessionTable {
+  id: Generated<string>;
+  business_id: string;
+  user_id: string;
+  device_id: string;
+  created_at: Date;
+  expires_at: Date;
+  revoked_at: Date | null;
+  revoked_reason: SessionRevokedReason | null;
+}
+
+export interface RefreshTokenTable {
+  id: Generated<string>;
+  business_id: string;
+  session_id: string;
+  token_hash: string;
+  created_at: Date;
+  expires_at: Date;
+  used_at: Date | null;
+}
+
+export interface InviteTable {
+  id: Generated<string>;
+  business_id: string;
+  role: 'manager' | 'attendant';
+  invitee_name: string | null;
+  token_hash: string;
+  created_by: string;
+  created_at: Date;
+  expires_at: Date;
+  accepted_at: Date | null;
+  accepted_user_id: string | null;
+  revoked_at: Date | null;
+}
+
+export interface PasswordResetTable {
+  id: Generated<string>;
+  business_id: string;
+  user_id: string;
+  token_hash: string;
+  created_by: string;
+  created_at: Date;
+  expires_at: Date;
+  used_at: Date | null;
+}
+
+export interface AuditLogTable {
+  id: Generated<string>;
+  business_id: string;
+  actor_user_id: string | null;
+  action: string;
+  outcome: 'success' | 'denied';
+  target_user_id: string | null;
+  metadata: Generated<unknown>;
+  request_id: string | null;
+  created_at: Date;
+}
+
 export interface DB {
   currency: CurrencyTable;
   business: BusinessTable;
@@ -180,4 +248,10 @@ export interface DB {
   batch: BatchTable;
   count_session: CountSessionTable;
   count_line: CountLineTable;
+  login_identity: LoginIdentityTable;
+  auth_session: AuthSessionTable;
+  refresh_token: RefreshTokenTable;
+  invite: InviteTable;
+  password_reset: PasswordResetTable;
+  audit_log: AuditLogTable;
 }

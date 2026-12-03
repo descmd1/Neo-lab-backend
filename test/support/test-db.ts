@@ -17,6 +17,12 @@ const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
 export const APP_TEST_ROLE = 'afro_app_test';
 const APP_TEST_PASSWORD = 'test-only-app-password';
+/**
+ * An ordinary schema-owner role (not a superuser, no BYPASSRLS), like the migration role on a
+ * managed PostgreSQL. FORCE ROW LEVEL SECURITY binds it, so it sees what production's owner sees.
+ */
+export const OWNER_TEST_ROLE = 'afro_owner_test';
+const OWNER_TEST_PASSWORD = 'test-only-owner-password';
 
 export interface TestDatabase {
   name: string;
@@ -50,7 +56,7 @@ function withDatabase(base: URL, db: string, user?: string, password?: string): 
 }
 
 export async function createTestDatabase(
-  options: { migrate?: boolean | string } = {},
+  options: { migrate?: boolean | string; ordinaryOwner?: boolean } = {},
 ): Promise<TestDatabase> {
   const base = adminUrl();
   const name = `afro_test_${randomBytes(6).toString('hex')}`;
@@ -65,14 +71,31 @@ export async function createTestDatabase(
         `CREATE ROLE ${APP_TEST_ROLE} LOGIN PASSWORD '${APP_TEST_PASSWORD}' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE`,
       );
     }
+    if (options.ordinaryOwner === true) {
+      const owner = await admin.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [
+        OWNER_TEST_ROLE,
+      ]);
+      if (owner.rowCount === 0) {
+        await admin.query(
+          `CREATE ROLE ${OWNER_TEST_ROLE} LOGIN PASSWORD '${OWNER_TEST_PASSWORD}' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE`,
+        );
+      }
+    }
     await admin.query('SELECT pg_advisory_unlock(726155002)');
-    await admin.query(`CREATE DATABASE ${name}`);
+    await admin.query(
+      options.ordinaryOwner === true
+        ? `CREATE DATABASE ${name} OWNER ${OWNER_TEST_ROLE}`
+        : `CREATE DATABASE ${name}`,
+    );
     await admin.query(`GRANT CONNECT ON DATABASE ${name} TO ${APP_TEST_ROLE}`);
   } finally {
     await admin.end();
   }
 
-  const ownerUrl = withDatabase(base, name);
+  const ownerUrl =
+    options.ordinaryOwner === true
+      ? withDatabase(base, name, OWNER_TEST_ROLE, OWNER_TEST_PASSWORD)
+      : withDatabase(base, name);
   const appUrl = withDatabase(base, name, APP_TEST_ROLE, APP_TEST_PASSWORD);
 
   const db: TestDatabase = {

@@ -1,0 +1,60 @@
+import { Inject, Injectable } from '@nestjs/common';
+import { CLOCK, type Clock } from '../../platform/clock.js';
+import { Database, type Tx } from '../../platform/database/database.js';
+import { currentRequestId } from '../../platform/logging/request-context.js';
+
+export type AuditAction =
+  | 'business.registered'
+  | 'invite.created'
+  | 'invite.revoked'
+  | 'invite.accepted'
+  | 'staff.updated'
+  | 'staff.reset_code_issued'
+  | 'staff.action_denied'
+  | 'privilege_escalation_denied'
+  | 'password.changed'
+  | 'password.reset_completed'
+  | 'session.refresh_reuse_detected';
+
+/** Ids, role names and flags only. Never a password, token, code, email or phone number. */
+export type AuditMetadata = Record<string, string | number | boolean | null>;
+
+export interface AuditEntry {
+  businessId: string;
+  actorUserId?: string | null;
+  action: AuditAction;
+  outcome: 'success' | 'denied';
+  targetUserId?: string | null;
+  metadata?: AuditMetadata;
+}
+
+/** Writes to the append-only audit_log. */
+@Injectable()
+export class AuditService {
+  constructor(
+    private readonly db: Database,
+    @Inject(CLOCK) private readonly clock: Clock,
+  ) {}
+
+  /** Records inside the caller's transaction (so it commits or rolls back with the change). */
+  async record(trx: Tx, entry: AuditEntry): Promise<void> {
+    await trx
+      .insertInto('audit_log')
+      .values({
+        business_id: entry.businessId,
+        actor_user_id: entry.actorUserId ?? null,
+        action: entry.action,
+        outcome: entry.outcome,
+        target_user_id: entry.targetUserId ?? null,
+        metadata: entry.metadata ?? {},
+        request_id: currentRequestId() ?? null,
+        created_at: this.clock.now(),
+      })
+      .execute();
+  }
+
+  /** Records in its own transaction, for outcomes whose main transaction is rolled back. */
+  async recordStandalone(entry: AuditEntry): Promise<void> {
+    await this.db.withBusiness(entry.businessId, (trx) => this.record(trx, entry));
+  }
+}

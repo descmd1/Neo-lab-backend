@@ -6,6 +6,7 @@ import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import type { Logger } from 'pino';
 import { AppModule } from './app.module.js';
+import { systemClock, type Clock } from './platform/clock.js';
 import type { AppConfig } from './platform/config/config.js';
 import { AllExceptionsFilter } from './platform/http/all-exceptions.filter.js';
 import { REQUEST_ID_HEADER, resolveRequestId } from './platform/http/request-id.js';
@@ -17,6 +18,8 @@ import { requestContext } from './platform/logging/request-context.js';
 export interface CreateAppOptions {
   /** inject a logger (tests capture output); defaults to a pino logger at config.logLevel */
   logger?: Logger;
+  /** inject a clock (tests move time to exercise expiry); defaults to the system clock */
+  clock?: Clock;
 }
 
 /** Builds the fully configured, initialised (not listening) application. */
@@ -34,9 +37,13 @@ export async function createApp(
     trustProxy: config.trustProxy,
   });
 
-  const app = await NestFactory.create<NestFastifyApplication>(AppModule.forRoot(config), adapter, {
-    bufferLogs: true,
-  });
+  const app = await NestFactory.create<NestFastifyApplication>(
+    AppModule.forRoot(config, options.clock ?? systemClock),
+    adapter,
+    {
+      bufferLogs: true,
+    },
+  );
   app.useLogger(new NestPinoLogger(logger));
   app.enableShutdownHooks();
 

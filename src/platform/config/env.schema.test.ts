@@ -10,6 +10,7 @@ const PROD = {
   DATABASE_URL: 'postgres://u:secret-pw@db.internal:5432/afro',
   DATABASE_SSL: 'require',
   CORS_ORIGINS: 'https://app.example.com',
+  AUTH_JWT_SECRET: 'test-only-'.repeat(5), // synthetic, 45 characters; not a real secret
 };
 
 function problems(env: Record<string, string | undefined>): string[] {
@@ -117,6 +118,84 @@ describe('parseConfig', () => {
     const text = JSON.stringify(describeConfig(parseConfig(PROD)));
     expect(text).not.toContain('secret-pw');
     expect(text).not.toContain('postgres://');
+    expect(text).not.toContain('jwt-test-secret');
     expect(text).toContain('afro');
+  });
+});
+
+describe('authentication settings', () => {
+  it('uses documented defaults', () => {
+    const { auth } = parseConfig(DEV);
+    expect(auth).toMatchObject({
+      accessTokenTtlSeconds: 900,
+      refreshTokenTtlDays: 30,
+      sessionMaxDays: 90,
+      inviteTtlHours: 72,
+      resetCodeTtlHours: 24,
+      maxFailedLogins: 5,
+      attemptWindowSeconds: 900,
+      argon2: { memoryKiB: 19_456, passes: 2, parallelism: 1 },
+    });
+  });
+
+  it('generates a different random signing secret per process when none is set outside production', () => {
+    const a = parseConfig(DEV).auth.jwtSecret;
+    const b = parseConfig(DEV).auth.jwtSecret;
+    expect(a.length).toBeGreaterThanOrEqual(32);
+    expect(a).not.toBe(b);
+  });
+
+  it('uses the configured secret as is', () => {
+    expect(parseConfig(PROD).auth.jwtSecret).toBe(PROD.AUTH_JWT_SECRET);
+  });
+
+  it.each([
+    ['missing', undefined],
+    ['empty', ''],
+    ['shorter than 32 characters', 'short-secret'],
+  ])('requires a strong signing secret in production and staging (%s)', (_l, secret) => {
+    for (const appEnv of ['production', 'staging']) {
+      expect(problems({ ...PROD, APP_ENV: appEnv, AUTH_JWT_SECRET: secret })).toEqual([
+        expect.stringContaining('AUTH_JWT_SECRET'),
+      ]);
+    }
+  });
+
+  it('rejects a too-short secret even in development when one is supplied', () => {
+    expect(problems({ ...DEV, AUTH_JWT_SECRET: 'tiny' })).toEqual([
+      expect.stringContaining('AUTH_JWT_SECRET'),
+    ]);
+  });
+
+  it('never echoes the signing secret in an error', () => {
+    const text = problems({
+      ...PROD,
+      AUTH_JWT_SECRET: 'short-secret',
+      DATABASE_SSL: undefined,
+    }).join(', ');
+    expect(text).not.toContain('short-secret');
+  });
+
+  it('refuses weak Argon2id parameters in production but allows them in test', () => {
+    expect(problems({ ...PROD, AUTH_ARGON2_MEMORY_KIB: '1024' })).toEqual([
+      expect.stringContaining('AUTH_ARGON2'),
+    ]);
+    expect(problems({ ...PROD, AUTH_ARGON2_PASSES: '1' })).toEqual([
+      expect.stringContaining('AUTH_ARGON2'),
+    ]);
+    expect(
+      problems({
+        APP_ENV: 'test',
+        DATABASE_URL: 'postgres://u:p@localhost/afro_test_1',
+        AUTH_ARGON2_MEMORY_KIB: '1024',
+        AUTH_ARGON2_PASSES: '1',
+      }),
+    ).toEqual([]);
+  });
+
+  it('requires the session cap to be at least the refresh token lifetime', () => {
+    expect(
+      problems({ ...DEV, AUTH_REFRESH_TOKEN_TTL_DAYS: '60', AUTH_SESSION_MAX_DAYS: '30' }),
+    ).toEqual([expect.stringContaining('AUTH_SESSION_MAX_DAYS')]);
   });
 });

@@ -1,6 +1,6 @@
 import { pino, type Logger, type LoggerOptions } from 'pino';
 import type { LoggerService } from '@nestjs/common';
-import { currentRequestId } from './request-context.js';
+import { requestContext } from './request-context.js';
 
 export const REDACT_PATHS = [
   'req.headers.authorization',
@@ -24,8 +24,13 @@ export function createRootLogger(level: string, destination?: NodeJS.WritableStr
     redact: { paths: REDACT_PATHS, censor: '[redacted]' },
     // attaches the correlation id to every line written while a request is in flight
     mixin: () => {
-      const requestId = currentRequestId();
-      return requestId === undefined ? {} : { requestId };
+      const store = requestContext.getStore();
+      if (store === undefined) return {};
+      return {
+        requestId: store.requestId,
+        ...(store.businessId === undefined ? {} : { businessId: store.businessId }),
+        ...(store.userId === undefined ? {} : { userId: store.userId }),
+      };
     },
     formatters: { level: (label) => ({ level: label }) },
   };
