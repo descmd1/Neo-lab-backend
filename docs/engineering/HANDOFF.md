@@ -1,6 +1,6 @@
 # Handoff
 
-Last updated: 2026-12-03 · Phase: **Prompt 2 - Foundation (BE-01, BE-02, BE-03)** · State: **implemented and re-verified locally (2026-12-03); CI not yet run on GitHub**
+Last updated: 2026-12-03 · Phase: **Prompt 2 - Foundation (BE-01, BE-02, BE-03)** · State: **implemented; verified locally and by a green GitHub Actions run on `staging` (2026-12-03)**
 
 ## Completed
 
@@ -44,9 +44,31 @@ Run from Git Bash (pnpm 9.15.9, Node 26.13.0 on the host; CI and Docker use Node
 
 - **Real PostgreSQL:** yes. Integration tests (`test/support/test-db.ts`) connect to the Docker Postgres 17, create a `afro_test_<random>` database per file, run the real migrations and use a non-superuser role where RLS matters. No mocks or embedded substitutes; the helper refuses non-local hosts.
 - **Schema from scratch:** proven twice, by the CLI run above and by `migrations.test.ts` (empty to latest, up/down/up identical, 0001 with data to latest).
-- **GitHub Actions: NOT pushed, NOT executed.** `origin` (GitHub) `main` is still at the initial commit `896dd52`; `.github/workflows/ci.yml` is untracked locally. Only `actionlint` and local runs of each step back it. `gh` is not installed on this machine, so run status cannot be queried from here either.
+- **GitHub Actions:** pushed to branch `staging` and run successfully on GitHub; see "GitHub Actions verification" below.
 - **Environment note:** in PowerShell, `pnpm` fails with `MODULE_NOT_FOUND` for `C:\Program Files\nodejs\node_modules\corepack\dist\pnpm.js` (the Node 26 install no longer ships corepack). This is a host issue, not a repo defect; use Git Bash, or `npm i -g pnpm@9.15.9` fixes the shim for PowerShell.
-- Outstanding failures: none in the commands above. Outstanding gap: CI on GitHub.
+- Outstanding failures: none. CI on GitHub has since been run and passed (below).
+
+## GitHub Actions verification (2026-12-03)
+
+Confirmed from the GitHub Actions API, not inferred.
+
+| Item                | Value                                                                                                                                    |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Run                 | https://github.com/descmd1/Neo-lab-backend/actions/runs/47143170492 (workflow `CI`, branch `staging`)                                    |
+| Commit tested       | `9f3e981e953b99d123ab35ced3d9a7369262496a` (`ci: run workflow on pushes to staging`, on top of `4283b29`, the foundation commit)         |
+| Status / conclusion | `completed` / `success` (single job `verify`, about 72 s)                                                                                |
+| Runner              | `ubuntu-latest` (Linux)                                                                                                                  |
+| Node                | set from `.nvmrc` (24) via `actions/setup-node`; GitHub's API does not report the resolved version, so it is not independently confirmed |
+| PostgreSQL          | `postgres:17-alpine` service container on port 54329; the step `Integration tests (real PostgreSQL)` concluded `success`                 |
+
+Every step concluded `success`: install (frozen lockfile), format check, lint, type-check, unit tests, integration tests, build, **OpenAPI is up to date**, **Generated TypeScript client is up to date**, **Docker image builds**.
+
+**Local versus CI test counts (kept separate on purpose):**
+
+- **Local (this machine, 2026-12-03):** 84 unit tests (8 files) and 73 PostgreSQL integration tests (5 files), all passed.
+- **CI:** the unit and integration steps passed, but the totals were **not read** from the CI logs. Do not quote 84 or 73 as CI results until the logs are checked.
+
+Scope of this verification: `staging` only. No run on `main`, no deployment.
 
 ## Files changed
 
@@ -58,7 +80,7 @@ D-002/D-006 (server ordering, accept sales into negative stock, flag), D-004 (pe
 
 ## Not done / known limits (read these)
 
-1. **CI has never executed on GitHub.** It was validated with `actionlint` and every step was run locally, but Linux/GitHub-specific failures (e.g. pnpm action version, Postgres service port) are untested.
+1. **CI has run on GitHub only for `staging`** (green, below). It has not run on `main`, which is still at the initial commit, and CI test totals were not read from the logs (only step conclusions).
 2. **No deployment.** Hosting, secrets store, managed Postgres, SSL mode and the staging deploy step need D-018.
 3. **`app_user` columns are provisional** (D-011 unanswered). BE-04 also needs a `SECURITY DEFINER` login lookup because RLS hides users before a business is selected.
 4. **No role/audit/refresh-token/invite tables yet** (arrive with BE-04 to BE-06). No projection tables (BE-11).
@@ -73,4 +95,4 @@ D-002/D-006 (server ordering, accept sales into negative stock, flag), D-004 (pe
 
 ## Exact next step
 
-Wait for approval, then **Prompt 3: Identity (BE-04, BE-05, BE-06)** after D-011 is answered: password hashing (Argon2id), JWT access + rotating refresh tokens, `refresh_token`/`invite` migration, business onboarding in one tenant-scoped transaction, the `SECURITY DEFINER` login lookup, RBAC policy table implementing D-012, route x role matrix test, staff invites. Before that, push the repository and confirm the CI workflow goes green on GitHub.
+Wait for approval, then **Prompt 3: Identity (BE-04, BE-05, BE-06)** after D-011 is answered: password hashing (Argon2id), JWT access + rotating refresh tokens, `refresh_token`/`invite` migration, business onboarding in one tenant-scoped transaction, the `SECURITY DEFINER` login lookup, RBAC policy table implementing D-012, route x role matrix test, staff invites. The repository is pushed to `origin/staging` and CI is green there; nothing has been merged to `main` or deployed.
