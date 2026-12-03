@@ -1,6 +1,6 @@
 # Handoff
 
-Last updated: 2026-12-03 · Phase: **Prompt 3 - Identity and Access Management (BE-04, BE-05, BE-06)** · State: **implemented and verified locally; committed and pushed to `origin/staging` (CI result recorded below only once GitHub confirms it)**
+Last updated: 2026-12-03 · Phase: **Prompt 3 - Identity and Access Management (BE-04, BE-05, BE-06)** · State: **implemented and verified locally; committed as `f9b0046` and pushed to `origin/staging`; GitHub Actions run confirmed green (below)**
 
 ## Completed
 
@@ -27,6 +27,8 @@ Last updated: 2026-12-03 · Phase: **Prompt 3 - Identity and Access Management (
 
 Also run: `docker build -t afro-inventory-backend:local .` built; `gitleaks dir` (Docker image) found one false positive, the fake production secret in `env.schema.test.ts`, replaced by an obviously synthetic value, then reported no leaks.
 
+**GitHub Actions (confirmed from the API):** https://github.com/descmd1/Neo-lab-backend/actions/runs/47156140605, branch `staging`, commit `f9b00467061e44d92df02c6acd557c4f2f2295b1`, `completed` / `success` in about 88 s. Every step succeeded: install, format, lint, type-check, unit tests, integration tests against the PostgreSQL service container, build, OpenAPI up to date, client up to date, Docker image builds. The CI test totals were not read from the logs.
+
 For comparison, Prompt 2 had 84 unit and 73 integration tests. These are **local** counts. The CI totals for this commit are not known until GitHub runs it.
 
 **Mutation sanity checks** (temporarily broken, tests confirmed to fail, then restored): invite single-use check removed (2 integration tests fail); manager-management rule made permissive (policy unit tests and 2 integration tests fail); deactivated-user check removed from the guard (**no test failed at first**, so I added one that sets the status directly in the database; it now fails under the mutation).
@@ -50,7 +52,7 @@ D-011 (approved defaults), D-012 (permission model), D-010 (Kysely, SQL migratio
 5. **Attendant limits** on stock-in, adjustment and count submit are still my proposal (D-012 note 1); the permission table follows it and one line changes it.
 6. **D-013 erasure/retention** and **D-018 hosting/backups** are still open. The audit log has no retention rule.
 7. Upgrading an old password hash at login is covered by unit tests of the decision, not an end-to-end test. The guard and rate-limit service are tested through HTTP, not as mocked units.
-8. CI test totals for this commit are not known until GitHub runs the workflow; the local counts above are not CI results.
+8. CI step results are confirmed (above), but the CI test totals were not read from the logs; the counts in the table are local.
 9. The new code reads `request.auth` and tenant-scopes through `Database.withBusiness`, but nothing yet prevents a future module from importing the Kysely instance directly (dependency-cruiser planned once more modules exist).
 
 ## Exact next step
