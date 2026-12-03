@@ -1,6 +1,6 @@
 # Handoff
 
-Last updated: 2026-12-03 · Phase: **Prompt 3 follow-up: confirmed decisions applied (invite-only registration, operator recovery, progressive delay)** · State: **implemented and verified locally; commit and CI status in "Git and CI" below; Prompt 4 not started; awaiting your review**
+Last updated: 2026-12-03 · Phase: **Prompt 3 follow-up: confirmed decisions applied (invite-only registration, operator recovery, progressive delay)** · State: **implemented, verified locally, pushed to `origin/staging` as `892dce8`, GitHub Actions green; Prompt 4 not started; awaiting your review**
 
 ## Where Prompt 3 stands
 
@@ -54,7 +54,9 @@ Tests added or changed: `registration.test.ts` (18), `operator.test.ts` (13), ne
 
 ## Git and CI
 
-Recorded after the push, below.
+- Committed and pushed to `origin/staging` only (author Agholor David, no attribution lines): **`892dce82bc81f846f751f6069b9d6e7e068798d5`**, on top of `1255a87` (the earlier review docs) and `f9b0046` (Prompt 3). Nothing on `main`, no force-push, nothing deployed.
+- **GitHub Actions for `892dce8`**: run 47164137096, `completed` / `success` (confirmed from the API). Steps all `success`: install, format, lint, type-check, unit tests, integration tests against the PostgreSQL service container, build, OpenAPI up to date, client up to date, Docker image builds. The CI test totals were not read from the logs; the counts above are local.
+- The docs-only commit that records this section has not itself been checked on GitHub.
 
 ## Known limits (unchanged unless stated)
 
