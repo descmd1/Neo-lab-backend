@@ -1,0 +1,244 @@
+import { randomBytes } from 'node:crypto';
+import { z } from 'zod';
+
+export const APP_ENVS = ['development', 'test', 'staging', 'production'] as const;
+export type AppEnv = (typeof APP_ENVS)[number];
+
+const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'] as const;
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+const databaseUrl = z
+  .string()
+  .min(1)
+  .refine((v) => {
+    try {
+      const u = new URL(v);
+      return (u.protocol === 'postgres:' || u.protocol === 'postgresql:') && u.pathname.length > 1;
+    } catch {
+      return false;
+    }
+  }, 'must be a postgres:// URL that names a database');
+
+const intFromString = (min: number, max: number) => z.coerce.number().int().min(min).max(max);
+
+const baseSchema = z.object({
+  APP_ENV: z.enum(APP_ENVS),
+  HOST: z.string().min(1).default('0.0.0.0'),
+  PORT: intFromString(1, 65535).default(3000),
+  LOG_LEVEL: z.enum(LOG_LEVELS).optional(),
+  DATABASE_URL: databaseUrl,
+  DATABASE_POOL_MAX: intFromString(1, 100).default(10),
+  DATABASE_SSL: z.enum(['disable', 'require', 'verify-full']).optional(),
+  DATABASE_CONNECT_TIMEOUT_MS: intFromString(100, 60_000).default(5000),
+  READINESS_TIMEOUT_MS: intFromString(100, 30_000).default(2000),
+  CORS_ORIGINS: z.string().default(''),
+  BODY_LIMIT_BYTES: intFromString(1024, 50 * 1024 * 1024).default(1024 * 1024),
+  TRUST_PROXY: z
+    .enum(['true', 'false'])
+    .default('false')
+    .transform((v) => v === 'true'),
+  ENABLE_API_DOCS: z.enum(['true', 'false']).optional(),
+  MIGRATIONS_DIR: z.string().min(1).optional(),
+  // --- authentication (D-011 / D-030) ---
+  AUTH_JWT_SECRET: z.string().optional(),
+  AUTH_ACCESS_TOKEN_TTL_SECONDS: intFromString(30, 3600).default(900),
+  AUTH_REFRESH_TOKEN_TTL_DAYS: intFromString(1, 90).default(30),
+  AUTH_SESSION_MAX_DAYS: intFromString(1, 365).default(90),
+  AUTH_INVITE_TTL_HOURS: intFromString(1, 720).default(72),
+  AUTH_RESET_CODE_TTL_HOURS: intFromString(1, 168).default(24),
+  AUTH_MAX_FAILED_LOGINS: intFromString(1, 100).default(5),
+  AUTH_MAX_FAILED_LOGINS_PER_ACCOUNT: intFromString(1, 10_000).default(50),
+  AUTH_MAX_ATTEMPTS_PER_IP: intFromString(1, 10_000).default(30),
+  AUTH_REGISTRATION_INVITE_TTL_DAYS: intFromString(1, 90).default(14),
+  AUTH_ATTEMPT_WINDOW_SECONDS: intFromString(1, 86_400).default(900),
+  AUTH_ARGON2_MEMORY_KIB: intFromString(8, 1_048_576).default(19_456),
+  AUTH_ARGON2_PASSES: intFromString(1, 20).default(2),
+  AUTH_ARGON2_PARALLELISM: intFromString(1, 16).default(1),
+});
+
+export interface AppConfig {
+  appEnv: AppEnv;
+  isProductionLike: boolean;
+  host: string;
+  port: number;
+  logLevel: (typeof LOG_LEVELS)[number];
+  database: {
+    url: string;
+    name: string;
+    poolMax: number;
+    ssl: 'disable' | 'require' | 'verify-full';
+    connectTimeoutMs: number;
+  };
+  readinessTimeoutMs: number;
+  corsOrigins: string[];
+  bodyLimitBytes: number;
+  trustProxy: boolean;
+  apiDocsEnabled: boolean;
+  migrationsDir: string | undefined;
+  auth: AuthConfig;
+}
+
+export interface AuthConfig {
+  /** HS256 signing secret. Generated per process outside staging/production when unset. */
+  jwtSecret: string;
+  accessTokenTtlSeconds: number;
+  refreshTokenTtlDays: number;
+  sessionMaxDays: number;
+  inviteTtlHours: number;
+  resetCodeTtlHours: number;
+  /** failures per account AND client address before that pair is slowed down */
+  maxFailedLogins: number;
+  /** failures per account across all addresses before unfamiliar addresses are slowed down */
+  maxFailedLoginsPerAccount: number;
+  maxAttemptsPerIp: number;
+  /** default life of a registration code an operator issues */
+  registrationInviteTtlDays: number;
+  attemptWindowSeconds: number;
+  argon2: { memoryKiB: number; passes: number; parallelism: number };
+}
+
+/** OWASP minimums for Argon2id (19 MiB, 2 passes, 1 lane); enforced in staging and production. */
+export const ARGON2_MIN = { memoryKiB: 19_456, passes: 2 } as const;
+export const JWT_SECRET_MIN_LENGTH = 32;
+
+export class ConfigError extends Error {
+  constructor(public readonly problems: string[]) {
+    super(`Invalid configuration:\n${problems.map((p) => `  - ${p}`).join('\n')}`);
+    this.name = 'ConfigError';
+  }
+}
+
+/**
+ * Parses and cross-validates environment variables. Messages name variables and rules only:
+ * they never echo values, so a malformed DATABASE_URL cannot leak its password into logs.
+ */
+export function parseConfig(env: Record<string, string | undefined>): AppConfig {
+  const parsed = baseSchema.safeParse(env);
+  if (!parsed.success) {
+    throw new ConfigError(
+      parsed.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`),
+    );
+  }
+  const e = parsed.data;
+  const problems: string[] = [];
+  const productionLike = e.APP_ENV === 'production' || e.APP_ENV === 'staging';
+
+  const url = new URL(e.DATABASE_URL);
+  const dbName = decodeURIComponent(url.pathname.slice(1));
+  const corsOrigins = e.CORS_ORIGINS.split(',')
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+
+  if (e.APP_ENV === 'test' && !/test/i.test(dbName)) {
+    problems.push('DATABASE_URL: in APP_ENV=test the database name must contain "test"');
+  }
+  if (e.APP_ENV === 'development' && !LOCAL_HOSTS.has(url.hostname)) {
+    problems.push('DATABASE_URL: in APP_ENV=development the database host must be local');
+  }
+  if (productionLike) {
+    if (e.DATABASE_SSL === undefined) {
+      problems.push('DATABASE_SSL: required in staging and production');
+    } else if (e.DATABASE_SSL === 'disable') {
+      problems.push('DATABASE_SSL: must not be "disable" in staging and production');
+    }
+    if (/test/i.test(dbName)) {
+      problems.push('DATABASE_URL: staging/production must not point at a database named "test"');
+    }
+    if (corsOrigins.includes('*')) {
+      problems.push('CORS_ORIGINS: wildcard "*" is not allowed in staging and production');
+    }
+    if (e.LOG_LEVEL === 'trace' || e.LOG_LEVEL === 'debug') {
+      problems.push('LOG_LEVEL: debug/trace is not allowed in staging and production');
+    }
+  }
+  for (const o of corsOrigins) {
+    if (o !== '*' && !/^https?:\/\/[^/\s]+$/.test(o)) {
+      problems.push('CORS_ORIGINS: each origin must look like https://host[:port] (no path)');
+      break;
+    }
+  }
+  if (productionLike) {
+    if (e.AUTH_JWT_SECRET === undefined || e.AUTH_JWT_SECRET.length < JWT_SECRET_MIN_LENGTH) {
+      problems.push(
+        `AUTH_JWT_SECRET: required in staging and production, at least ${JWT_SECRET_MIN_LENGTH} characters`,
+      );
+    }
+    if (
+      e.AUTH_ARGON2_MEMORY_KIB < ARGON2_MIN.memoryKiB ||
+      e.AUTH_ARGON2_PASSES < ARGON2_MIN.passes
+    ) {
+      problems.push('AUTH_ARGON2_*: weaker than the Argon2id minimum in staging and production');
+    }
+  } else if (
+    e.AUTH_JWT_SECRET !== undefined &&
+    e.AUTH_JWT_SECRET.length > 0 &&
+    e.AUTH_JWT_SECRET.length < JWT_SECRET_MIN_LENGTH
+  ) {
+    problems.push(`AUTH_JWT_SECRET: at least ${JWT_SECRET_MIN_LENGTH} characters when set`);
+  }
+  if (e.AUTH_SESSION_MAX_DAYS < e.AUTH_REFRESH_TOKEN_TTL_DAYS) {
+    problems.push('AUTH_SESSION_MAX_DAYS: must not be shorter than AUTH_REFRESH_TOKEN_TTL_DAYS');
+  }
+  if (e.AUTH_MAX_FAILED_LOGINS_PER_ACCOUNT < e.AUTH_MAX_FAILED_LOGINS) {
+    problems.push(
+      'AUTH_MAX_FAILED_LOGINS_PER_ACCOUNT: must not be lower than AUTH_MAX_FAILED_LOGINS',
+    );
+  }
+  if (problems.length > 0) throw new ConfigError(problems);
+
+  return {
+    appEnv: e.APP_ENV,
+    isProductionLike: productionLike,
+    host: e.HOST,
+    port: e.PORT,
+    logLevel: e.LOG_LEVEL ?? (e.APP_ENV === 'test' ? 'silent' : 'info'),
+    database: {
+      url: e.DATABASE_URL,
+      name: dbName,
+      poolMax: e.DATABASE_POOL_MAX,
+      ssl: e.DATABASE_SSL ?? 'disable',
+      connectTimeoutMs: e.DATABASE_CONNECT_TIMEOUT_MS,
+    },
+    readinessTimeoutMs: e.READINESS_TIMEOUT_MS,
+    corsOrigins,
+    bodyLimitBytes: e.BODY_LIMIT_BYTES,
+    trustProxy: e.TRUST_PROXY,
+    apiDocsEnabled:
+      e.ENABLE_API_DOCS === undefined ? !productionLike : e.ENABLE_API_DOCS === 'true',
+    migrationsDir: e.MIGRATIONS_DIR,
+    auth: {
+      jwtSecret:
+        e.AUTH_JWT_SECRET !== undefined && e.AUTH_JWT_SECRET.length > 0
+          ? e.AUTH_JWT_SECRET
+          : randomBytes(48).toString('base64url'),
+      accessTokenTtlSeconds: e.AUTH_ACCESS_TOKEN_TTL_SECONDS,
+      refreshTokenTtlDays: e.AUTH_REFRESH_TOKEN_TTL_DAYS,
+      sessionMaxDays: e.AUTH_SESSION_MAX_DAYS,
+      inviteTtlHours: e.AUTH_INVITE_TTL_HOURS,
+      resetCodeTtlHours: e.AUTH_RESET_CODE_TTL_HOURS,
+      maxFailedLogins: e.AUTH_MAX_FAILED_LOGINS,
+      maxFailedLoginsPerAccount: e.AUTH_MAX_FAILED_LOGINS_PER_ACCOUNT,
+      maxAttemptsPerIp: e.AUTH_MAX_ATTEMPTS_PER_IP,
+      registrationInviteTtlDays: e.AUTH_REGISTRATION_INVITE_TTL_DAYS,
+      attemptWindowSeconds: e.AUTH_ATTEMPT_WINDOW_SECONDS,
+      argon2: {
+        memoryKiB: e.AUTH_ARGON2_MEMORY_KIB,
+        passes: e.AUTH_ARGON2_PASSES,
+        parallelism: e.AUTH_ARGON2_PARALLELISM,
+      },
+    },
+  };
+}
+
+/** Safe-to-log view of the config: no connection string, no credentials. */
+export function describeConfig(c: AppConfig): Record<string, unknown> {
+  return {
+    appEnv: c.appEnv,
+    host: c.host,
+    port: c.port,
+    logLevel: c.logLevel,
+    database: { name: c.database.name, poolMax: c.database.poolMax, ssl: c.database.ssl },
+    corsOrigins: c.corsOrigins,
+    apiDocsEnabled: c.apiDocsEnabled,
+  };
+}

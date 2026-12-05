@@ -1,0 +1,433 @@
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import type pg from 'pg';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  MigrationError,
+  loadMigrations,
+  migrateDown,
+  migrateUp,
+  migrationStatus,
+  resolveMigrationsDir,
+} from '../../src/platform/database/migrator.js';
+import { createTestDatabase, type TestDatabase } from '../support/test-db.js';
+
+const dir = resolveMigrationsDir(undefined);
+const root = path.resolve(import.meta.dirname, '../..');
+const created: TestDatabase[] = [];
+
+async function freshDb(migrate: boolean | string = false): Promise<TestDatabase> {
+  const db = await createTestDatabase({ migrate });
+  created.push(db);
+  return db;
+}
+afterEach(async () => {
+  await Promise.all(created.splice(0).map((d) => d.drop()));
+});
+
+async function schemaSnapshot(c: pg.Client): Promise<string> {
+  const cols = await c.query<{ s: string }>(`
+    SELECT table_name || '.' || column_name || ':' || data_type || ':' || is_nullable || ':' ||
+           coalesce(column_default, '') AS s
+    FROM information_schema.columns WHERE table_schema = 'public' AND table_name <> 'schema_migrations'
+    ORDER BY 1`);
+  const cons = await c.query<{ s: string }>(`
+    SELECT conrelid::regclass || ':' || conname || ':' || pg_get_constraintdef(oid) AS s
+    FROM pg_constraint WHERE connamespace = 'public'::regnamespace ORDER BY 1`);
+  const idx = await c.query<{ s: string }>(
+    `SELECT indexdef AS s FROM pg_indexes WHERE schemaname = 'public' ORDER BY 1`,
+  );
+  const trg = await c.query<{ s: string }>(
+    `SELECT tgrelid::regclass || ':' || tgname AS s FROM pg_trigger WHERE NOT tgisinternal ORDER BY 1`,
+  );
+  const pol = await c.query<{ s: string }>(
+    `SELECT tablename || ':' || policyname || ':' || coalesce(qual, '') AS s FROM pg_policies ORDER BY 1`,
+  );
+  return [cols, cons, idx, trg, pol].map((r) => r.rows.map((x) => x.s).join('\n')).join('\n--\n');
+}
+
+async function tableNames(c: pg.Client): Promise<string[]> {
+  const r = await c.query<{ t: string }>(
+    `SELECT table_name AS t FROM information_schema.tables WHERE table_schema='public' ORDER BY 1`,
+  );
+  return r.rows.map((x) => x.t);
+}
+
+const ALL_MIGRATIONS = [
+  '0001_tenancy_identity',
+  '0002_catalogue_inventory',
+  '0003_identity_access',
+  '0004_operator_access',
+];
+
+const EXPECTED_TABLES = [
+  'app_user',
+  'audit_log',
+  'auth_session',
+  'batch',
+  'business',
+  'category',
+  'count_line',
+  'count_session',
+  'currency',
+  'device',
+  'invite',
+  'login_identity',
+  'operator_audit',
+  'password_reset',
+  'product',
+  'refresh_token',
+  'registration_invite',
+  'schema_migrations',
+  'stock_event',
+  'supplier',
+  'sync_state',
+  'unit',
+];
+
+describe('migrations from an empty database', () => {
+  it('apply cleanly, record themselves, and create every foundation table', async () => {
+    const db = await freshDb(false);
+    const c = await db.ownerClient();
+    try {
+      expect(await tableNames(c)).toEqual([]);
+      const ran = await migrateUp(c, dir);
+      expect(ran).toEqual(ALL_MIGRATIONS);
+      expect(await tableNames(c)).toEqual(EXPECTED_TABLES);
+      const status = await migrationStatus(c, dir);
+      expect(status).toEqual({
+        applied: ran,
+        pending: [],
+        current: true,
+      });
+      const currencies = await c.query<{ code: string; minor_unit_exponent: number }>(
+        'SELECT code, minor_unit_exponent FROM currency ORDER BY code',
+      );
+      expect(currencies.rows.map((r) => r.code)).toEqual(['EUR', 'GBP', 'GHS', 'NGN', 'USD']);
+      expect(currencies.rows.every((r) => r.minor_unit_exponent === 2)).toBe(true);
+    } finally {
+      await c.end();
+    }
+  });
+
+  it('are idempotent: a second run applies nothing', async () => {
+    const db = await freshDb(true);
+    const c = await db.ownerClient();
+    try {
+      expect(await migrateUp(c, dir)).toEqual([]);
+    } finally {
+      await c.end();
+    }
+  });
+
+  it('enable and force row-level security on every business-owned table', async () => {
+    const db = await freshDb(true);
+    const c = await db.ownerClient();
+    try {
+      const r = await c.query<{
+        relname: string;
+        relrowsecurity: boolean;
+        relforcerowsecurity: boolean;
+      }>(`
+        SELECT c.relname, c.relrowsecurity, c.relforcerowsecurity FROM pg_class c
+        JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE n.nspname = 'public' AND c.relkind = 'r'
+          AND c.relname NOT IN (
+            'currency', 'schema_migrations', 'login_identity', 'operator_audit', 'registration_invite'
+          )
+        ORDER BY 1`);
+      expect(r.rows.length).toBe(17);
+      for (const row of r.rows) {
+        expect(row.relrowsecurity, row.relname).toBe(true);
+        expect(row.relforcerowsecurity, row.relname).toBe(true);
+      }
+      // login_identity is the one deliberate exception: RLS is on with no policy (denies the
+      // runtime role) and is not forced, so the SECURITY DEFINER lookup owner can read it
+      const li = await c.query<{ relrowsecurity: boolean; relforcerowsecurity: boolean }>(
+        `SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE relname = 'login_identity'`,
+      );
+      expect(li.rows[0]).toEqual({ relrowsecurity: true, relforcerowsecurity: false });
+      const policies = await c.query(
+        `SELECT 1 FROM pg_policies WHERE tablename = 'login_identity'`,
+      );
+      expect(policies.rowCount).toBe(0);
+      // operator_audit is global and append-only: RLS on with no policy, not forced, and the
+      // runtime role is also revoked (tested in operator.test.ts)
+      const oa = await c.query<{ relrowsecurity: boolean; relforcerowsecurity: boolean }>(
+        `SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE relname = 'operator_audit'`,
+      );
+      expect(oa.rows[0]).toEqual({ relrowsecurity: true, relforcerowsecurity: false });
+      // registration_invite is global by nature (it exists before any business); it holds hashes
+      // only and is protected by column-level grants rather than RLS
+      const ri = await c.query<{ relrowsecurity: boolean }>(
+        `SELECT relrowsecurity FROM pg_class WHERE relname = 'registration_invite'`,
+      );
+      expect(ri.rows[0]).toEqual({ relrowsecurity: false });
+    } finally {
+      await c.end();
+    }
+  });
+
+  it('every business-owned table has a business_id column (or is business itself)', async () => {
+    const db = await freshDb(true);
+    const c = await db.ownerClient();
+    try {
+      const r = await c.query<{ table_name: string }>(`
+        SELECT t.table_name FROM information_schema.tables t
+        WHERE t.table_schema = 'public' AND t.table_name NOT IN (
+          'currency', 'schema_migrations', 'business', 'registration_invite', 'operator_audit'
+        )
+          AND NOT EXISTS (SELECT 1 FROM information_schema.columns c
+            WHERE c.table_schema = 'public' AND c.table_name = t.table_name AND c.column_name = 'business_id')`);
+      expect(r.rows).toEqual([]);
+    } finally {
+      await c.end();
+    }
+  });
+});
+
+describe('rollback', () => {
+  it('up -> down -> up reproduces an identical schema', async () => {
+    const db = await freshDb(true);
+    const c = await db.ownerClient();
+    try {
+      const before = await schemaSnapshot(c);
+      expect(await migrateDown(c, dir, 4)).toEqual([...ALL_MIGRATIONS].reverse());
+      expect(await tableNames(c)).toEqual(['schema_migrations']);
+      const fns = await c.query(`SELECT 1 FROM pg_proc WHERE pronamespace='public'::regnamespace`);
+      expect(fns.rowCount).toBe(0);
+      await migrateUp(c, dir);
+      expect(await schemaSnapshot(c)).toBe(before);
+    } finally {
+      await c.end();
+    }
+  });
+
+  it('each migration can be reverted on its own and re-applied', async () => {
+    const db = await freshDb(true);
+    const c = await db.ownerClient();
+    try {
+      expect(await migrateDown(c, dir, 1)).toEqual(['0004_operator_access']);
+      expect((await tableNames(c)).includes('registration_invite')).toBe(false);
+      expect((await tableNames(c)).includes('login_identity')).toBe(true);
+      expect(await migrateDown(c, dir, 1)).toEqual(['0003_identity_access']);
+      expect((await tableNames(c)).includes('login_identity')).toBe(false);
+      expect((await tableNames(c)).includes('stock_event')).toBe(true);
+      expect(await migrateDown(c, dir, 1)).toEqual(['0002_catalogue_inventory']);
+      expect((await tableNames(c)).includes('stock_event')).toBe(false);
+      expect((await tableNames(c)).includes('business')).toBe(true);
+      await migrateUp(c, dir);
+      expect((await tableNames(c)).includes('stock_event')).toBe(true);
+      expect((await tableNames(c)).includes('login_identity')).toBe(true);
+    } finally {
+      await c.end();
+    }
+  });
+});
+
+describe('migration from the immediately previous schema version', () => {
+  it('preserves existing data, backfills sync_state and activates the new constraints', async () => {
+    const db = await freshDb('0001_tenancy_identity');
+    const c = await db.ownerClient();
+    try {
+      expect(await tableNames(c)).toEqual([
+        'app_user',
+        'business',
+        'currency',
+        'device',
+        'schema_migrations',
+      ]);
+
+      // data written under schema version 1
+      const businessId = randomUUID();
+      const userId = randomUUID();
+      const deviceId = randomUUID();
+      await c.query(
+        `INSERT INTO business (id, name, currency, timezone) VALUES ($1, 'Mama Put', 'NGN', 'Africa/Lagos')`,
+        [businessId],
+      );
+      await c.query(
+        `INSERT INTO app_user (id, business_id, role, display_name, email, password_hash)
+         VALUES ($1, $2, 'owner', 'Ada', 'ada@example.com', $3)`,
+        [userId, businessId, 'x'.repeat(40)],
+      );
+      await c.query(
+        `INSERT INTO device (id, business_id, user_id, label) VALUES ($1, $2, $3, 'till')`,
+        [deviceId, businessId, userId],
+      );
+
+      // upgrade to the latest version
+      expect(await migrateUp(c, dir)).toEqual([
+        '0002_catalogue_inventory',
+        '0003_identity_access',
+        '0004_operator_access',
+      ]);
+
+      // the user created before identity existed can still be found by the login lookup
+      const li = await c.query<{ identifier: string; business_id: string; user_id: string }>(
+        'SELECT identifier, business_id, user_id FROM login_identity',
+      );
+      expect(li.rows).toEqual([
+        { identifier: 'ada@example.com', business_id: businessId, user_id: userId },
+      ]);
+      const resolved = await c.query('SELECT business_id, user_id FROM auth_resolve_login($1)', [
+        ' Ada@Example.com ',
+      ]);
+      expect(resolved.rows).toEqual([{ business_id: businessId, user_id: userId }]);
+
+      const biz = await c.query('SELECT name, currency, timezone FROM business WHERE id = $1', [
+        businessId,
+      ]);
+      expect(biz.rows).toEqual([{ name: 'Mama Put', currency: 'NGN', timezone: 'Africa/Lagos' }]);
+      expect((await c.query('SELECT 1 FROM app_user WHERE id = $1', [userId])).rowCount).toBe(1);
+      expect((await c.query('SELECT 1 FROM device WHERE id = $1', [deviceId])).rowCount).toBe(1);
+
+      const sync = await c.query(
+        'SELECT last_seq::text, last_change_seq::text FROM sync_state WHERE business_id = $1',
+        [businessId],
+      );
+      expect(sync.rows).toEqual([{ last_seq: '0', last_change_seq: '0' }]);
+
+      // the old rows are usable by the new tables
+      const productId = randomUUID();
+      await c.query(`INSERT INTO product (id, business_id, name) VALUES ($1, $2, 'Garri')`, [
+        productId,
+        businessId,
+      ]);
+      await c.query(
+        `INSERT INTO stock_event (business_id, client_event_id, device_id, user_id, type, product_id, payload, occurred_at, seq)
+         VALUES ($1, $2, $3, $4, 'sale', $5, '{}', now(), 1)`,
+        [businessId, randomUUID(), deviceId, userId, productId],
+      );
+      // and the new currency guard now protects the pre-existing business
+      await expect(
+        c.query(`UPDATE business SET currency = 'USD' WHERE id = $1`, [businessId]),
+      ).rejects.toMatchObject({ code: '23514' });
+    } finally {
+      await c.end();
+    }
+  });
+
+  it('a database upgraded step by step has the same schema as one migrated in one go', async () => {
+    const stepped = await freshDb('0001_tenancy_identity');
+    const direct = await freshDb(true);
+    const a = await stepped.ownerClient();
+    const b = await direct.ownerClient();
+    try {
+      await migrateUp(a, dir);
+      expect(await schemaSnapshot(a)).toBe(await schemaSnapshot(b));
+    } finally {
+      await a.end();
+      await b.end();
+    }
+  });
+});
+
+describe('migration safety', () => {
+  it('detects a migration edited after it was applied', async () => {
+    const db = await freshDb(true);
+    const c = await db.ownerClient();
+    try {
+      await c.query(
+        `UPDATE schema_migrations SET checksum = 'tampered' WHERE name = '0001_tenancy_identity'`,
+      );
+      await expect(migrateUp(c, dir)).rejects.toThrow(MigrationError);
+      await expect(migrateUp(c, dir)).rejects.toThrow(/modified after it was applied/);
+      expect((await migrationStatus(c, dir)).current).toBe(false);
+    } finally {
+      await c.end();
+    }
+  });
+
+  it('rolls back a failing migration completely and leaves earlier ones recorded', async () => {
+    const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+    const os = await import('node:os');
+    const tmp = await mkdtemp(path.join(os.tmpdir(), 'afro-bad-mig-'));
+    try {
+      const files: Record<string, string> = {
+        '0001_ok.up.sql': 'CREATE TABLE ok_table (id int);',
+        '0001_ok.down.sql': 'DROP TABLE ok_table;',
+        '0002_bad.up.sql': 'CREATE TABLE half_made (id int); SELECT 1/0;',
+        '0002_bad.down.sql': 'DROP TABLE half_made;',
+      };
+      for (const [n, body] of Object.entries(files)) await writeFile(path.join(tmp, n), body);
+      const db = await freshDb(false);
+      const c = await db.ownerClient();
+      try {
+        await expect(migrateUp(c, tmp)).rejects.toMatchObject({ code: '22012' });
+        const tables = await tableNames(c);
+        expect(tables).toContain('ok_table');
+        expect(tables).not.toContain('half_made');
+        const rec = await c.query('SELECT name FROM schema_migrations');
+        expect(rec.rows).toEqual([{ name: '0001_ok' }]);
+      } finally {
+        await c.end();
+      }
+    } finally {
+      await rm(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('serialises concurrent migrators with an advisory lock (no double apply)', async () => {
+    const db = await freshDb(false);
+    const [a, b] = await Promise.all([db.ownerClient(), db.ownerClient()]);
+    try {
+      const [ra, rb] = await Promise.all([migrateUp(a, dir), migrateUp(b, dir)]);
+      expect([ra.length, rb.length].sort()).toEqual([0, 4]);
+    } finally {
+      await a.end();
+      await b.end();
+    }
+  });
+
+  it('the committed migration files are the ones the loader returns (no stray files)', async () => {
+    const all = await loadMigrations(dir);
+    expect(all).toHaveLength(4);
+    const upSql = await readFile(
+      path.join(root, 'migrations', '0001_tenancy_identity.up.sql'),
+      'utf8',
+    );
+    expect(upSql).toContain('UTC');
+  });
+});
+
+describe('runtime role privileges', () => {
+  it('is not a superuser and cannot bypass row-level security', async () => {
+    const db = await freshDb(true);
+    const c = await db.appClient();
+    try {
+      const r = await c.query<{ rolsuper: boolean; rolbypassrls: boolean }>(
+        `SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user`,
+      );
+      expect(r.rows[0]).toEqual({ rolsuper: false, rolbypassrls: false });
+    } finally {
+      await c.end();
+    }
+  });
+
+  it('can read but not write migration bookkeeping or reference data, and cannot alter stock events', async () => {
+    const db = await freshDb(true);
+    const c = await db.appClient();
+    try {
+      expect((await c.query('SELECT name FROM schema_migrations')).rowCount).toBe(4);
+      await expect(c.query(`DELETE FROM schema_migrations`)).rejects.toMatchObject({
+        code: '42501',
+      });
+      await expect(
+        c.query(`INSERT INTO schema_migrations (name, checksum) VALUES ('x', 'y')`),
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(c.query(`INSERT INTO currency VALUES ('JPY', 0, 'Yen')`)).rejects.toMatchObject({
+        code: '42501',
+      });
+      await expect(c.query(`UPDATE stock_event SET type = 'sale'`)).rejects.toMatchObject({
+        code: '42501',
+      });
+      await expect(c.query(`DELETE FROM stock_event`)).rejects.toMatchObject({ code: '42501' });
+      await expect(c.query(`TRUNCATE stock_event`)).rejects.toMatchObject({ code: '42501' });
+      await expect(c.query('DROP TABLE product')).rejects.toMatchObject({ code: '42501' });
+    } finally {
+      await c.end();
+    }
+  });
+});

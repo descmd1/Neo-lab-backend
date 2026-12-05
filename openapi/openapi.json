@@ -1,0 +1,1786 @@
+{
+  "components": {
+    "schemas": {
+      "AcceptInviteDto": {
+        "properties": {
+          "code": {
+            "description": "The invite code the owner or manager gave you.",
+            "type": "string"
+          },
+          "deviceId": {
+            "description": "The deviceId returned by an earlier sign-in on this device, to keep one device.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "deviceLabel": {
+            "example": "Shop phone",
+            "maxLength": 100,
+            "type": "string"
+          },
+          "displayName": {
+            "example": "Amaka Obi",
+            "maxLength": 200,
+            "type": "string"
+          },
+          "email": {
+            "description": "Provide an email, a phone number, or both.",
+            "example": "amaka@example.com",
+            "maxLength": 254,
+            "type": "string"
+          },
+          "password": {
+            "description": "Not trimmed. Rejected if too short, too common or similar to the account.",
+            "format": "password",
+            "maxLength": 128,
+            "minLength": 10,
+            "type": "string"
+          },
+          "phone": {
+            "description": "E.164 format",
+            "example": "+2348012345678",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "displayName",
+          "password"
+        ],
+        "type": "object"
+      },
+      "BusinessDto": {
+        "properties": {
+          "currency": {
+            "description": "Fixed at sign-up; money is stored in minor units.",
+            "enum": [
+              "NGN",
+              "GHS",
+              "GBP",
+              "USD",
+              "EUR"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "timezone": {
+            "example": "Africa/Lagos",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "currency",
+          "timezone"
+        ],
+        "type": "object"
+      },
+      "ChangePasswordDto": {
+        "properties": {
+          "currentPassword": {
+            "format": "password",
+            "maxLength": 1024,
+            "type": "string"
+          },
+          "newPassword": {
+            "description": "Not trimmed. Rejected if too short, too common or similar to the account.",
+            "format": "password",
+            "maxLength": 128,
+            "minLength": 10,
+            "type": "string"
+          }
+        },
+        "required": [
+          "currentPassword",
+          "newPassword"
+        ],
+        "type": "object"
+      },
+      "CreateInviteDto": {
+        "properties": {
+          "inviteeName": {
+            "example": "Amaka Obi",
+            "maxLength": 200,
+            "type": "string"
+          },
+          "role": {
+            "description": "Only the owner can invite a manager.",
+            "enum": [
+              "manager",
+              "attendant"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "type": "object"
+      },
+      "ErrorDetailDto": {
+        "properties": {
+          "field": {
+            "description": "Dotted path of the invalid field.",
+            "example": "items.0.quantity",
+            "type": "string"
+          },
+          "message": {
+            "example": "quantity must be a positive number",
+            "type": "string"
+          },
+          "rule": {
+            "description": "Machine-readable rule that failed.",
+            "example": "isPositive",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "rule",
+          "message"
+        ],
+        "type": "object"
+      },
+      "ErrorResponseDto": {
+        "properties": {
+          "code": {
+            "description": "Stable machine-readable error code. Clients branch on this, never on message.",
+            "enum": [
+              "bad_request",
+              "validation_failed",
+              "unauthenticated",
+              "invalid_credentials",
+              "forbidden",
+              "account_deactivated",
+              "not_found",
+              "method_not_allowed",
+              "invalid_code",
+              "code_expired",
+              "code_used",
+              "conflict",
+              "immutable_record",
+              "payload_too_large",
+              "unsupported_media_type",
+              "invalid_reference",
+              "constraint_violation",
+              "rate_limited",
+              "internal_error",
+              "service_unavailable"
+            ],
+            "example": "validation_failed",
+            "type": "string"
+          },
+          "details": {
+            "items": {
+              "$ref": "#/components/schemas/ErrorDetailDto"
+            },
+            "type": "array"
+          },
+          "message": {
+            "example": "Some of the information sent is not valid.",
+            "type": "string"
+          },
+          "requestId": {
+            "description": "Correlation id, also returned in the x-request-id header. Quote it to support.",
+            "example": "3f1d6a1e-9f0b-4a54-b7a2-0c8c2f6a9d11",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "requestId"
+        ],
+        "type": "object"
+      },
+      "InviteCreatedDto": {
+        "properties": {
+          "code": {
+            "description": "Shown once. Share it with the person (for example on WhatsApp).",
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "inviteeName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "manager",
+              "attendant"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "code",
+          "role",
+          "inviteeName",
+          "expiresAt"
+        ],
+        "type": "object"
+      },
+      "InviteDto": {
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "inviteeName": {
+            "nullable": true,
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "manager",
+              "attendant"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "accepted",
+              "revoked",
+              "expired"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "role",
+          "inviteeName",
+          "status",
+          "createdAt",
+          "expiresAt"
+        ],
+        "type": "object"
+      },
+      "LivenessDto": {
+        "properties": {
+          "status": {
+            "enum": [
+              "ok"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
+      "LoginDto": {
+        "properties": {
+          "deviceId": {
+            "description": "The deviceId returned by an earlier sign-in on this device, to keep one device.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "deviceLabel": {
+            "example": "Shop phone",
+            "maxLength": 100,
+            "type": "string"
+          },
+          "identifier": {
+            "description": "Email address or phone number (E.164). Owners use email; staff may use either.",
+            "example": "amaka@example.com",
+            "maxLength": 254,
+            "type": "string"
+          },
+          "password": {
+            "format": "password",
+            "maxLength": 1024,
+            "type": "string"
+          }
+        },
+        "required": [
+          "identifier",
+          "password"
+        ],
+        "type": "object"
+      },
+      "MeDto": {
+        "properties": {
+          "business": {
+            "$ref": "#/components/schemas/BusinessDto"
+          },
+          "permissions": {
+            "description": "What this role may do; use it to hide actions the person cannot use.",
+            "items": {
+              "enum": [
+                "sale.record",
+                "stock.in",
+                "stock.spoilage",
+                "stock.adjust",
+                "count.enter",
+                "count.submit",
+                "cost.view",
+                "catalogue.write",
+                "record.archive",
+                "report.view",
+                "data.export",
+                "staff.manage_attendants",
+                "staff.manage_managers",
+                "business.settings"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "user": {
+            "$ref": "#/components/schemas/MeUserDto"
+          }
+        },
+        "required": [
+          "user",
+          "business",
+          "permissions"
+        ],
+        "type": "object"
+      },
+      "MeUserDto": {
+        "properties": {
+          "displayName": {
+            "type": "string"
+          },
+          "email": {
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "phone": {
+            "nullable": true,
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "owner",
+              "manager",
+              "attendant"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "displayName",
+          "email",
+          "phone",
+          "role"
+        ],
+        "type": "object"
+      },
+      "ReadinessChecksDto": {
+        "properties": {
+          "database": {
+            "enum": [
+              "up",
+              "down"
+            ],
+            "type": "string"
+          },
+          "databaseRole": {
+            "enum": [
+              "ok",
+              "unsafe",
+              "unknown"
+            ],
+            "type": "string"
+          },
+          "migrations": {
+            "enum": [
+              "current",
+              "pending",
+              "unknown"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "database",
+          "migrations",
+          "databaseRole"
+        ],
+        "type": "object"
+      },
+      "ReadinessDto": {
+        "properties": {
+          "checks": {
+            "$ref": "#/components/schemas/ReadinessChecksDto"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "unavailable"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "checks"
+        ],
+        "type": "object"
+      },
+      "RefreshDto": {
+        "properties": {
+          "refreshToken": {
+            "description": "The refresh token from the last sign-in or refresh.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "refreshToken"
+        ],
+        "type": "object"
+      },
+      "RegisterDto": {
+        "properties": {
+          "businessName": {
+            "example": "Mama Put Foods",
+            "maxLength": 200,
+            "type": "string"
+          },
+          "currency": {
+            "enum": [
+              "NGN",
+              "GHS",
+              "GBP",
+              "USD",
+              "EUR"
+            ],
+            "type": "string"
+          },
+          "deviceId": {
+            "description": "The deviceId returned by an earlier sign-in on this device, to keep one device.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "deviceLabel": {
+            "example": "Shop phone",
+            "maxLength": 100,
+            "type": "string"
+          },
+          "email": {
+            "example": "amaka@example.com",
+            "maxLength": 254,
+            "type": "string"
+          },
+          "ownerName": {
+            "example": "Amaka Obi",
+            "maxLength": 200,
+            "type": "string"
+          },
+          "password": {
+            "description": "Not trimmed. Rejected if too short, too common or similar to the account.",
+            "format": "password",
+            "maxLength": 128,
+            "minLength": 10,
+            "type": "string"
+          },
+          "registrationCode": {
+            "description": "Registration code issued by the platform operator. Business sign-up is invite-only during the pilot.",
+            "type": "string"
+          },
+          "timezone": {
+            "description": "IANA zone; expiry and daily logic use it.",
+            "example": "Africa/Lagos",
+            "type": "string"
+          }
+        },
+        "required": [
+          "registrationCode",
+          "businessName",
+          "currency",
+          "timezone",
+          "ownerName",
+          "email",
+          "password"
+        ],
+        "type": "object"
+      },
+      "RegisterResponseDto": {
+        "properties": {
+          "accessToken": {
+            "description": "Short-lived JWT; send as `Authorization: Bearer <token>`.",
+            "type": "string"
+          },
+          "accessTokenExpiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "business": {
+            "$ref": "#/components/schemas/BusinessDto"
+          },
+          "deviceId": {
+            "description": "Identifies this device. Store it and send it on the next sign-in.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "refreshToken": {
+            "description": "Single-use. Exchange it at POST /auth/refresh for a new pair; using it twice ends the session.",
+            "type": "string"
+          },
+          "refreshTokenExpiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "tokenType": {
+            "enum": [
+              "Bearer"
+            ],
+            "type": "string"
+          },
+          "user": {
+            "$ref": "#/components/schemas/SessionUserDto"
+          }
+        },
+        "required": [
+          "tokenType",
+          "accessToken",
+          "accessTokenExpiresAt",
+          "refreshToken",
+          "refreshTokenExpiresAt",
+          "deviceId",
+          "user",
+          "business"
+        ],
+        "type": "object"
+      },
+      "ResetCodeDto": {
+        "properties": {
+          "code": {
+            "description": "Shown once. Give it to the person; they use it at POST /auth/reset-password.",
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "expiresAt"
+        ],
+        "type": "object"
+      },
+      "ResetPasswordDto": {
+        "properties": {
+          "code": {
+            "description": "The reset code an owner or manager gave you.",
+            "type": "string"
+          },
+          "newPassword": {
+            "description": "Not trimmed. Rejected if too short, too common or similar to the account.",
+            "format": "password",
+            "maxLength": 128,
+            "minLength": 10,
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "newPassword"
+        ],
+        "type": "object"
+      },
+      "SessionResponseDto": {
+        "properties": {
+          "accessToken": {
+            "description": "Short-lived JWT; send as `Authorization: Bearer <token>`.",
+            "type": "string"
+          },
+          "accessTokenExpiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "deviceId": {
+            "description": "Identifies this device. Store it and send it on the next sign-in.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "refreshToken": {
+            "description": "Single-use. Exchange it at POST /auth/refresh for a new pair; using it twice ends the session.",
+            "type": "string"
+          },
+          "refreshTokenExpiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "tokenType": {
+            "enum": [
+              "Bearer"
+            ],
+            "type": "string"
+          },
+          "user": {
+            "$ref": "#/components/schemas/SessionUserDto"
+          }
+        },
+        "required": [
+          "tokenType",
+          "accessToken",
+          "accessTokenExpiresAt",
+          "refreshToken",
+          "refreshTokenExpiresAt",
+          "deviceId",
+          "user"
+        ],
+        "type": "object"
+      },
+      "SessionUserDto": {
+        "properties": {
+          "displayName": {
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "owner",
+              "manager",
+              "attendant"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "displayName",
+          "role"
+        ],
+        "type": "object"
+      },
+      "StaffMemberDto": {
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "deactivatedAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "email": {
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "phone": {
+            "nullable": true,
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "owner",
+              "manager",
+              "attendant"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "deactivated"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "displayName",
+          "email",
+          "phone",
+          "role",
+          "status",
+          "createdAt",
+          "deactivatedAt"
+        ],
+        "type": "object"
+      },
+      "TokensDto": {
+        "properties": {
+          "accessToken": {
+            "description": "Short-lived JWT; send as `Authorization: Bearer <token>`.",
+            "type": "string"
+          },
+          "accessTokenExpiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "deviceId": {
+            "description": "Identifies this device. Store it and send it on the next sign-in.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "refreshToken": {
+            "description": "Single-use. Exchange it at POST /auth/refresh for a new pair; using it twice ends the session.",
+            "type": "string"
+          },
+          "refreshTokenExpiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "tokenType": {
+            "enum": [
+              "Bearer"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "tokenType",
+          "accessToken",
+          "accessTokenExpiresAt",
+          "refreshToken",
+          "refreshTokenExpiresAt",
+          "deviceId"
+        ],
+        "type": "object"
+      },
+      "UpdateStaffDto": {
+        "properties": {
+          "displayName": {
+            "example": "Amaka Obi",
+            "maxLength": 200,
+            "type": "string"
+          },
+          "role": {
+            "description": "Promote or demote. Owner only. The owner role cannot be assigned.",
+            "enum": [
+              "manager",
+              "attendant"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "description": "Deactivating ends all sessions at once; the history stays attributable.",
+            "enum": [
+              "active",
+              "deactivated"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "bearerFormat": "JWT",
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "contact": {},
+    "description": "Backend for the Afro Food Inventory PWA.\n\nErrors: every non-2xx response is `{ code, message, requestId, details? }`.\nBranch on `code`; `message` is plain English for end users.\nMoney is always an integer in minor units with a currency code.\nQuantities are decimal strings.\nAuthentication: sign in at POST /auth/login (or register / accept an invite) and send the access token as `Authorization: Bearer <token>`. Refresh tokens are single use.",
+    "title": "Afro Food Inventory API",
+    "version": "0.1.0"
+  },
+  "openapi": "3.0.0",
+  "paths": {
+    "/auth/accept-invite": {
+      "post": {
+        "description": "Creates the account with the role the invite was issued for (the request cannot choose a role) and signs the person in. A code works once.",
+        "operationId": "OnboardingController_acceptInvite",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptInviteDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponseDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Conflicts with existing data."
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The code has expired or was already used."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Too many attempts. Wait and try again."
+          }
+        },
+        "summary": "Join a business with a staff invite code",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/change-password": {
+      "post": {
+        "description": "Signs every other device out. This device stays signed in.",
+        "operationId": "AuthController_changePassword",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangePasswordDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Password changed."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not signed in, or the credentials are wrong.\n\nMissing, invalid or expired access token, or the session was ended."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Too many attempts. Wait and try again."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Change your own password",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/login": {
+      "post": {
+        "description": "Wrong identifier and wrong password return the same error. After repeated failures the account is temporarily locked (429), even for the correct password.",
+        "operationId": "AuthController_login",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponseDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not signed in, or the credentials are wrong."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not allowed."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Too many attempts. Wait and try again."
+          }
+        },
+        "summary": "Sign in with email or phone and password",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/logout": {
+      "post": {
+        "operationId": "AuthController_logout",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefreshDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Signed out. Also returned for an unknown token."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Too many attempts. Wait and try again."
+          }
+        },
+        "summary": "Sign this device out (idempotent)",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/refresh": {
+      "post": {
+        "description": "Refresh tokens are single use and rotate. Presenting one that was already used ends the whole session (treated as theft); the client must sign in again.",
+        "operationId": "AuthController_refresh",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RefreshDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokensDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not signed in, or the credentials are wrong."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Too many attempts. Wait and try again."
+          }
+        },
+        "summary": "Exchange a refresh token for a new token pair",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/register": {
+      "post": {
+        "description": "Needs a registration code issued by the platform operator. The owner signs up with an email address and password, and chooses the business currency and time zone. The currency cannot be changed once there is stock history. Each business has exactly one owner.",
+        "operationId": "OnboardingController_register",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RegisterDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegisterResponseDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Conflicts with existing data."
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The code has expired or was already used."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Too many attempts. Wait and try again."
+          }
+        },
+        "summary": "Create a business and its owner account (invite-only)",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/reset-password": {
+      "post": {
+        "description": "The code is issued by an owner or manager (POST /staff/{id}/reset-code). It is single use and expires. All of the person’s sessions are ended.",
+        "operationId": "AuthController_resetPassword",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResetPasswordDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Password changed; sign in with it."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not allowed."
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The code has expired or was already used."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Too many attempts. Wait and try again."
+          }
+        },
+        "summary": "Set a new password with a one-time reset code",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/health": {
+      "get": {
+        "operationId": "HealthController_liveness",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LivenessDto"
+                }
+              }
+            },
+            "description": "The process is running. Does not touch the database."
+          }
+        },
+        "tags": [
+          "health"
+        ]
+      }
+    },
+    "/me": {
+      "get": {
+        "operationId": "MeController_me",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "The signed-in person, their business and what their role may do",
+        "tags": [
+          "me"
+        ]
+      }
+    },
+    "/ready": {
+      "get": {
+        "operationId": "HealthController_ready",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadinessDto"
+                }
+              }
+            },
+            "description": "Database reachable and migrations current."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Unexpected error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadinessDto"
+                }
+              }
+            },
+            "description": "Not ready to take traffic. Body lists which check failed; no internal details."
+          }
+        },
+        "tags": [
+          "health"
+        ]
+      }
+    },
+    "/staff": {
+      "get": {
+        "operationId": "StaffController_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/StaffMemberDto"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": ""
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Signed in, but the role does not allow this."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "List the people in this business",
+        "tags": [
+          "staff"
+        ]
+      }
+    },
+    "/staff/invites": {
+      "get": {
+        "operationId": "InviteController_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/InviteDto"
+                  },
+                  "type": "array"
+                }
+              }
+            },
+            "description": ""
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Signed in, but the role does not allow this."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "List invites (never includes the codes)",
+        "tags": [
+          "staff"
+        ]
+      },
+      "post": {
+        "description": "Owner or manager may invite an attendant. Only the owner may invite a manager; a manager trying to is refused (403) and the attempt is recorded in the audit log. The code is returned once and stored only as a hash.",
+        "operationId": "InviteController_create",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateInviteDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteCreatedDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not allowed.\n\nSigned in, but the role does not allow this."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Invite a staff member",
+        "tags": [
+          "staff"
+        ]
+      }
+    },
+    "/staff/invites/{id}": {
+      "delete": {
+        "description": "This only cancels an invite code; it deletes no business data.",
+        "operationId": "InviteController_revoke",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked (also when it already was)."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not allowed.\n\nSigned in, but the role does not allow this."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not found (also returned for records that belong to another business)."
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The code has expired or was already used."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Revoke an unused invite",
+        "tags": [
+          "staff"
+        ]
+      }
+    },
+    "/staff/{id}": {
+      "patch": {
+        "description": "Owner and manager manage attendants. Only the owner manages managers or changes anyone’s role. Nobody changes their own role, and the owner account cannot be changed here. Refused attempts return 403 and are recorded in the audit log. Deactivating signs the person out of every device at once.",
+        "operationId": "StaffController_update",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateStaffDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaffMemberDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not allowed.\n\nSigned in, but the role does not allow this."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not found (also returned for records that belong to another business)."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Rename, promote, demote, deactivate or reactivate a staff member",
+        "tags": [
+          "staff"
+        ]
+      }
+    },
+    "/staff/{id}/reset-code": {
+      "post": {
+        "description": "Same authority as editing that person. The code is shown once; the person uses it at POST /auth/reset-password.",
+        "operationId": "StaffController_resetCode",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResetCodeDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not allowed.\n\nSigned in, but the role does not allow this."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not found (also returned for records that belong to another business)."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Issue a one-time password-reset code for a staff member",
+        "tags": [
+          "staff"
+        ]
+      }
+    }
+  },
+  "servers": [],
+  "tags": []
+}

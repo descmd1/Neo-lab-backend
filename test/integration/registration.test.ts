@@ -1,0 +1,243 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { startApi, STRONG_PASSWORD, uniqueEmail, type Api } from '../support/api.js';
+
+/**
+ * Pilot decision: business registration is invite-only. A code issued by an operator is needed to
+ * create a business and its single Owner. These tests cover missing, wrong, expired, reused,
+ * revoked and mis-addressed codes, concurrency, and that the application cannot mint codes.
+ */
+let api: Api;
+beforeAll(async () => {
+  api = await startApi();
+});
+afterAll(async () => {
+  await api.close();
+});
+
+interface ErrorBody {
+  code: string;
+  message: string;
+}
+
+const body = (over: Record<string, unknown> = {}) => ({
+  businessName: 'Mama Put Foods',
+  currency: 'NGN',
+  timezone: 'Africa/Lagos',
+  ownerName: 'Ada Okafor',
+  email: uniqueEmail('reg'),
+  password: STRONG_PASSWORD,
+  ...over,
+});
+
+const register = (over: Record<string, unknown>, ip = '10.0.0.1') =>
+  api.call('POST', '/auth/register', { body: body(over), ip });
+
+async function ownerQuery<T extends object>(sql: string, params: unknown[] = []): Promise<T[]> {
+  const c = await api.db.ownerClient();
+  try {
+    return (await c.query<T>(sql, params)).rows;
+  } finally {
+    await c.end();
+  }
+}
+
+describe('registration needs an operator-issued code', () => {
+  it('refuses a request with no code at all: 400, nothing created', async () => {
+    const email = uniqueEmail('nocode');
+    const res = await register({ email });
+    expect(res.statusCode).toBe(400);
+    expect(res.json<ErrorBody>().code).toBe('validation_failed');
+    expect(await ownerQuery('SELECT 1 FROM app_user WHERE email = $1', [email])).toHaveLength(0);
+  });
+
+  it.each([
+    ['empty', ''],
+    ['not a code', 'let-me-in'],
+    [
+      'another kind of code',
+      `rt.${'0'.repeat(8)}-0000-0000-0000-${'0'.repeat(12)}.${'A'.repeat(43)}`,
+    ],
+    ['right shape, never issued', `reg.${'A'.repeat(43)}`],
+    ['too long', `reg.${'A'.repeat(500)}`],
+  ])('refuses %s with invalid_code (400) and creates nothing', async (_label, code) => {
+    const email = uniqueEmail('badcode');
+    const res = await register({ email, registrationCode: code });
+    expect([400]).toContain(res.statusCode);
+    expect(['invalid_code', 'validation_failed']).toContain(res.json<ErrorBody>().code);
+    expect(await ownerQuery('SELECT 1 FROM app_user WHERE email = $1', [email])).toHaveLength(0);
+  });
+
+  it('a valid code creates exactly one business with exactly one owner and records which code', async () => {
+    const code = await api.registrationCode();
+    const email = uniqueEmail('ok');
+    const res = await register({ email, registrationCode: code });
+    expect(res.statusCode).toBe(201);
+    const created = res.json<{ business: { id: string }; user: { role: string } }>();
+    expect(created.user.role).toBe('owner');
+    const owners = await ownerQuery<{ n: string }>(
+      `SELECT count(*) AS n FROM app_user WHERE business_id = $1 AND role = 'owner'`,
+      [created.business.id],
+    );
+    expect(Number(owners[0]?.n)).toBe(1);
+    const spent = await ownerQuery<{ used_business_id: string; used_at: Date }>(
+      'SELECT used_business_id, used_at FROM registration_invite WHERE used_business_id = $1',
+      [created.business.id],
+    );
+    expect(spent).toHaveLength(1);
+    const audit = await ownerQuery<{ metadata: { registrationInviteId?: string } }>(
+      `SELECT metadata FROM audit_log WHERE business_id = $1 AND action = 'business.registered'`,
+      [created.business.id],
+    );
+    expect(audit[0]?.metadata.registrationInviteId).toBeTypeOf('string');
+  });
+
+  it('a code works once: reuse is refused with code_used and creates no second business', async () => {
+    const code = await api.registrationCode();
+    expect((await register({ registrationCode: code })).statusCode).toBe(201);
+    const email = uniqueEmail('reuse');
+    const again = await register({ email, registrationCode: code });
+    expect(again.statusCode).toBe(410);
+    expect(again.json<ErrorBody>().code).toBe('code_used');
+    expect(await ownerQuery('SELECT 1 FROM app_user WHERE email = $1', [email])).toHaveLength(0);
+  });
+
+  it('an expired code is refused with code_expired', async () => {
+    const code = await api.registrationCode({ days: 2 });
+    api.clock.advanceDays(2);
+    const res = await register({ registrationCode: code });
+    expect(res.statusCode).toBe(410);
+    expect(res.json<ErrorBody>().code).toBe('code_expired');
+  });
+
+  it('a code is still valid one second before it expires', async () => {
+    const code = await api.registrationCode({ days: 1 });
+    api.clock.advanceDays(1);
+    api.clock.advanceSeconds(-1);
+    expect((await register({ registrationCode: code })).statusCode).toBe(201);
+  });
+
+  it('a revoked code is refused with invalid_code', async () => {
+    const code = await api.registrationCode();
+    await ownerQuery(
+      'UPDATE registration_invite SET revoked_at = now() WHERE revoked_at IS NULL AND used_at IS NULL AND expires_at > $1',
+      [api.clock.now()],
+    );
+    const res = await register({ registrationCode: code });
+    expect(res.statusCode).toBe(400);
+    expect(res.json<ErrorBody>().code).toBe('invalid_code');
+  });
+
+  it('a code bound to an email works only for that address (any letter case) and otherwise answers invalid_code', async () => {
+    const bound = uniqueEmail('bound');
+    const code = await api.registrationCode({ email: bound });
+    const wrong = await register({ email: uniqueEmail('other'), registrationCode: code });
+    expect(wrong.statusCode).toBe(400);
+    expect(wrong.json<ErrorBody>().code).toBe('invalid_code');
+    // the wrong attempt did not spend it
+    expect(
+      (await register({ email: bound.toUpperCase(), registrationCode: code })).statusCode,
+    ).toBe(201);
+  });
+
+  it('two people racing with the same code: exactly one business is created', async () => {
+    const code = await api.registrationCode();
+    const results = await Promise.all([
+      register({ email: uniqueEmail('race-a'), registrationCode: code }, '10.0.0.11'),
+      register({ email: uniqueEmail('race-b'), registrationCode: code }, '10.0.0.12'),
+    ]);
+    const statuses = results.map((r) => r.statusCode).sort();
+    expect(statuses[0]).toBe(201);
+    expect([400, 410]).toContain(statuses[1]);
+    const spent = await ownerQuery<{ n: string }>(
+      `SELECT count(*) AS n FROM registration_invite WHERE used_at IS NOT NULL AND token_hash = encode(sha256($1::bytea), 'hex')`,
+      [code],
+    );
+    expect(Number(spent[0]?.n)).toBe(1);
+  });
+
+  it('a sign-up that fails after the code check (weak password) does not spend the code', async () => {
+    const code = await api.registrationCode();
+    const weak = await register({ registrationCode: code, password: 'password123' });
+    expect(weak.statusCode).toBe(400);
+    expect((await register({ registrationCode: code })).statusCode).toBe(201);
+  });
+
+  it('a duplicate email reports "already exists" only to someone holding a valid code', async () => {
+    const owner = await api.register();
+    // without a code the answer is the same as for any other stranger: no hint the email exists
+    const stranger = await register({
+      email: owner.email,
+      registrationCode: `reg.${'A'.repeat(43)}`,
+    });
+    expect(stranger.statusCode).toBe(400);
+    expect(stranger.json<ErrorBody>().code).toBe('invalid_code');
+    // a code holder (an invited business) can still be told the address is taken, and keeps the code
+    const code = await api.registrationCode();
+    const holder = await register({ email: owner.email, registrationCode: code });
+    expect(holder.statusCode).toBe(409);
+    expect((await register({ registrationCode: code })).statusCode).toBe(201);
+  });
+});
+
+describe('the application cannot mint, extend or erase registration codes', () => {
+  it('the runtime role can read state and mark a code used, nothing else', async () => {
+    await api.registrationCode();
+    const app = await api.db.appClient();
+    try {
+      await expect(
+        app.query(
+          `INSERT INTO registration_invite (token_hash, note, created_by_operator, created_at, expires_at)
+           VALUES (repeat('a', 64), 'x', 'x', now(), now() + interval '1 day')`,
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(
+        app.query(`UPDATE registration_invite SET expires_at = now() + interval '9 years'`),
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(
+        app.query(`UPDATE registration_invite SET revoked_at = NULL`),
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(app.query('DELETE FROM registration_invite')).rejects.toMatchObject({
+        code: '42501',
+      });
+      await expect(app.query('TRUNCATE registration_invite')).rejects.toMatchObject({
+        code: '42501',
+      });
+      // it cannot even see who issued a code or why
+      await expect(app.query('SELECT note FROM registration_invite')).rejects.toMatchObject({
+        code: '42501',
+      });
+      await expect(
+        app.query('SELECT created_by_operator FROM registration_invite'),
+      ).rejects.toMatchObject({ code: '42501' });
+      // what it needs: the state of a code
+      await expect(
+        app.query('SELECT id, token_hash, used_at FROM registration_invite'),
+      ).resolves.toBeDefined();
+    } finally {
+      await app.end();
+    }
+  });
+
+  it('the runtime role has no access to the operator audit', async () => {
+    const app = await api.db.appClient();
+    try {
+      await expect(app.query('SELECT * FROM operator_audit')).rejects.toMatchObject({
+        code: '42501',
+      });
+      await expect(
+        app.query(
+          `INSERT INTO operator_audit (created_at, operator, action, reason) VALUES (now(), 'x', 'x', 'x')`,
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+    } finally {
+      await app.end();
+    }
+  });
+
+  it('registration codes are stored hashed: the code cannot be recovered from the database', async () => {
+    const code = await api.registrationCode();
+    const rows = await ownerQuery<Record<string, unknown>>('SELECT * FROM registration_invite');
+    expect(JSON.stringify(rows)).not.toContain(code);
+    expect(JSON.stringify(rows)).not.toContain(code.slice(4));
+  });
+});

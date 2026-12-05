@@ -1,0 +1,1419 @@
+export interface paths {
+  readonly '/auth/accept-invite': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * Join a business with a staff invite code
+     * @description Creates the account with the role the invite was issued for (the request cannot choose a role) and signs the person in. A code works once.
+     */
+    readonly post: operations['OnboardingController_acceptInvite'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/auth/change-password': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * Change your own password
+     * @description Signs every other device out. This device stays signed in.
+     */
+    readonly post: operations['AuthController_changePassword'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/auth/login': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * Sign in with email or phone and password
+     * @description Wrong identifier and wrong password return the same error. After repeated failures the account is temporarily locked (429), even for the correct password.
+     */
+    readonly post: operations['AuthController_login'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/auth/logout': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /** Sign this device out (idempotent) */
+    readonly post: operations['AuthController_logout'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/auth/refresh': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * Exchange a refresh token for a new token pair
+     * @description Refresh tokens are single use and rotate. Presenting one that was already used ends the whole session (treated as theft); the client must sign in again.
+     */
+    readonly post: operations['AuthController_refresh'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/auth/register': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * Create a business and its owner account (invite-only)
+     * @description Needs a registration code issued by the platform operator. The owner signs up with an email address and password, and chooses the business currency and time zone. The currency cannot be changed once there is stock history. Each business has exactly one owner.
+     */
+    readonly post: operations['OnboardingController_register'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/auth/reset-password': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * Set a new password with a one-time reset code
+     * @description The code is issued by an owner or manager (POST /staff/{id}/reset-code). It is single use and expires. All of the person’s sessions are ended.
+     */
+    readonly post: operations['AuthController_resetPassword'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/health': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get: operations['HealthController_liveness'];
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/me': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    /** The signed-in person, their business and what their role may do */
+    readonly get: operations['MeController_me'];
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/ready': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get: operations['HealthController_ready'];
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/staff': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    /** List the people in this business */
+    readonly get: operations['StaffController_list'];
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/staff/{id}': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    /**
+     * Rename, promote, demote, deactivate or reactivate a staff member
+     * @description Owner and manager manage attendants. Only the owner manages managers or changes anyone’s role. Nobody changes their own role, and the owner account cannot be changed here. Refused attempts return 403 and are recorded in the audit log. Deactivating signs the person out of every device at once.
+     */
+    readonly patch: operations['StaffController_update'];
+    readonly trace?: never;
+  };
+  readonly '/staff/{id}/reset-code': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * Issue a one-time password-reset code for a staff member
+     * @description Same authority as editing that person. The code is shown once; the person uses it at POST /auth/reset-password.
+     */
+    readonly post: operations['StaffController_resetCode'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/staff/invites': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    /** List invites (never includes the codes) */
+    readonly get: operations['InviteController_list'];
+    readonly put?: never;
+    /**
+     * Invite a staff member
+     * @description Owner or manager may invite an attendant. Only the owner may invite a manager; a manager trying to is refused (403) and the attempt is recorded in the audit log. The code is returned once and stored only as a hash.
+     */
+    readonly post: operations['InviteController_create'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/staff/invites/{id}': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    readonly post?: never;
+    /**
+     * Revoke an unused invite
+     * @description This only cancels an invite code; it deletes no business data.
+     */
+    readonly delete: operations['InviteController_revoke'];
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+}
+export type webhooks = Record<string, never>;
+export interface components {
+  schemas: {
+    readonly AcceptInviteDto: {
+      /** @description The invite code the owner or manager gave you. */
+      readonly code: string;
+      /**
+       * Format: uuid
+       * @description The deviceId returned by an earlier sign-in on this device, to keep one device.
+       */
+      readonly deviceId?: string;
+      /** @example Shop phone */
+      readonly deviceLabel?: string;
+      /** @example Amaka Obi */
+      readonly displayName: string;
+      /**
+       * @description Provide an email, a phone number, or both.
+       * @example amaka@example.com
+       */
+      readonly email?: string;
+      /**
+       * Format: password
+       * @description Not trimmed. Rejected if too short, too common or similar to the account.
+       */
+      readonly password: string;
+      /**
+       * @description E.164 format
+       * @example +2348012345678
+       */
+      readonly phone?: string;
+    };
+    readonly BusinessDto: {
+      /**
+       * @description Fixed at sign-up; money is stored in minor units.
+       * @enum {string}
+       */
+      readonly currency: 'NGN' | 'GHS' | 'GBP' | 'USD' | 'EUR';
+      /** Format: uuid */
+      readonly id: string;
+      readonly name: string;
+      /** @example Africa/Lagos */
+      readonly timezone: string;
+    };
+    readonly ChangePasswordDto: {
+      /** Format: password */
+      readonly currentPassword: string;
+      /**
+       * Format: password
+       * @description Not trimmed. Rejected if too short, too common or similar to the account.
+       */
+      readonly newPassword: string;
+    };
+    readonly CreateInviteDto: {
+      /** @example Amaka Obi */
+      readonly inviteeName?: string;
+      /**
+       * @description Only the owner can invite a manager.
+       * @enum {string}
+       */
+      readonly role: 'manager' | 'attendant';
+    };
+    readonly ErrorDetailDto: {
+      /**
+       * @description Dotted path of the invalid field.
+       * @example items.0.quantity
+       */
+      readonly field: string;
+      /** @example quantity must be a positive number */
+      readonly message: string;
+      /**
+       * @description Machine-readable rule that failed.
+       * @example isPositive
+       */
+      readonly rule: string;
+    };
+    readonly ErrorResponseDto: {
+      /**
+       * @description Stable machine-readable error code. Clients branch on this, never on message.
+       * @example validation_failed
+       * @enum {string}
+       */
+      readonly code:
+        | 'bad_request'
+        | 'validation_failed'
+        | 'unauthenticated'
+        | 'invalid_credentials'
+        | 'forbidden'
+        | 'account_deactivated'
+        | 'not_found'
+        | 'method_not_allowed'
+        | 'invalid_code'
+        | 'code_expired'
+        | 'code_used'
+        | 'conflict'
+        | 'immutable_record'
+        | 'payload_too_large'
+        | 'unsupported_media_type'
+        | 'invalid_reference'
+        | 'constraint_violation'
+        | 'rate_limited'
+        | 'internal_error'
+        | 'service_unavailable';
+      readonly details?: readonly components['schemas']['ErrorDetailDto'][];
+      /** @example Some of the information sent is not valid. */
+      readonly message: string;
+      /**
+       * @description Correlation id, also returned in the x-request-id header. Quote it to support.
+       * @example 3f1d6a1e-9f0b-4a54-b7a2-0c8c2f6a9d11
+       */
+      readonly requestId: string;
+    };
+    readonly InviteCreatedDto: {
+      /** @description Shown once. Share it with the person (for example on WhatsApp). */
+      readonly code: string;
+      /** Format: date-time */
+      readonly expiresAt: string;
+      /** Format: uuid */
+      readonly id: string;
+      readonly inviteeName: string | null;
+      /** @enum {string} */
+      readonly role: 'manager' | 'attendant';
+    };
+    readonly InviteDto: {
+      /** Format: date-time */
+      readonly createdAt: string;
+      /** Format: date-time */
+      readonly expiresAt: string;
+      /** Format: uuid */
+      readonly id: string;
+      readonly inviteeName: string | null;
+      /** @enum {string} */
+      readonly role: 'manager' | 'attendant';
+      /** @enum {string} */
+      readonly status: 'pending' | 'accepted' | 'revoked' | 'expired';
+    };
+    readonly LivenessDto: {
+      /** @enum {string} */
+      readonly status: 'ok';
+    };
+    readonly LoginDto: {
+      /**
+       * Format: uuid
+       * @description The deviceId returned by an earlier sign-in on this device, to keep one device.
+       */
+      readonly deviceId?: string;
+      /** @example Shop phone */
+      readonly deviceLabel?: string;
+      /**
+       * @description Email address or phone number (E.164). Owners use email; staff may use either.
+       * @example amaka@example.com
+       */
+      readonly identifier: string;
+      /** Format: password */
+      readonly password: string;
+    };
+    readonly MeDto: {
+      readonly business: components['schemas']['BusinessDto'];
+      /** @description What this role may do; use it to hide actions the person cannot use. */
+      readonly permissions: readonly (
+        | 'sale.record'
+        | 'stock.in'
+        | 'stock.spoilage'
+        | 'stock.adjust'
+        | 'count.enter'
+        | 'count.submit'
+        | 'cost.view'
+        | 'catalogue.write'
+        | 'record.archive'
+        | 'report.view'
+        | 'data.export'
+        | 'staff.manage_attendants'
+        | 'staff.manage_managers'
+        | 'business.settings'
+      )[];
+      readonly user: components['schemas']['MeUserDto'];
+    };
+    readonly MeUserDto: {
+      readonly displayName: string;
+      readonly email: string | null;
+      /** Format: uuid */
+      readonly id: string;
+      readonly phone: string | null;
+      /** @enum {string} */
+      readonly role: 'owner' | 'manager' | 'attendant';
+    };
+    readonly ReadinessChecksDto: {
+      /** @enum {string} */
+      readonly database: 'up' | 'down';
+      /** @enum {string} */
+      readonly databaseRole: 'ok' | 'unsafe' | 'unknown';
+      /** @enum {string} */
+      readonly migrations: 'current' | 'pending' | 'unknown';
+    };
+    readonly ReadinessDto: {
+      readonly checks: components['schemas']['ReadinessChecksDto'];
+      /** @enum {string} */
+      readonly status: 'ok' | 'unavailable';
+    };
+    readonly RefreshDto: {
+      /** @description The refresh token from the last sign-in or refresh. */
+      readonly refreshToken: string;
+    };
+    readonly RegisterDto: {
+      /** @example Mama Put Foods */
+      readonly businessName: string;
+      /** @enum {string} */
+      readonly currency: 'NGN' | 'GHS' | 'GBP' | 'USD' | 'EUR';
+      /**
+       * Format: uuid
+       * @description The deviceId returned by an earlier sign-in on this device, to keep one device.
+       */
+      readonly deviceId?: string;
+      /** @example Shop phone */
+      readonly deviceLabel?: string;
+      /** @example amaka@example.com */
+      readonly email: string;
+      /** @example Amaka Obi */
+      readonly ownerName: string;
+      /**
+       * Format: password
+       * @description Not trimmed. Rejected if too short, too common or similar to the account.
+       */
+      readonly password: string;
+      /** @description Registration code issued by the platform operator. Business sign-up is invite-only during the pilot. */
+      readonly registrationCode: string;
+      /**
+       * @description IANA zone; expiry and daily logic use it.
+       * @example Africa/Lagos
+       */
+      readonly timezone: string;
+    };
+    readonly RegisterResponseDto: {
+      /** @description Short-lived JWT; send as `Authorization: Bearer <token>`. */
+      readonly accessToken: string;
+      /** Format: date-time */
+      readonly accessTokenExpiresAt: string;
+      readonly business: components['schemas']['BusinessDto'];
+      /**
+       * Format: uuid
+       * @description Identifies this device. Store it and send it on the next sign-in.
+       */
+      readonly deviceId: string;
+      /** @description Single-use. Exchange it at POST /auth/refresh for a new pair; using it twice ends the session. */
+      readonly refreshToken: string;
+      /** Format: date-time */
+      readonly refreshTokenExpiresAt: string;
+      /** @enum {string} */
+      readonly tokenType: 'Bearer';
+      readonly user: components['schemas']['SessionUserDto'];
+    };
+    readonly ResetCodeDto: {
+      /** @description Shown once. Give it to the person; they use it at POST /auth/reset-password. */
+      readonly code: string;
+      /** Format: date-time */
+      readonly expiresAt: string;
+    };
+    readonly ResetPasswordDto: {
+      /** @description The reset code an owner or manager gave you. */
+      readonly code: string;
+      /**
+       * Format: password
+       * @description Not trimmed. Rejected if too short, too common or similar to the account.
+       */
+      readonly newPassword: string;
+    };
+    readonly SessionResponseDto: {
+      /** @description Short-lived JWT; send as `Authorization: Bearer <token>`. */
+      readonly accessToken: string;
+      /** Format: date-time */
+      readonly accessTokenExpiresAt: string;
+      /**
+       * Format: uuid
+       * @description Identifies this device. Store it and send it on the next sign-in.
+       */
+      readonly deviceId: string;
+      /** @description Single-use. Exchange it at POST /auth/refresh for a new pair; using it twice ends the session. */
+      readonly refreshToken: string;
+      /** Format: date-time */
+      readonly refreshTokenExpiresAt: string;
+      /** @enum {string} */
+      readonly tokenType: 'Bearer';
+      readonly user: components['schemas']['SessionUserDto'];
+    };
+    readonly SessionUserDto: {
+      readonly displayName: string;
+      /** Format: uuid */
+      readonly id: string;
+      /** @enum {string} */
+      readonly role: 'owner' | 'manager' | 'attendant';
+    };
+    readonly StaffMemberDto: {
+      /** Format: date-time */
+      readonly createdAt: string;
+      /** Format: date-time */
+      readonly deactivatedAt: string | null;
+      readonly displayName: string;
+      readonly email: string | null;
+      /** Format: uuid */
+      readonly id: string;
+      readonly phone: string | null;
+      /** @enum {string} */
+      readonly role: 'owner' | 'manager' | 'attendant';
+      /** @enum {string} */
+      readonly status: 'active' | 'deactivated';
+    };
+    readonly TokensDto: {
+      /** @description Short-lived JWT; send as `Authorization: Bearer <token>`. */
+      readonly accessToken: string;
+      /** Format: date-time */
+      readonly accessTokenExpiresAt: string;
+      /**
+       * Format: uuid
+       * @description Identifies this device. Store it and send it on the next sign-in.
+       */
+      readonly deviceId: string;
+      /** @description Single-use. Exchange it at POST /auth/refresh for a new pair; using it twice ends the session. */
+      readonly refreshToken: string;
+      /** Format: date-time */
+      readonly refreshTokenExpiresAt: string;
+      /** @enum {string} */
+      readonly tokenType: 'Bearer';
+    };
+    readonly UpdateStaffDto: {
+      /** @example Amaka Obi */
+      readonly displayName?: string;
+      /**
+       * @description Promote or demote. Owner only. The owner role cannot be assigned.
+       * @enum {string}
+       */
+      readonly role?: 'manager' | 'attendant';
+      /**
+       * @description Deactivating ends all sessions at once; the history stays attributable.
+       * @enum {string}
+       */
+      readonly status?: 'active' | 'deactivated';
+    };
+  };
+  responses: never;
+  parameters: never;
+  requestBodies: never;
+  headers: never;
+  pathItems: never;
+}
+export type $defs = Record<string, never>;
+export interface operations {
+  readonly OnboardingController_acceptInvite: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': components['schemas']['AcceptInviteDto'];
+      };
+    };
+    readonly responses: {
+      readonly 201: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['SessionResponseDto'];
+        };
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Conflicts with existing data. */
+      readonly 409: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description The code has expired or was already used. */
+      readonly 410: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Too many attempts. Wait and try again. */
+      readonly 429: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly AuthController_changePassword: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': components['schemas']['ChangePasswordDto'];
+      };
+    };
+    readonly responses: {
+      /** @description Password changed. */
+      readonly 204: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /**
+       * @description Not signed in, or the credentials are wrong.
+       *
+       *     Missing, invalid or expired access token, or the session was ended.
+       */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Too many attempts. Wait and try again. */
+      readonly 429: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly AuthController_login: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': components['schemas']['LoginDto'];
+      };
+    };
+    readonly responses: {
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['SessionResponseDto'];
+        };
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not signed in, or the credentials are wrong. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not allowed. */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Too many attempts. Wait and try again. */
+      readonly 429: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly AuthController_logout: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': components['schemas']['RefreshDto'];
+      };
+    };
+    readonly responses: {
+      /** @description Signed out. Also returned for an unknown token. */
+      readonly 204: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Too many attempts. Wait and try again. */
+      readonly 429: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly AuthController_refresh: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': components['schemas']['RefreshDto'];
+      };
+    };
+    readonly responses: {
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['TokensDto'];
+        };
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not signed in, or the credentials are wrong. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Too many attempts. Wait and try again. */
+      readonly 429: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly OnboardingController_register: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': components['schemas']['RegisterDto'];
+      };
+    };
+    readonly responses: {
+      readonly 201: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['RegisterResponseDto'];
+        };
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Conflicts with existing data. */
+      readonly 409: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description The code has expired or was already used. */
+      readonly 410: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Too many attempts. Wait and try again. */
+      readonly 429: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly AuthController_resetPassword: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': components['schemas']['ResetPasswordDto'];
+      };
+    };
+    readonly responses: {
+      /** @description Password changed; sign in with it. */
+      readonly 204: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not allowed. */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description The code has expired or was already used. */
+      readonly 410: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Too many attempts. Wait and try again. */
+      readonly 429: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly HealthController_liveness: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      /** @description The process is running. Does not touch the database. */
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['LivenessDto'];
+        };
+      };
+    };
+  };
+  readonly MeController_me: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['MeDto'];
+        };
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly HealthController_ready: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      /** @description Database reachable and migrations current. */
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ReadinessDto'];
+        };
+      };
+      /** @description Unexpected error. */
+      readonly 500: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not ready to take traffic. Body lists which check failed; no internal details. */
+      readonly 503: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ReadinessDto'];
+        };
+      };
+    };
+  };
+  readonly StaffController_list: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': readonly components['schemas']['StaffMemberDto'][];
+        };
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Signed in, but the role does not allow this. */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly StaffController_update: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path: {
+        readonly id: string;
+      };
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': components['schemas']['UpdateStaffDto'];
+      };
+    };
+    readonly responses: {
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['StaffMemberDto'];
+        };
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /**
+       * @description Not allowed.
+       *
+       *     Signed in, but the role does not allow this.
+       */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not found (also returned for records that belong to another business). */
+      readonly 404: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly StaffController_resetCode: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path: {
+        readonly id: string;
+      };
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      readonly 201: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ResetCodeDto'];
+        };
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /**
+       * @description Not allowed.
+       *
+       *     Signed in, but the role does not allow this.
+       */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not found (also returned for records that belong to another business). */
+      readonly 404: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly InviteController_list: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': readonly components['schemas']['InviteDto'][];
+        };
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Signed in, but the role does not allow this. */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly InviteController_create: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': components['schemas']['CreateInviteDto'];
+      };
+    };
+    readonly responses: {
+      readonly 201: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['InviteCreatedDto'];
+        };
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /**
+       * @description Not allowed.
+       *
+       *     Signed in, but the role does not allow this.
+       */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly InviteController_revoke: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path: {
+        readonly id: string;
+      };
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      /** @description Revoked (also when it already was). */
+      readonly 204: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /**
+       * @description Not allowed.
+       *
+       *     Signed in, but the role does not allow this.
+       */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not found (also returned for records that belong to another business). */
+      readonly 404: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description The code has expired or was already used. */
+      readonly 410: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+}

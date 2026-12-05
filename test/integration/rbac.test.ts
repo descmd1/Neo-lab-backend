@@ -1,0 +1,291 @@
+import { randomUUID } from 'node:crypto';
+import { Controller, Get } from '@nestjs/common';
+import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
+import { Test } from '@nestjs/testing';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AppModule } from '../../src/app.module.js';
+import { Authenticated, RequirePermission } from '../../src/modules/auth/access.decorators.js';
+import {
+  can,
+  PERMISSIONS,
+  type Permission,
+  type Role,
+} from '../../src/modules/auth/rbac/permissions.js';
+import type { AccessRequirement } from '../../src/platform/http/access.js';
+import { AllExceptionsFilter } from '../../src/platform/http/all-exceptions.filter.js';
+import { createValidationPipe } from '../../src/platform/http/validation.js';
+import { startApi, type Api, type Session, type Tenant } from '../support/api.js';
+import { discoverRoutes } from '../support/routes.js';
+
+/**
+ * Probe routes that exist only in this test, to prove the global machinery (default deny, cost
+ * redaction) behaves for any route, including ones that do not exist yet.
+ */
+@Controller('probe')
+class ProbeController {
+  @Get('unmarked')
+  unmarked() {
+    return { reached: true };
+  }
+
+  @Get('authenticated')
+  @Authenticated()
+  authenticated() {
+    return { reached: true };
+  }
+
+  @Get('cost')
+  @Authenticated()
+  cost() {
+    return {
+      id: 'p1',
+      name: 'Garri',
+      costMinor: 4500,
+      marginPercent: 20,
+      stockValueMinor: 90_000,
+      quantity: '3.000000',
+      nested: { unitCostMinor: 150, keep: 'yes' },
+      items: [
+        { sku: 'A', costPerBaseUnitMinor: 10, priceMinor: 25 },
+        { sku: 'B', varianceValueMinor: -300, priceMinor: 40 },
+      ],
+      at: new Date('2026-01-01T00:00:00.000Z'),
+    };
+  }
+
+  @Get('needs-cost-view')
+  @RequirePermission('cost.view')
+  needsCostView() {
+    return { reached: true };
+  }
+
+  @Get('needs-count-entry')
+  @RequirePermission('count.enter')
+  needsCountEntry() {
+    return { reached: true };
+  }
+}
+
+let api: Api;
+let t: Tenant;
+let manager: Session;
+let attendant: Session;
+const tokens: Record<Role | 'anonymous', string | undefined> = {
+  owner: undefined,
+  manager: undefined,
+  attendant: undefined,
+  anonymous: undefined,
+};
+
+beforeAll(async () => {
+  api = await startApi({
+    build: async (config, clock) => {
+      const moduleRef = await Test.createTestingModule({
+        imports: [AppModule.forRoot(config, clock)],
+        controllers: [ProbeController],
+      }).compile();
+      const app = moduleRef.createNestApplication<NestFastifyApplication>(new FastifyAdapter());
+      app.useGlobalFilters(new AllExceptionsFilter());
+      app.useGlobalPipes(createValidationPipe());
+      await app.init();
+      await app.getHttpAdapter().getInstance().ready();
+      return app;
+    },
+  });
+  t = await api.register();
+  manager = await api.addStaff(t.owner.accessToken, 'manager');
+  attendant = await api.addStaff(t.owner.accessToken, 'attendant');
+  tokens.owner = t.owner.accessToken;
+  tokens.manager = manager.accessToken;
+  tokens.attendant = attendant.accessToken;
+});
+afterAll(async () => {
+  await api.close();
+});
+
+const sampleId = randomUUID();
+
+/** Every real route and the access rule it MUST declare. A route missing here fails the test. */
+const EXPECTED_ACCESS: Record<string, AccessRequirement> = {
+  'GET /health': { kind: 'public' },
+  'GET /ready': { kind: 'public' },
+  'POST /auth/login': { kind: 'public' },
+  'POST /auth/refresh': { kind: 'public' },
+  'POST /auth/logout': { kind: 'public' },
+  'POST /auth/register': { kind: 'public' },
+  'POST /auth/accept-invite': { kind: 'public' },
+  'POST /auth/reset-password': { kind: 'public' },
+  'POST /auth/change-password': { kind: 'authenticated' },
+  'GET /me': { kind: 'authenticated' },
+  'GET /staff': { kind: 'permission', permission: 'staff.manage_attendants' },
+  'PATCH /staff/:id': { kind: 'permission', permission: 'staff.manage_attendants' },
+  'POST /staff/:id/reset-code': { kind: 'permission', permission: 'staff.manage_attendants' },
+  'GET /staff/invites': { kind: 'permission', permission: 'staff.manage_attendants' },
+  'POST /staff/invites': { kind: 'permission', permission: 'staff.manage_attendants' },
+  'DELETE /staff/invites/:id': { kind: 'permission', permission: 'staff.manage_attendants' },
+};
+
+/** How to call each protected route in the matrix (the call itself may fail validation or 404). */
+const REQUESTS: Record<string, { url: string; body?: unknown }> = {
+  'POST /auth/change-password': {
+    url: '/auth/change-password',
+    body: { currentPassword: 'x', newPassword: 'y' },
+  },
+  'GET /me': { url: '/me' },
+  'GET /staff': { url: '/staff' },
+  'PATCH /staff/:id': { url: `/staff/${sampleId}`, body: { displayName: 'x' } },
+  'POST /staff/:id/reset-code': { url: `/staff/${sampleId}/reset-code` },
+  'GET /staff/invites': { url: '/staff/invites' },
+  'POST /staff/invites': { url: '/staff/invites', body: { role: 'attendant' } },
+  'DELETE /staff/invites/:id': { url: `/staff/invites/${sampleId}` },
+};
+
+const realRoutes = () => discoverRoutes(api.app).filter((r) => !r.path.startsWith('/probe'));
+
+describe('every route declares who may call it (default deny)', () => {
+  it('discovers the real routes and the probe routes', () => {
+    const keys = discoverRoutes(api.app).map((r) => r.key);
+    expect(keys).toEqual(
+      expect.arrayContaining(['GET /health', 'PATCH /staff/:id', 'GET /probe/unmarked']),
+    );
+  });
+
+  it('every real route has an access rule, and it is exactly the expected one', () => {
+    const actual = Object.fromEntries(realRoutes().map((r) => [r.key, r.access]));
+    expect(actual).toEqual(EXPECTED_ACCESS);
+  });
+
+  it('the public routes are exactly the intended allowlist', () => {
+    const publicRoutes = realRoutes()
+      .filter((r) => r.access?.kind === 'public')
+      .map((r) => r.key);
+    expect(publicRoutes).toEqual(
+      [
+        'POST /auth/accept-invite',
+        'POST /auth/login',
+        'POST /auth/logout',
+        'POST /auth/refresh',
+        'POST /auth/register',
+        'POST /auth/reset-password',
+        'GET /health',
+        'GET /ready',
+      ].sort((a, b) => a.localeCompare(b)),
+    );
+  });
+
+  it('every protected route is covered by the request table below', () => {
+    const protectedKeys = realRoutes()
+      .filter((r) => r.access?.kind !== 'public')
+      .map((r) => r.key)
+      .sort();
+    expect(Object.keys(REQUESTS).sort()).toEqual(protectedKeys);
+  });
+
+  it('denies a route that declares nothing, even to the owner and to anonymous callers', async () => {
+    for (const token of [tokens.owner, tokens.manager, undefined]) {
+      const res = await api.call('GET', '/probe/unmarked', token === undefined ? {} : { token });
+      expect(res.statusCode).toBe(403);
+      expect(res.json<{ code: string }>().code).toBe('forbidden');
+      expect(res.body).not.toContain('reached');
+    }
+  });
+});
+
+describe('route x role matrix (D-012)', () => {
+  const routes = Object.keys(REQUESTS);
+
+  it.each(routes)('%s: anonymous callers get 401', async (key) => {
+    const [method] = key.split(' ') as [string];
+    const req = REQUESTS[key];
+    const res = await api.call(
+      method as 'GET',
+      req?.url ?? '',
+      req?.body === undefined ? {} : { body: req.body },
+    );
+    expect(res.statusCode).toBe(401);
+    expect(res.json<{ code: string }>().code).toBe('unauthenticated');
+  });
+
+  const roles: Role[] = ['owner', 'manager', 'attendant'];
+  for (const key of routes) {
+    for (const role of roles) {
+      const required = EXPECTED_ACCESS[key];
+      const allowed =
+        required?.kind === 'authenticated' ||
+        (required?.kind === 'permission' && can(role, required.permission as Permission));
+      it(`${key} as ${role}: ${allowed ? 'is allowed (not 401/403)' : 'is forbidden (403)'}`, async () => {
+        const [method] = key.split(' ') as [string];
+        const req = REQUESTS[key];
+        const res = await api.call(method as 'GET', req?.url ?? '', {
+          token: tokens[role] ?? '',
+          ...(req?.body === undefined ? {} : { body: req.body }),
+        });
+        if (allowed) {
+          expect([401, 403]).not.toContain(res.statusCode);
+        } else {
+          expect(res.statusCode).toBe(403);
+          expect(res.json<{ code: string }>().code).toBe('forbidden');
+        }
+      });
+    }
+  }
+});
+
+describe('the permission table is what D-012 says, enforced on the wire', () => {
+  it.each(PERMISSIONS)(
+    '%s: the HTTP outcome follows the table for every role',
+    async (permission) => {
+      // probe routes exist for two representative permissions; the rest are proven by the table tests
+      if (permission !== 'cost.view' && permission !== 'count.enter') return;
+      const url =
+        permission === 'cost.view' ? '/probe/needs-cost-view' : '/probe/needs-count-entry';
+      for (const role of ['owner', 'manager', 'attendant'] as Role[]) {
+        const res = await api.call('GET', url, { token: tokens[role] ?? '' });
+        expect(res.statusCode, `${role} ${permission}`).toBe(can(role, permission) ? 200 : 403);
+      }
+    },
+  );
+});
+
+describe('cost, margin and value are never shown to attendants (D-012)', () => {
+  it('owner and manager receive every field', async () => {
+    for (const role of ['owner', 'manager'] as Role[]) {
+      const res = await api.call('GET', '/probe/cost', { token: tokens[role] ?? '' });
+      expect(res.statusCode).toBe(200);
+      const body = res.json<Record<string, unknown>>();
+      expect(body.costMinor).toBe(4500);
+      expect(body.marginPercent).toBe(20);
+      expect(body.stockValueMinor).toBe(90_000);
+      expect((body.nested as Record<string, unknown>).unitCostMinor).toBe(150);
+    }
+  });
+
+  it('an attendant receives the same response with every cost, margin and value field removed at any depth', async () => {
+    const res = await api.call('GET', '/probe/cost', { token: tokens.attendant ?? '' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({
+      id: 'p1',
+      name: 'Garri',
+      quantity: '3.000000',
+      nested: { keep: 'yes' },
+      items: [
+        { sku: 'A', priceMinor: 25 },
+        { sku: 'B', priceMinor: 40 },
+      ],
+      at: '2026-01-01T00:00:00.000Z',
+    });
+    expect(res.body).not.toMatch(/cost|margin|value/i);
+  });
+
+  it('a demoted manager loses cost visibility on the next request', async () => {
+    const m = await api.addStaff(t.owner.accessToken, 'manager');
+    const before = await api.call('GET', '/probe/cost', { token: m.accessToken });
+    expect(before.json<{ costMinor?: number }>().costMinor).toBe(4500);
+    await api.call('PATCH', `/staff/${m.user.id}`, {
+      token: t.owner.accessToken,
+      body: { role: 'attendant' },
+    });
+    const after = await api.call('GET', '/probe/cost', { token: m.accessToken });
+    expect(after.json<{ costMinor?: number }>().costMinor).toBeUndefined();
+  });
+});
