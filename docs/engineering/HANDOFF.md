@@ -1,6 +1,6 @@
 # Handoff
 
-Last updated: 2026-12-06 · Phase: **Prompt 3 follow-up 2: authenticated two-person Owner recovery and mandatory email binding** · State: **implemented and verified locally; commit and CI status in "Git and CI" below; Prompt 4 not started; awaiting your review**
+Last updated: 2026-12-06 · Phase: **Prompt 3 follow-up 2: authenticated two-person Owner recovery and mandatory email binding** · State: **implemented, verified locally, pushed to `origin/staging` as `507e3d5`, GitHub Actions green; Prompt 4 not started; awaiting your review**
 
 ## Where Prompt 3 stands
 
@@ -48,7 +48,9 @@ Tests added or changed: `test/unit/operator-keys.test.ts` (9), `test/integration
 
 ## Git and CI
 
-Recorded after the push, below.
+- Committed and pushed to `origin/staging` only (author Agholor David, no attribution lines): **`507e3d5ee1286ac97355f954e05c078ee11d0830`**, on top of `8b96fba`. Nothing on `main`, no force-push, no merge, nothing deployed.
+- **GitHub Actions for `507e3d5`**: run 47658142619, `completed` / `success` (confirmed from the API). Steps all `success`: install, format, lint, type-check, unit tests, integration tests against the PostgreSQL service container, build, OpenAPI up to date, client up to date, Docker image builds. CI test totals were not read from the logs.
+- The docs-only commit that records this section has not itself been checked on GitHub.
 
 ## Known limits (stated plainly)
 
