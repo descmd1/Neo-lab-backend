@@ -228,7 +228,10 @@ export class InventoryService {
     let q = trx.selectFrom('sync_conflict').selectAll();
     if (since !== undefined) q = q.where('change_seq', '>', since.toString());
     if (status !== undefined) q = q.where('status', '=', status);
-    const rows = await q.orderBy('detected_at', 'desc').orderBy('id').limit(500).execute();
+    const ordered = q.orderBy('detected_at', 'desc').orderBy('id');
+    // The full snapshot (and the plain list) show the newest 500, as the PWA always got. A delta
+    // is never cut: the cursor moves past everything in it, so a cut would lose flags for good.
+    const rows = await (since === undefined ? ordered.limit(500) : ordered).execute();
     return rows.map(toConflict);
   }
 
@@ -798,6 +801,13 @@ export class InventoryService {
         .set({ status: 'resolved', resolution, resolved_at: now, resolved_by_user_id: auth.userId })
         .where('id', '=', id)
         .execute();
+      await this.audit.record(trx, {
+        businessId: auth.businessId,
+        actorUserId: auth.userId,
+        action: 'sync.conflict_resolved',
+        outcome: 'success',
+        metadata: { conflictId: c.id, kind: c.kind, resolution, eventId: c.event_id },
+      });
       await this.reconcileStockConflicts(trx, await this.snapshot(trx, auth.businessId));
       const out = await trx
         .selectFrom('sync_conflict')

@@ -15,7 +15,8 @@ export type AuditAction =
   | 'password.changed'
   | 'password.reset_completed'
   | 'session.refresh_reuse_detected'
-  | 'sync.idempotency_conflict';
+  | 'sync.idempotency_conflict'
+  | 'sync.conflict_resolved';
 
 /** Ids, role names and flags only. Never a password, token, code, email or phone number. */
 export type AuditMetadata = Record<string, string | number | boolean | null>;

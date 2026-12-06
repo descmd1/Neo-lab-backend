@@ -816,3 +816,207 @@ describe('events dated before an already-stored count are applied and flagged ou
     expect(await flags(s.owner, 'open')).toEqual([]);
   });
 });
+
+describe('concurrency and sequence assignment', () => {
+  it('gives concurrent different batches unique, gap-free sequence numbers', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const batches = Array.from({ length: 6 }, () => Array.from({ length: 5 }, () => stockIn(p, 1)));
+    const results = await Promise.all(
+      batches.map((b) => req('POST', '/sync/events', s.owner, { events: b })),
+    );
+    for (const r of results) expect(r.statusCode, r.body).toBe(200);
+    expect(results.reduce((n, r) => n + r.json<Push>().accepted.length, 0)).toBe(30);
+    const rows = await ownerQuery<{ seq: string }>(
+      'SELECT seq FROM stock_event WHERE business_id = $1 ORDER BY seq',
+      [s.businessId],
+    );
+    expect(rows.map((r) => Number(r.seq))).toEqual(Array.from({ length: 30 }, (_, i) => i + 1));
+    const state = await ownerQuery<{ last_seq: string }>(
+      'SELECT last_seq FROM sync_state WHERE business_id = $1',
+      [s.businessId],
+    );
+    expect(state[0]?.last_seq).toBe('30');
+    expect((await pull(s.owner)).cursor).toBe('30');
+  });
+
+  it('does not use up a sequence number for a rejected event', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const good1 = stockIn(p, 1);
+    const ghost = { ...stockIn(p, 1), productId: randomUUID() };
+    const good2 = stockIn(p, 1);
+    const res = await push(s.owner, [good1, ghost, good2]);
+    expect(res.accepted).toEqual([good1.id, good2.id]);
+    const rows = await ownerQuery<{ id: string; seq: string }>(
+      'SELECT id, seq FROM stock_event WHERE business_id = $1 ORDER BY seq',
+      [s.businessId],
+    );
+    expect(rows.map((r) => [r.id, r.seq])).toEqual([
+      [good1.id, '1'],
+      [good2.id, '2'],
+    ]);
+  });
+
+  it('loses no change when pulls run while products are edited and events pushed', async () => {
+    const s = await shop();
+    const products = [
+      await product(s.owner, 'A'),
+      await product(s.owner, 'B'),
+      await product(s.owner, 'C'),
+    ];
+    const base = await pull(s.owner);
+    const seen = new Map(base.products.map((x) => [x.id, x.name]));
+    let cursor = base.changeCursor;
+    const flag = { done: false };
+    const writer = (async () => {
+      for (let round = 0; round < 8; round++) {
+        await Promise.all([
+          ...products.map((p, i) =>
+            req('PATCH', `/products/${p.id}`, s.owner, { name: `Item ${i} v${round}` }),
+          ),
+          req('POST', '/sync/events', s.owner, { events: [stockIn(products[0] as Prod, 1)] }),
+        ]);
+      }
+      flag.done = true;
+    })();
+    const apply = (d: Pull) => {
+      for (const x of d.products) seen.set(x.id, x.name);
+      expect(BigInt(d.changeCursor)).toBeGreaterThanOrEqual(BigInt(cursor));
+      cursor = d.changeCursor;
+    };
+    while (!flag.done) apply(await pull(s.owner, cursor));
+    await writer;
+    apply(await pull(s.owner, cursor));
+    const stored = await ownerQuery<{ id: string; name: string }>(
+      'SELECT id, name FROM product WHERE business_id = $1',
+      [s.businessId],
+    );
+    for (const row of stored) expect(seen.get(row.id), row.id).toBe(row.name);
+    expect(stored.map((r) => r.name).sort()).toEqual(['Item 0 v7', 'Item 1 v7', 'Item 2 v7']);
+  });
+
+  it('never cuts a delta: over 500 changed flags all arrive; the full snapshot keeps its 500 cap', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const base = await pull(s.owner);
+    await push(
+      s.owner,
+      Array.from({ length: 500 }, () => sale(p, 1)),
+    );
+    await push(
+      s.owner,
+      Array.from({ length: 5 }, () => sale(p, 1)),
+    );
+    const delta = await pull(s.owner, base.changeCursor);
+    expect(delta.conflicts.filter((c) => c.kind === 'negative_stock')).toHaveLength(505);
+    expect((await pull(s.owner)).conflicts).toHaveLength(500);
+  });
+});
+
+describe('isolation, auditability and the existing contracts', () => {
+  it('keeps events and flags inside their business at the database level', async () => {
+    const a = await shop();
+    const b = await shop();
+    const p = await product(a.owner);
+    await push(a.owner, [sale(p, 1)]); // one event and one negative_stock flag
+    const counts = async (businessId: string | null) => {
+      const c = await api.db.appClient();
+      try {
+        await c.query('BEGIN');
+        if (businessId !== null)
+          await c.query(`SELECT set_config('app.business_id', $1, true)`, [businessId]);
+        const out: Record<string, number> = {};
+        for (const t of ['stock_event', 'sync_conflict', 'product', 'unit']) {
+          const r = await c.query<{ n: string }>(`SELECT count(*) AS n FROM ${t}`);
+          out[t] = Number(r.rows[0]?.n);
+        }
+        await c.query('ROLLBACK');
+        return out;
+      } finally {
+        await c.end();
+      }
+    };
+    const none = { stock_event: 0, sync_conflict: 0, product: 0, unit: 0 };
+    expect(await counts(null)).toEqual(none);
+    expect(await counts(b.businessId)).toEqual(none);
+    expect(await counts(a.businessId)).toEqual({
+      stock_event: 1,
+      sync_conflict: 1,
+      product: 1,
+      unit: 2,
+    });
+    // another business cannot change or delete the flag either
+    const [flag] = await flags(a.owner, 'open');
+    const c = await api.db.appClient();
+    try {
+      await c.query('BEGIN');
+      await c.query(`SELECT set_config('app.business_id', $1, true)`, [b.businessId]);
+      const upd = await c.query(`UPDATE sync_conflict SET status = 'open' WHERE id = $1`, [
+        flag?.id,
+      ]);
+      const del = await c.query(`DELETE FROM sync_conflict WHERE id = $1`, [flag?.id]);
+      expect([upd.rowCount, del.rowCount]).toEqual([0, 0]);
+      await c.query('ROLLBACK');
+    } finally {
+      await c.end();
+    }
+    expect((await flags(a.owner, 'open')).length).toBe(1);
+  });
+
+  it('audits the first resolution of a flag and keeps the flag', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const e = sale(p, 2);
+    await push(s.owner, [e]);
+    const [flag] = await flags(s.owner, 'open');
+    const url = `/sync/conflicts/${flag?.id}/resolve`;
+    expect((await req('POST', url, s.manager, { action: 'accept' })).statusCode).toBe(200);
+    expect((await req('POST', url, s.manager, { action: 'accept' })).statusCode).toBe(200);
+    const audit = await ownerQuery<{
+      outcome: string;
+      actor_user_id: string | null;
+      metadata: { conflictId: string; kind: string; resolution: string; eventId: string };
+    }>(
+      "SELECT outcome, actor_user_id, metadata FROM audit_log WHERE action = 'sync.conflict_resolved' AND business_id = $1",
+      [s.businessId],
+    );
+    expect(audit).toHaveLength(1); // the repeat of the same decision is not a second entry
+    expect(audit[0]?.outcome).toBe('success');
+    expect(audit[0]?.actor_user_id).toBeTruthy();
+    expect(audit[0]?.metadata).toMatchObject({
+      conflictId: flag?.id,
+      kind: 'negative_stock',
+      resolution: 'accepted',
+      eventId: e.id,
+    });
+    const kept = await ownerQuery<{ status: string; resolved_by_user_id: string | null }>(
+      'SELECT status, resolved_by_user_id FROM sync_conflict WHERE id = $1',
+      [flag?.id],
+    );
+    expect(kept[0]?.status).toBe('resolved');
+    expect(kept[0]?.resolved_by_user_id).toBeTruthy();
+    expect((await flags(s.owner, 'resolved')).map((f) => f.eventId)).toEqual([e.id]);
+  });
+
+  it('keeps numbers on the PWA sync contract and strings on the new product contract', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    await push(s.owner, [stockIn(p, 5)]);
+    const pulled = (await pull(s.owner)) as unknown as {
+      products: { reorderLevelBase: unknown; units: { factor: unknown }[] }[];
+      stock: { qtyOnHandBase: unknown }[];
+      batches: { qtyRemainingBase: unknown }[];
+    };
+    expect(typeof pulled.products[0]?.reorderLevelBase).toBe('number');
+    expect(typeof pulled.products[0]?.units[0]?.factor).toBe('number');
+    expect(typeof pulled.stock[0]?.qtyOnHandBase).toBe('number');
+    expect(typeof pulled.batches[0]?.qtyRemainingBase).toBe('number');
+    const detail = (await req('GET', `/products/${p.id}`, s.owner)).json<{
+      reorderLevelBase: unknown;
+      units: { factor: unknown }[];
+    }>();
+    expect(typeof detail.reorderLevelBase).toBe('string');
+    expect(detail.units.map((u) => typeof u.factor)).toEqual(['string', 'string']);
+  });
+});

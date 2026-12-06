@@ -208,3 +208,16 @@ Mutation checks (by hand, restored): API check removed (caught; the trigger stil
 | Documented limitation       | `projection.test.ts`                              | a sale dated 30 h ahead lands after a later count (on hand 2): pinned so a change is deliberate                                                                                                                                                                                                                                                                                                                     |
 
 Mutation checks (by hand, restored): void lift removed (5 of 10 unit tests fail); `out_of_order` flagging removed (3 integration tests fail).
+
+## Added for the Prompt 5 verification checklist (2026-12-06)
+
+| Area                | File                            | What it proves                                                                                                                                                                     |
+| ------------------- | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Sequence assignment | `test/integration/sync.test.ts` | 6 concurrent different batches (30 events) get seq 1 to 30 with no gap or duplicate, `sync_state.last_seq` is 30 and the pull cursor is 30; a rejected event does not use up a seq |
+| Pull under writes   | same                            | pulls chained by `changeCursor` while three products are edited and events pushed concurrently end with exactly the stored state, and the cursor never goes backwards              |
+| Delta not cut       | same                            | 505 changed flags all arrive in a delta; the full snapshot keeps its 500 cap                                                                                                       |
+| Database isolation  | same                            | with the runtime role: no tenant context sees no event, flag, product or unit; another business sees none and cannot update or delete the flag; the owning business sees its own   |
+| Auditability        | same                            | the first resolution is audited (one entry for two identical requests) and the flag is kept with who and when                                                                      |
+| Contract pin        | same                            | the sync pull keeps JSON numbers; the product detail route returns decimal strings (D-055)                                                                                         |
+
+Mutation checks (by hand, restored): the delta cap put back (caught); the audit action changed (caught).
