@@ -1,6 +1,14 @@
 # Handoff
 
-Last updated: 2026-12-06 · Phase: **Prompt 3 follow-up 2: authenticated two-person Owner recovery and mandatory email binding** · State: **implemented, verified locally, pushed to `origin/staging` as `507e3d5`, GitHub Actions green; Prompt 4 not started; awaiting your review**
+Last updated: 2026-12-06 · Phase: **Prompt 3 follow-up 3: `origin/main` merged into `staging`; operator-identity migration renumbered to 0006; demo registration code removed** · State: **merged and verified locally; Prompt 4 not started; awaiting your review**
+
+## Merge of `origin/main` into `staging` (2026-12-06)
+
+- `main` (a388ba4, "feat(inventory): sync API for the PWA") had its own `0005_sync_api`. It is **preserved unchanged**. Prompt 3's operator-identity migration is now **`0006_operator_identity`** (file rename only; content unchanged apart from its header comment). History: 0001_tenancy_identity, 0002_catalogue_inventory, 0003_identity_access, 0004_operator_access, 0005_sync_api, 0006_operator_identity.
+- **Applied-anywhere check (safeguard 1):** the only persistent database visible from this machine (local Docker `afro_dev`) holds only 0001 and 0002; neither 0005 was ever applied there. CI databases are throwaway. No staging or production database exists (D-018 open). I cannot see developers' private databases: anyone who ran either 0005 against a private database must recreate it or tell us before upgrading.
+- **`AUTH_DEMO_REGISTRATION_CODE` removed** from the merged backend (config, `.env.example`, service). Registration codes stay email-bound in application, CLI, service and database; the setting is now ignored and a test proves `123456` is refused even if the variable is set. **Action for the PWA owner (not done here, frontend untouched):** check whether the demo frontend relies on registration code `123456` and coordinate any frontend change separately.
+- All other changes from `main` are kept (sync API, inventory module, OpenAPI and client artifacts, tests).
+- Upgrade tests: a database at 0005_sync_api seeded with main's data (supplier fields, favourite product, default unit, purchase order, sync conflict, mutation receipt, plus a legacy unbound code) upgrades with only 0006, keeps every row, enforces the new rules and reverts cleanly; the 0004-data upgrade now applies 0005 and 0006. Stock events of type sale_void/count are not seeded in that test.
 
 ## Where Prompt 3 stands
 
@@ -10,11 +18,11 @@ BE-04, BE-05, BE-06 (authentication, RBAC, staff invites) are delivered. Nothing
 
 1. **Operators are individually authenticated (D-045).** Each operator has an Ed25519 key pair made on their own machine (`operator keygen`); the database stores public keys only; the private key is a passphrase-encrypted file; the passphrase is typed on a terminal and never accepted from arguments, environment, files or pipes. A command counts as that person's only if the key proves possession (signs a fresh challenge that verifies against the registered key). The shared database credential gives a connection, not an identity. Every operator command is authenticated and signed.
 2. **Two-person Owner recovery, enforced (D-043).** `owner-reset request` (operator A, records the Owner, the verification channel and the reason, issues nothing) then `owner-reset approve` (a different operator B). The command refuses a co-approver who is the requester; the database also refuses it (CHECK and trigger), refuses a decision unless both people are active operators, refuses edits to a signed request, and refuses any operator-issued reset code that does not belong to an approved two-person request. With only one operator the request waits and expires; there is no override.
-3. **Email binding is mandatory everywhere (D-042).** `--email` required in the CLI and service; sign-up refuses a code with no bound address; migration 0005 adds database CHECKs (`registration_invite_email_required`, `registration_invite_operator_required`, `NOT VALID` so legacy history is kept). Open unbound legacy codes are revoked by the migration.
+3. **Email binding is mandatory everywhere (D-042).** `--email` required in the CLI and service; sign-up refuses a code with no bound address; migration 0006 adds database CHECKs (`registration_invite_email_required`, `registration_invite_operator_required`, `NOT VALID` so legacy history is kept). Open unbound legacy codes are revoked by the migration.
 4. **Audit.** `operator_audit` now records both authenticated operator ids, the verification channel, the affected business and Owner, the request id, the outcome and a signed copy of each action. `operator audit-verify` re-checks every signature and that the columns still match what was signed. No row holds a code, password or hash.
 5. **Everything else pending in Prompt 3 is approved** (D-044 values, numeric defaults, D-031, D-033 to D-038, code lives 14 days and 24 h), recorded in DECISION_LOG.
 
-Single-operator `owner-reset --verified-by` (2026-12-03) no longer exists; codes issued with it are spent by migration 0005.
+Single-operator `owner-reset --verified-by` (2026-12-03) no longer exists; codes issued with it are spent by migration 0006.
 
 ## Approved decisions
 
@@ -35,7 +43,7 @@ D-011, D-012 (note 1 retained), D-041, D-039, D-035 (mechanism superseded by D-0
 | `pnpm test:integration` (= `vitest run --config vitest.integration.config.ts`; real PostgreSQL, one database per file) | **14 files, 427 tests passed**; 0 leftover `afro_test_*` databases                                                                             |
 | `node dist/scripts/generate-openapi.js --check`, `pnpm client:check`                                                   | both up to date                                                                                                                                |
 | `migrate.js status / up / status / down 5 / status / up` on an empty database                                          | 5 applied, all 5 reverted, all 5 re-applied; 17 forced-RLS tables (unchanged); database dropped                                                |
-| Migration 0005 over a database holding 0004 data (`migrations.test.ts`)                                                | open unbound codes and single-operator reset codes withdrawn, history kept, new constraints enforced                                           |
+| Migration 0006 over a database holding 0004 data (`migrations.test.ts`)                                                | open unbound codes and single-operator reset codes withdrawn, history kept, new constraints enforced                                           |
 | Operator CLI against an empty migrated database, run by hand                                                           | bootstrap of two operators; third refused; list; commands that need a key refuse without a terminal; `audit-verify` passes; audit rows written |
 | `docker build -t afro-inventory-backend:local .`                                                                       | exit 0; image contains `dist/scripts/operator.js` and `dist/src/operator/{commands,keys}.js`                                                   |
 | `gitleaks dir` (Docker image)                                                                                          | no leaks found                                                                                                                                 |
@@ -44,7 +52,7 @@ Before this round: 390 unit and 406 integration tests. A first full run during t
 
 **Mutation checks** (broken by hand, confirmed to fail, restored; file contents re-checked): requester allowed to approve their own request, caught by 3 tests; requester signature not verified at approval, caught by 3; authentication without proof of key possession, caught by 3; database trigger requiring an approved request for operator-issued codes removed, caught by 1; database email-binding CHECK removed, caught by 3; sign-up accepting an unbound code, caught by 1. Removing only the database CHECK against self-approval stayed green because the trigger and the audit CHECK also stop it (layering, not a gap).
 
-Tests added or changed: `test/unit/operator-keys.test.ts` (9), `test/integration/operator.test.ts` (rewritten, 30), `registration.test.ts` (3 new, others adapted), `migrations.test.ts` (0005 upgrade test, counts), `schema-drift` types, harness `test/support/operators.ts` and `api.registrationCode({ email })`.
+Tests added or changed: `test/unit/operator-keys.test.ts` (9), `test/integration/operator.test.ts` (rewritten, 30), `registration.test.ts` (3 new, others adapted), `migrations.test.ts` (0006 upgrade tests, counts), `schema-drift` types, harness `test/support/operators.ts` and `api.registrationCode({ email })`.
 
 ## Git and CI
 

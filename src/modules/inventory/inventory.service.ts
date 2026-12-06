@@ -1,0 +1,1084 @@
+import { randomUUID } from 'node:crypto';
+import { Inject, Injectable } from '@nestjs/common';
+import { sql } from 'kysely';
+import { CLOCK, type Clock } from '../../platform/clock.js';
+import { Database, type Tx } from '../../platform/database/database.js';
+import { ApiException } from '../../platform/http/errors.js';
+import type { AuthContext } from '../auth/auth-context.js';
+import { can, type Permission } from '../auth/rbac/permissions.js';
+import type {
+  Alert,
+  Batch,
+  Conflict,
+  ConflictResolution,
+  CostHistoryPoint,
+  CsvExportKind,
+  ProductWithUnits,
+  PullResponse,
+  PurchaseOrder,
+  PushEventsResponse,
+  ReportSummary,
+  StockEvent,
+  StockEventType,
+  StockLevel,
+  Supplier,
+  Unit,
+} from './domain/contract.js';
+import { daysBetween, localDate } from './domain/dates.js';
+import {
+  allBatches,
+  baseUnit,
+  fromBase,
+  project,
+  stockLevels,
+  type ProjectionState,
+} from './domain/projection.js';
+import { buildReport, toCsv } from './domain/reports.js';
+import {
+  stockEventSchema,
+  type ParsedStockEvent,
+  type ProductCreateInput,
+  type ProductPatchInput,
+  type PurchaseOrderInput,
+  type SupplierInput,
+  type UnitInput,
+} from './schemas.js';
+
+const PWA_EVENT_TYPES: readonly StockEventType[] = [
+  'stock_in',
+  'sale',
+  'sale_void',
+  'adjustment',
+  'spoilage',
+  'count',
+];
+
+/** Which permission (decision D-012) each event type needs. */
+const EVENT_PERMISSION: Record<StockEventType, Permission> = {
+  sale: 'sale.record',
+  sale_void: 'sale.record',
+  stock_in: 'stock.in',
+  spoilage: 'stock.spoilage',
+  adjustment: 'stock.adjust',
+  count: 'count.submit',
+};
+
+/** An attendant may undo their own sale for this long; anything else needs record.archive. */
+const OWN_VOID_WINDOW_MS = 10 * 60_000;
+
+interface BusinessInfo {
+  id: string;
+  currency: string;
+  timezone: string;
+  minorExponent: number;
+}
+
+interface Snapshot {
+  business: BusinessInfo;
+  products: ProductWithUnits[];
+  events: StockEvent[];
+  state: ProjectionState;
+}
+
+function iso(d: Date | string | null | undefined): string | undefined {
+  if (d === null || d === undefined) return undefined;
+  return (d instanceof Date ? d : new Date(d)).toISOString();
+}
+
+function num(v: string | number | null | undefined): number {
+  return v === null || v === undefined ? 0 : Number(v);
+}
+
+function opt<T>(v: T | null | undefined): T | undefined {
+  return v ?? undefined;
+}
+
+@Injectable()
+export class InventoryService {
+  constructor(
+    private readonly db: Database,
+    @Inject(CLOCK) private readonly clock: Clock,
+  ) {}
+
+  // -------------------------------------------------------------------------------------------
+  // reading
+  // -------------------------------------------------------------------------------------------
+
+  private async business(trx: Tx, businessId: string): Promise<BusinessInfo> {
+    const b = await trx
+      .selectFrom('business')
+      .innerJoin('currency', 'currency.code', 'business.currency')
+      .select([
+        'business.id',
+        'business.currency',
+        'business.timezone',
+        'currency.minor_unit_exponent',
+      ])
+      .where('business.id', '=', businessId)
+      .executeTakeFirst();
+    if (b === undefined) throw new ApiException('unauthenticated');
+    return {
+      id: b.id,
+      currency: b.currency.trim(),
+      timezone: b.timezone,
+      minorExponent: b.minor_unit_exponent,
+    };
+  }
+
+  private async loadProducts(trx: Tx): Promise<ProductWithUnits[]> {
+    const rows = await trx
+      .selectFrom('product')
+      .leftJoin('category', 'category.id', 'product.category_id')
+      .select([
+        'product.id',
+        'product.name',
+        'product.sku',
+        'product.reorder_level',
+        'product.is_favourite',
+        'product.photo_url',
+        'product.archived_at',
+        'product.updated_at',
+        'category.name as category_name',
+      ])
+      .orderBy('product.name')
+      .execute();
+    const units = await trx
+      .selectFrom('unit')
+      .selectAll()
+      .where('active', '=', true)
+      .orderBy('factor')
+      .orderBy('label')
+      .execute();
+    const byProduct = new Map<string, Unit[]>();
+    for (const u of units) {
+      const list = byProduct.get(u.product_id) ?? [];
+      list.push({
+        id: u.id,
+        productId: u.product_id,
+        name: u.label,
+        factor: num(u.factor),
+        isBase: u.is_base,
+        sellPriceMinor: u.default_price_minor === null ? undefined : num(u.default_price_minor),
+        isDefaultSale: u.is_default_sale,
+        allowFraction: u.allow_fraction,
+      });
+      byProduct.set(u.product_id, list);
+    }
+    return rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      category: r.category_name ?? '',
+      photoUrl: opt(r.photo_url),
+      sku: opt(r.sku),
+      reorderLevelBase: num(r.reorder_level),
+      isFavourite: r.is_favourite,
+      deletedAt: iso(r.archived_at),
+      updatedAt: iso(r.updated_at) ?? new Date(0).toISOString(),
+      units: byProduct.get(r.id) ?? [],
+    }));
+  }
+
+  private async loadEvents(trx: Tx): Promise<StockEvent[]> {
+    const rows = await trx
+      .selectFrom('stock_event')
+      .select([
+        'id',
+        'business_id',
+        'type',
+        'product_id',
+        'device_id',
+        'user_id',
+        'occurred_at',
+        'payload',
+      ])
+      .where('type', 'in', PWA_EVENT_TYPES)
+      .orderBy('occurred_at')
+      .orderBy('id')
+      .execute();
+    return rows.map(
+      (r) =>
+        ({
+          id: r.id,
+          type: r.type,
+          businessId: r.business_id,
+          productId: r.product_id ?? '',
+          deviceId: r.device_id,
+          userId: r.user_id,
+          occurredAt: r.occurred_at.toISOString(),
+          payload: r.payload,
+        }) as StockEvent,
+    );
+  }
+
+  private async snapshot(trx: Tx, businessId: string): Promise<Snapshot> {
+    const business = await this.business(trx, businessId);
+    const products = await this.loadProducts(trx);
+    const events = await this.loadEvents(trx);
+    return { business, products, events, state: project(events) };
+  }
+
+  private async loadConflicts(trx: Tx): Promise<Conflict[]> {
+    const rows = await trx
+      .selectFrom('sync_conflict')
+      .selectAll()
+      .orderBy('detected_at', 'desc')
+      .limit(500)
+      .execute();
+    return rows.map((c) => ({
+      id: c.id,
+      kind: c.kind,
+      productId: c.product_id,
+      eventId: opt(c.event_id),
+      message: c.message,
+      detectedAt: iso(c.detected_at) ?? '',
+      status: c.status,
+      resolution: opt(c.resolution),
+    }));
+  }
+
+  private async loadSuppliers(trx: Tx): Promise<Supplier[]> {
+    const rows = await trx.selectFrom('supplier').selectAll().orderBy('name').execute();
+    return rows.map((s) => ({
+      id: s.id,
+      name: s.name,
+      phone: opt(s.phone),
+      leadTimeDays: s.lead_time_days,
+      note: opt(s.note),
+      updatedAt: iso(s.updated_at) ?? '',
+    }));
+  }
+
+  private async loadPurchaseOrders(trx: Tx): Promise<PurchaseOrder[]> {
+    const rows = await trx
+      .selectFrom('purchase_order')
+      .selectAll()
+      .orderBy('created_at', 'desc')
+      .execute();
+    return rows.map((p) => ({
+      id: p.id,
+      supplierId: p.supplier_id,
+      status: p.status,
+      lines: p.lines as PurchaseOrder['lines'],
+      createdAt: iso(p.created_at) ?? '',
+      expectedAt: opt(p.expected_at),
+      receivedAt: iso(p.received_at),
+      updatedAt: iso(p.updated_at) ?? '',
+    }));
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // GET /sync/pull
+  // -------------------------------------------------------------------------------------------
+
+  /**
+   * Always returns the complete business snapshot (`full: true`). The PWA replaces its local copy;
+   * at pilot size (hundreds of products, thousands of events) this is small and always correct.
+   * The cursor is the business's event sequence, so a later delta protocol stays compatible.
+   */
+  async pull(auth: AuthContext): Promise<PullResponse> {
+    const res = await this.db.withBusiness(auth.businessId, async (trx) => {
+      const snap = await this.snapshot(trx, auth.businessId);
+      const seq = await trx
+        .selectFrom('sync_state')
+        .select('last_seq')
+        .where('business_id', '=', auth.businessId)
+        .executeTakeFirst();
+      const levels = new Map(stockLevels(snap.state).map((l) => [l.productId, l]));
+      const stock: StockLevel[] = snap.products.map(
+        (p) => levels.get(p.id) ?? { productId: p.id, qtyOnHandBase: 0, looseQtyBase: 0 },
+      );
+      const users = await trx
+        .selectFrom('app_user')
+        .select(['id', 'display_name', 'role'])
+        .orderBy('display_name')
+        .execute();
+      const response: PullResponse = {
+        cursor: seq?.last_seq ?? '0',
+        serverTime: this.clock.now().toISOString(),
+        full: true,
+        products: snap.products,
+        stock,
+        batches: allBatches(snap.state),
+        conflicts: await this.loadConflicts(trx),
+        suppliers: await this.loadSuppliers(trx),
+        purchaseOrders: await this.loadPurchaseOrders(trx),
+        users: users.map((u) => ({ id: u.id, name: u.display_name, role: u.role })),
+      };
+      return response;
+    });
+    return can(auth.role, 'cost.view') ? res : stripPull(res);
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // POST /sync/events
+  // -------------------------------------------------------------------------------------------
+
+  async pushEvents(auth: AuthContext, rawEvents: unknown[]): Promise<PushEventsResponse> {
+    return this.db.withBusiness(auth.businessId, async (trx) => {
+      // row lock: serialises writers of this business and allocates the sequence numbers
+      const state = await trx
+        .updateTable('sync_state')
+        .set({ last_seq: sql`last_seq` })
+        .where('business_id', '=', auth.businessId)
+        .returning('last_seq')
+        .executeTakeFirst();
+      let seq = BigInt(state?.last_seq ?? '0');
+
+      const res: PushEventsResponse = { accepted: [], duplicates: [], rejected: [] };
+      const parsed: ParsedStockEvent[] = [];
+      for (const raw of rawEvents) {
+        const r = stockEventSchema.safeParse(raw);
+        if (r.success) {
+          parsed.push(r.data);
+          continue;
+        }
+        const id =
+          raw !== null && typeof raw === 'object' && 'id' in raw && typeof raw.id === 'string'
+            ? raw.id
+            : '';
+        const first = r.error.issues[0];
+        res.rejected.push({
+          id,
+          code: 'bad_payload',
+          message: `Invalid event${first !== undefined ? ` (${first.path.join('.')}: ${first.message})` : ''}.`,
+        });
+      }
+      if (parsed.length === 0) return res;
+
+      const ids = parsed.map((e) => e.id);
+      const existing = new Set(
+        (
+          await trx
+            .selectFrom('stock_event')
+            .select('client_event_id')
+            .where('client_event_id', 'in', ids)
+            .execute()
+        ).map((r) => r.client_event_id),
+      );
+      const productRows = await trx
+        .selectFrom('product')
+        .select(['id', 'name', 'archived_at'])
+        .where('id', 'in', [...new Set(parsed.map((e) => e.productId))])
+        .execute();
+      const products = new Map(productRows.map((p) => [p.id, p]));
+      const voidTargets = parsed.flatMap((e) =>
+        e.type === 'sale_void' ? [e.payload.saleEventId] : [],
+      );
+      const storedSales = new Map(
+        (voidTargets.length === 0
+          ? []
+          : await trx
+              .selectFrom('stock_event')
+              .select(['id', 'user_id', 'occurred_at', 'product_id'])
+              .where('type', '=', 'sale')
+              .where('id', 'in', voidTargets)
+              .execute()
+        ).map((s) => [
+          s.id,
+          { userId: s.user_id, occurredAt: s.occurred_at.toISOString(), productId: s.product_id },
+        ]),
+      );
+
+      const fresh: ParsedStockEvent[] = [];
+      const seen = new Set<string>();
+      for (const e of parsed) {
+        if (existing.has(e.id) || seen.has(e.id)) {
+          res.duplicates.push(e.id);
+          continue;
+        }
+        const problem = this.validateEvent(auth, e, products, storedSales);
+        if (problem !== null) {
+          res.rejected.push({ id: e.id, ...problem });
+          continue;
+        }
+        seen.add(e.id);
+        fresh.push(e);
+        if (e.type === 'sale') {
+          storedSales.set(e.id, {
+            userId: auth.userId,
+            occurredAt: e.occurredAt,
+            productId: e.productId,
+          });
+        }
+        res.accepted.push(e.id);
+      }
+      if (fresh.length === 0) return res;
+
+      await trx
+        .insertInto('stock_event')
+        .values(
+          fresh.map((e) => {
+            seq += 1n;
+            return {
+              id: e.id,
+              business_id: auth.businessId,
+              client_event_id: e.id,
+              device_id: auth.deviceId,
+              user_id: auth.userId,
+              type: e.type,
+              product_id: e.productId,
+              payload: JSON.stringify(e.payload),
+              occurred_at: e.occurredAt,
+              seq: seq.toString(),
+              reverses_event_id: e.type === 'sale_void' ? e.payload.saleEventId : null,
+            };
+          }),
+        )
+        .execute();
+      await trx
+        .updateTable('sync_state')
+        .set({ last_seq: seq.toString() })
+        .where('business_id', '=', auth.businessId)
+        .execute();
+
+      for (const e of fresh) {
+        const p = products.get(e.productId);
+        if (p?.archived_at !== null && p?.archived_at !== undefined) {
+          await this.addConflict(trx, auth.businessId, {
+            kind: 'product_deleted',
+            productId: e.productId,
+            eventId: e.id,
+            message: `${p.name} was deleted, but a ${e.type.replace('_', ' ')} was recorded for it on another phone.`,
+          });
+        }
+      }
+      await this.reconcileStockConflicts(trx, await this.snapshot(trx, auth.businessId));
+      return res;
+    });
+  }
+
+  private validateEvent(
+    auth: AuthContext,
+    e: ParsedStockEvent,
+    products: Map<string, { id: string; name: string; archived_at: Date | string | null }>,
+    sales: Map<string, { userId: string; occurredAt: string; productId: string | null }>,
+  ): { code: string; message: string } | null {
+    if (!products.has(e.productId))
+      return { code: 'unknown_product', message: 'Product does not exist on the server.' };
+    if (!can(auth.role, EVENT_PERMISSION[e.type]))
+      return { code: 'forbidden', message: forbiddenMessage(e.type) };
+    if (e.type === 'sale_void') {
+      const sale = sales.get(e.payload.saleEventId);
+      if (sale === undefined)
+        return { code: 'unknown_sale', message: 'The sale to undo was not found.' };
+      if (sale.productId !== e.productId)
+        return { code: 'bad_payload', message: 'The sale belongs to another product.' };
+      if (!can(auth.role, 'record.archive')) {
+        const recent = Date.parse(e.occurredAt) - Date.parse(sale.occurredAt) < OWN_VOID_WINDOW_MS;
+        if (sale.userId !== auth.userId || !recent)
+          return {
+            code: 'forbidden',
+            message: 'Attendants can only undo their own sale within 10 minutes.',
+          };
+      }
+    }
+    return null;
+  }
+
+  private async addConflict(
+    trx: Tx,
+    businessId: string,
+    c: { kind: Conflict['kind']; productId: string; eventId: string; message: string },
+  ): Promise<void> {
+    await trx
+      .insertInto('sync_conflict')
+      .values({
+        business_id: businessId,
+        kind: c.kind,
+        product_id: c.productId,
+        event_id: c.eventId,
+        message: c.message.slice(0, 1000),
+        detected_at: this.clock.now(),
+      })
+      .onConflict((oc) =>
+        oc
+          .columns(['business_id', 'event_id', 'kind'])
+          .where('event_id', 'is not', null)
+          .doNothing(),
+      )
+      .execute();
+  }
+
+  /** BE-13: oversells are flagged, never overwritten. Flags clear when a delivery or count fixes them. */
+  private async reconcileStockConflicts(trx: Tx, snap: Snapshot): Promise<void> {
+    const byId = new Map(snap.products.map((p) => [p.id, p]));
+    for (const i of snap.state.issues) {
+      const p = byId.get(i.productId);
+      const unit = p === undefined ? undefined : baseUnit(p.units);
+      const short = fromBase(i.shortByBase, unit ?? { factor: 1 });
+      await this.addConflict(trx, snap.business.id, {
+        kind: 'negative_stock',
+        productId: i.productId,
+        eventId: i.eventId,
+        message:
+          `${p?.name ?? 'Item'} was sold when stock showed none left (short by ${short} ${unit?.name ?? ''}). ` +
+          'Two phones may have sold the last stock, or a delivery was not recorded.',
+      });
+    }
+    const live = snap.state.issues.map((i) => i.eventId);
+    let stale = trx
+      .updateTable('sync_conflict')
+      .set({ status: 'resolved', resolution: 'adjusted', resolved_at: this.clock.now() })
+      .where('kind', '=', 'negative_stock')
+      .where('status', '=', 'open');
+    if (live.length > 0) stale = stale.where('event_id', 'not in', live);
+    await stale.execute();
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // POST /sync/conflicts/:id/resolve
+  // -------------------------------------------------------------------------------------------
+
+  async resolveConflict(auth: AuthContext, id: string, r: ConflictResolution): Promise<Conflict> {
+    return this.db.withBusiness(auth.businessId, async (trx) => {
+      const c = await trx
+        .selectFrom('sync_conflict')
+        .selectAll()
+        .where('id', '=', id)
+        .forUpdate()
+        .executeTakeFirst();
+      if (c === undefined) throw new ApiException('not_found', 'Conflict not found.');
+      const now = this.clock.now();
+
+      let extra: {
+        type: 'count' | 'sale_void';
+        payload: Record<string, unknown>;
+        reverses: string | null;
+      } | null = null;
+      if (r.action === 'adjust') {
+        const unit = await trx
+          .selectFrom('unit')
+          .select('id')
+          .where('product_id', '=', c.product_id)
+          .where('is_base', '=', true)
+          .where('active', '=', true)
+          .executeTakeFirst();
+        extra = {
+          type: 'count',
+          payload: {
+            countSessionId: `conflict:${c.id}`,
+            expectedBase: 0,
+            countedBase: r.qtyBase,
+            unitId: unit?.id ?? c.product_id,
+            countedQty: r.qtyBase,
+          },
+          reverses: null,
+        };
+      } else if (r.action === 'void' && c.event_id !== null) {
+        const sale = await trx
+          .selectFrom('stock_event')
+          .select('id')
+          .where('id', '=', c.event_id)
+          .where('type', '=', 'sale')
+          .executeTakeFirst();
+        if (sale === undefined)
+          throw new ApiException('constraint_violation', 'Only a sale can be undone.');
+        extra = { type: 'sale_void', payload: { saleEventId: sale.id }, reverses: sale.id };
+      }
+
+      if (extra !== null) {
+        const st = await trx
+          .updateTable('sync_state')
+          .set({ last_seq: sql`last_seq + 1` })
+          .where('business_id', '=', auth.businessId)
+          .returning('last_seq')
+          .executeTakeFirstOrThrow();
+        const eventId = randomUUID();
+        await trx
+          .insertInto('stock_event')
+          .values({
+            id: eventId,
+            business_id: auth.businessId,
+            client_event_id: eventId,
+            device_id: auth.deviceId,
+            user_id: auth.userId,
+            type: extra.type,
+            product_id: c.product_id,
+            payload: JSON.stringify(extra.payload),
+            occurred_at: now,
+            seq: st.last_seq,
+            reverses_event_id: extra.reverses,
+          })
+          .execute();
+      }
+
+      const resolution =
+        r.action === 'accept' ? 'accepted' : r.action === 'adjust' ? 'adjusted' : 'voided';
+      await trx
+        .updateTable('sync_conflict')
+        .set({ status: 'resolved', resolution, resolved_at: now, resolved_by_user_id: auth.userId })
+        .where('id', '=', id)
+        .execute();
+      await this.reconcileStockConflicts(trx, await this.snapshot(trx, auth.businessId));
+      const out = await trx
+        .selectFrom('sync_conflict')
+        .selectAll()
+        .where('id', '=', id)
+        .executeTakeFirstOrThrow();
+      return {
+        id: out.id,
+        kind: out.kind,
+        productId: out.product_id,
+        eventId: opt(out.event_id),
+        message: out.message,
+        detectedAt: iso(out.detected_at) ?? '',
+        status: out.status,
+        resolution: opt(out.resolution),
+      };
+    });
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // mutations (Idempotency-Key)
+  // -------------------------------------------------------------------------------------------
+
+  /**
+   * Runs a catalogue/supplier/PO change once per Idempotency-Key. The receipt is inserted first in
+   * the same transaction, so a concurrent retry with the same key waits and then does nothing.
+   */
+  async mutate(
+    auth: AuthContext,
+    key: string | undefined,
+    kind: string,
+    fn: (trx: Tx) => Promise<void>,
+  ): Promise<void> {
+    await this.db.withBusiness(auth.businessId, async (trx) => {
+      if (key !== undefined && key !== '') {
+        if (key.length > 100) throw new ApiException('bad_request', 'Idempotency-Key is too long.');
+        const inserted = await trx
+          .insertInto('mutation_receipt')
+          .values({
+            business_id: auth.businessId,
+            idempotency_key: key,
+            kind,
+            user_id: auth.userId,
+          })
+          .onConflict((oc) => oc.columns(['business_id', 'idempotency_key']).doNothing())
+          .returning('idempotency_key')
+          .executeTakeFirst();
+        if (inserted === undefined) return; // already applied
+      }
+      await fn(trx);
+    });
+  }
+
+  private async categoryId(
+    trx: Tx,
+    businessId: string,
+    name: string | undefined,
+  ): Promise<string | null> {
+    const n = name?.trim() ?? '';
+    if (n === '') return null;
+    const found = await trx
+      .selectFrom('category')
+      .select('id')
+      .where(sql<boolean>`lower(name) = lower(${n})`)
+      .executeTakeFirst();
+    if (found !== undefined) return found.id;
+    const created = await trx
+      .insertInto('category')
+      .values({ business_id: businessId, name: n })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    return created.id;
+  }
+
+  private async replaceUnits(
+    trx: Tx,
+    businessId: string,
+    productId: string,
+    units: UnitInput[],
+  ): Promise<void> {
+    await trx
+      .updateTable('unit')
+      .set({ active: false })
+      .where('product_id', '=', productId)
+      .where('active', '=', true)
+      .execute();
+    for (const u of units) {
+      const values = {
+        label: u.name,
+        factor: u.factor,
+        is_base: u.isBase,
+        default_price_minor: u.sellPriceMinor ?? null,
+        is_default_sale: u.isDefaultSale,
+        allow_fraction: u.allowFraction,
+        active: true,
+      };
+      const updated = await trx
+        .updateTable('unit')
+        .set(values)
+        .where('id', '=', u.id)
+        .where('product_id', '=', productId)
+        .returning('id')
+        .executeTakeFirst();
+      if (updated === undefined) {
+        await trx
+          .insertInto('unit')
+          .values({ ...values, id: u.id, business_id: businessId, product_id: productId })
+          .execute();
+      }
+    }
+  }
+
+  private async requireProduct(trx: Tx, productId: string): Promise<void> {
+    const p = await trx
+      .selectFrom('product')
+      .select('id')
+      .where('id', '=', productId)
+      .executeTakeFirst();
+    if (p === undefined) throw new ApiException('not_found', 'Product not found.');
+  }
+
+  async createProduct(
+    auth: AuthContext,
+    key: string | undefined,
+    input: ProductCreateInput & { id: string },
+  ): Promise<void> {
+    await this.mutate(auth, key, 'product.create', async (trx) => {
+      const exists = await trx
+        .selectFrom('product')
+        .select('id')
+        .where('id', '=', input.id)
+        .executeTakeFirst();
+      if (exists !== undefined) return; // same id twice = same product
+      await trx
+        .insertInto('product')
+        .values({
+          id: input.id,
+          business_id: auth.businessId,
+          category_id: await this.categoryId(trx, auth.businessId, input.category),
+          name: input.name,
+          sku: input.sku === undefined || input.sku === null || input.sku === '' ? null : input.sku,
+          reorder_level: input.reorderLevelBase,
+          is_favourite: input.isFavourite,
+          photo_url: input.photoUrl ?? null,
+        })
+        .execute();
+      await this.replaceUnits(trx, auth.businessId, input.id, input.units);
+    });
+  }
+
+  async updateProduct(
+    auth: AuthContext,
+    key: string | undefined,
+    productId: string,
+    patch: ProductPatchInput,
+  ): Promise<void> {
+    await this.mutate(auth, key, 'product.update', async (trx) => {
+      await this.requireProduct(trx, productId);
+      const set: Record<string, unknown> = {};
+      if (patch.name !== undefined) set.name = patch.name;
+      if (patch.category !== undefined)
+        set.category_id = await this.categoryId(trx, auth.businessId, patch.category);
+      if (patch.sku !== undefined)
+        set.sku = patch.sku === null || patch.sku === '' ? null : patch.sku;
+      if (patch.reorderLevelBase !== undefined) set.reorder_level = patch.reorderLevelBase;
+      if (patch.isFavourite !== undefined) set.is_favourite = patch.isFavourite;
+      if (patch.photoUrl !== undefined)
+        set.photo_url = patch.photoUrl === '' ? null : patch.photoUrl;
+      if (Object.keys(set).length === 0) return;
+      await trx.updateTable('product').set(set).where('id', '=', productId).execute();
+    });
+  }
+
+  async deleteProduct(
+    auth: AuthContext,
+    key: string | undefined,
+    productId: string,
+  ): Promise<void> {
+    await this.mutate(auth, key, 'product.delete', async (trx) => {
+      await this.requireProduct(trx, productId);
+      await trx
+        .updateTable('product')
+        .set({ archived_at: sql`coalesce(archived_at, now())` })
+        .where('id', '=', productId)
+        .execute();
+    });
+  }
+
+  async replaceProductUnits(
+    auth: AuthContext,
+    key: string | undefined,
+    productId: string,
+    units: UnitInput[],
+  ): Promise<void> {
+    await this.mutate(auth, key, 'units.replace', async (trx) => {
+      await this.requireProduct(trx, productId);
+      await this.replaceUnits(trx, auth.businessId, productId, units);
+      // touch the product so its updatedAt reflects the change
+      await trx
+        .updateTable('product')
+        .set({ updated_at: this.clock.now() })
+        .where('id', '=', productId)
+        .execute();
+    });
+  }
+
+  async upsertSupplier(
+    auth: AuthContext,
+    key: string | undefined,
+    s: SupplierInput,
+  ): Promise<void> {
+    await this.mutate(auth, key, 'supplier.upsert', async (trx) => {
+      const values = {
+        name: s.name,
+        phone: s.phone === '' ? null : (s.phone ?? null),
+        lead_time_days: s.leadTimeDays,
+        note: s.note === '' ? null : (s.note ?? null),
+      };
+      await trx
+        .insertInto('supplier')
+        .values({ ...values, id: s.id, business_id: auth.businessId })
+        .onConflict((oc) => oc.column('id').doUpdateSet(values))
+        .execute();
+    });
+  }
+
+  async upsertPurchaseOrder(
+    auth: AuthContext,
+    key: string | undefined,
+    po: PurchaseOrderInput,
+  ): Promise<void> {
+    await this.mutate(auth, key, 'po.upsert', async (trx) => {
+      const values = {
+        supplier_id: po.supplierId,
+        status: po.status,
+        lines: JSON.stringify(po.lines),
+        expected_at: po.expectedAt ?? null,
+        received_at: po.receivedAt ?? null,
+      };
+      await trx
+        .insertInto('purchase_order')
+        .values({
+          ...values,
+          id: po.id,
+          business_id: auth.businessId,
+          created_at: po.createdAt ?? this.clock.now(),
+        })
+        .onConflict((oc) => oc.column('id').doUpdateSet(values))
+        .execute();
+    });
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // alerts, reports, exports
+  // -------------------------------------------------------------------------------------------
+
+  async alerts(auth: AuthContext): Promise<Alert[]> {
+    const snap = await this.db.withBusiness(auth.businessId, (trx) =>
+      this.snapshot(trx, auth.businessId),
+    );
+    const now = this.clock.now();
+    const today = localDate(now, snap.business.timezone);
+    const out: Alert[] = [];
+    const levels = new Map(stockLevels(snap.state).map((l) => [l.productId, l]));
+    const live = snap.products.filter((p) => p.deletedAt === undefined);
+    for (const p of live) {
+      const onHand = levels.get(p.id)?.qtyOnHandBase ?? 0;
+      if (p.reorderLevelBase > 0 && onHand <= p.reorderLevelBase) {
+        out.push({
+          id: `low:${p.id}:${today}`,
+          kind: 'low_stock',
+          productId: p.id,
+          message: `${p.name} is low: ${onHand} ${baseUnit(p.units)?.name ?? ''} left`.trim(),
+          createdAt: now.toISOString(),
+        });
+      }
+    }
+    const byId = new Map(live.map((p) => [p.id, p]));
+    for (const b of allBatches(snap.state)) {
+      const p = byId.get(b.productId);
+      if (b.expiryDate === undefined || b.qtyRemainingBase <= 0 || p === undefined) continue;
+      const d = daysBetween(today, b.expiryDate);
+      if (d > 3) continue;
+      const when = d < 0 ? 'expired' : d === 0 ? 'expires today' : `expire in ${d} d`;
+      out.push({
+        id: `exp:${b.id}:${today}`,
+        kind: 'near_expiry',
+        productId: b.productId,
+        batchId: b.id,
+        message: `${p.name}: ${b.qtyRemainingBase} ${baseUnit(p.units)?.name ?? ''} ${when}`,
+        createdAt: now.toISOString(),
+      });
+    }
+    return out;
+  }
+
+  async report(auth: AuthContext, from: string, to: string): Promise<ReportSummary> {
+    const snap = await this.db.withBusiness(auth.businessId, (trx) =>
+      this.snapshot(trx, auth.businessId),
+    );
+    return this.buildReport(snap, from, to);
+  }
+
+  private buildReport(snap: Snapshot, from: string, to: string): ReportSummary {
+    return buildReport({
+      from,
+      to,
+      currency: snap.business.currency,
+      timeZone: snap.business.timezone,
+      events: snap.events,
+      products: snap.products,
+      state: snap.state,
+      now: this.clock.now(),
+    });
+  }
+
+  async csv(auth: AuthContext, kind: CsvExportKind, from: string, to: string): Promise<string> {
+    const snap = await this.db.withBusiness(auth.businessId, (trx) =>
+      this.snapshot(trx, auth.businessId),
+    );
+    const tz = snap.business.timezone;
+    const divisor = 10 ** snap.business.minorExponent;
+    const money = (m?: number) =>
+      m === undefined ? '' : (m / divisor).toFixed(snap.business.minorExponent);
+    const products = new Map(snap.products.map((p) => [p.id, p]));
+    if (kind === 'stock') {
+      const rows: unknown[][] = [
+        [
+          'Product',
+          'Category',
+          'In stock',
+          'Unit',
+          'Reorder level',
+          'Stock value',
+          'Nearest expiry',
+        ],
+      ];
+      const levels = new Map(stockLevels(snap.state).map((l) => [l.productId, l]));
+      for (const p of snap.products) {
+        if (p.deletedAt !== undefined) continue;
+        const l = levels.get(p.id);
+        rows.push([
+          p.name,
+          p.category,
+          l?.qtyOnHandBase ?? 0,
+          baseUnit(p.units)?.name,
+          p.reorderLevelBase,
+          money(l?.valueMinor ?? 0),
+          l?.nearestExpiry ?? '',
+        ]);
+      }
+      return toCsv(rows);
+    }
+    if (kind === 'sales') {
+      const rows: unknown[][] = [
+        ['Date', 'Time', 'Product', 'Quantity', 'Unit', 'Price', 'Total', 'Voided'],
+      ];
+      const time = new Intl.DateTimeFormat('en-GB', {
+        timeZone: tz,
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      });
+      for (const e of snap.events) {
+        if (e.type !== 'sale') continue;
+        const d = new Date(e.occurredAt);
+        const ld = localDate(d, tz);
+        if (ld < from || ld > to) continue;
+        const p = products.get(e.productId);
+        rows.push([
+          ld,
+          time.format(d),
+          p?.name,
+          e.payload.qty,
+          p?.units.find((u) => u.id === e.payload.unitId)?.name,
+          money(e.payload.unitPriceMinor),
+          money(e.payload.totalMinor),
+          snap.state.voidedSales.has(e.id) ? 'yes' : '',
+        ]);
+      }
+      return toCsv(rows);
+    }
+    const r = this.buildReport(snap, from, to);
+    const rows: unknown[][] = [
+      ['Summary', `${r.from} to ${r.to}`],
+      [],
+      ['Sales', money(r.salesMinor)],
+      ['Number of sales', r.salesCount],
+      ['Cost of goods sold', money(r.costOfSalesMinor)],
+      ['Profit on goods sold', money(r.grossProfitMinor)],
+      ['Profit %', r.marginPct],
+      ['Waste (at cost)', money(r.wasteValueMinor)],
+      ['Stock value (at cost)', money(r.stockValueMinor)],
+      [],
+      ['Top sellers', 'Quantity', 'Unit', 'Sales'],
+      ...r.topSellers.map((t) => [t.name, t.qtyBase, t.baseUnitName, money(t.salesMinor)]),
+      [],
+      ['Waste by reason', 'Times', 'Value'],
+      ...r.wasteByReason.map((w) => [w.reason, w.count, money(w.valueMinor)]),
+      [],
+      ['To reorder', 'In stock', 'Reorder level', 'Unit'],
+      ...r.reorder.map((x) => [x.name, x.onHandBase, x.reorderLevelBase, x.baseUnitName]),
+    ];
+    return toCsv(rows);
+  }
+
+  async costHistory(
+    auth: AuthContext,
+    productId?: string,
+    supplierId?: string,
+  ): Promise<CostHistoryPoint[]> {
+    if (!can(auth.role, 'cost.view')) return [];
+    const events = await this.db.withBusiness(auth.businessId, (trx) => this.loadEvents(trx));
+    const out: CostHistoryPoint[] = [];
+    for (const e of events) {
+      if (e.type !== 'stock_in') continue;
+      if (productId !== undefined && e.productId !== productId) continue;
+      if (supplierId !== undefined && e.payload.supplierId !== supplierId) continue;
+      const total =
+        e.payload.totalCostMinor ??
+        (e.payload.costPerUnitMinor !== undefined
+          ? e.payload.costPerUnitMinor * e.payload.qty
+          : undefined);
+      if (total === undefined) continue;
+      out.push({
+        productId: e.productId,
+        supplierId: e.payload.supplierId,
+        date: e.occurredAt,
+        costPerBaseMinor: Math.round(total / e.payload.qtyBase),
+      });
+    }
+    return out;
+  }
+}
+
+function forbiddenMessage(type: StockEventType): string {
+  switch (type) {
+    case 'stock_in':
+      return 'Only owners and managers can record deliveries.';
+    case 'adjustment':
+      return 'Only owners and managers can adjust stock.';
+    case 'count':
+      return 'Only owners and managers can submit a stock count.';
+    default:
+      return 'You do not have permission to record this.';
+  }
+}
+
+/** Removes every cost field for roles without `cost.view` (decision D-012). */
+export function stripPull(r: PullResponse): PullResponse {
+  return {
+    ...r,
+    stock: r.stock.map((l) => {
+      const rest = { ...l };
+      delete rest.valueMinor;
+      delete rest.lastCostPerBaseMinor;
+      return rest;
+    }),
+    batches: r.batches.map((b): Batch => {
+      const rest = { ...b };
+      delete rest.costPerBaseMinor;
+      return rest;
+    }),
+    purchaseOrders: r.purchaseOrders.map((po) => ({
+      ...po,
+      lines: po.lines.map((l) => {
+        const rest = { ...l };
+        delete rest.expectedCostPerUnitMinor;
+        return rest;
+      }),
+    })),
+  };
+}

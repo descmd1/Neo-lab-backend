@@ -300,3 +300,28 @@ describe('the application cannot mint, extend or erase registration codes', () =
     expect(JSON.stringify(rows)).not.toContain(code.slice(4));
   });
 });
+
+describe('there is no fixed or demo registration code', () => {
+  it('a well-known code is refused even when the removed demo setting is present in the environment', async () => {
+    const withLegacySetting = await startApi({ env: { AUTH_DEMO_REGISTRATION_CODE: '123456' } });
+    try {
+      for (const code of ['123456', ' 123456 ']) {
+        const email = uniqueEmail('fixedcode');
+        const res = await withLegacySetting.call('POST', '/auth/register', {
+          body: body({ email, registrationCode: code }),
+        });
+        expect([400]).toContain(res.statusCode);
+        expect(['invalid_code', 'validation_failed']).toContain(res.json<ErrorBody>().code);
+        expect(
+          await withLegacySetting.db.ownerClient().then(async (c) => {
+            const r = await c.query('SELECT 1 FROM app_user WHERE email = $1', [email]);
+            await c.end();
+            return r.rows as unknown[];
+          }),
+        ).toHaveLength(0);
+      }
+    } finally {
+      await withLegacySetting.close();
+    }
+  });
+});

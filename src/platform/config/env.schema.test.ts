@@ -155,6 +155,13 @@ describe('authentication settings', () => {
     ).toBe(5);
   });
 
+  it('has no fixed or demo registration code: the setting is not part of the configuration', () => {
+    const config = parseConfig({ ...DEV, AUTH_DEMO_REGISTRATION_CODE: '123456' });
+    expect(Object.keys(config.auth).join(' ')).not.toMatch(/demo/i);
+    expect(JSON.stringify(config)).not.toContain('123456');
+    expect(problems({ ...PROD, AUTH_DEMO_REGISTRATION_CODE: '123456' })).toEqual([]);
+  });
+
   it('bounds the registration code lifetime to 1..90 days', () => {
     expect(problems({ ...DEV, AUTH_REGISTRATION_INVITE_TTL_DAYS: '0' })).toHaveLength(1);
     expect(problems({ ...DEV, AUTH_REGISTRATION_INVITE_TTL_DAYS: '91' })).toHaveLength(1);

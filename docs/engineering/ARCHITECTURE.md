@@ -203,6 +203,6 @@ Owner recovery is two commands by two different operators: `request` (records wh
 
 Adds `registration_invite`, `operator_audit` (append-only trigger, RLS on with no policy, runtime privileges revoked) and makes `password_reset.created_by` optional with an `issued_by_operator` flag (a check keeps the two consistent). The down migration reverses it.
 
-### Migration 0005
+### Migration 0006
 
 Adds `operator_account` (public keys; never edited, deleted or re-enabled), `operator_request` (two-person requests with their signatures and decision), identity and signature columns on `operator_audit`, `password_reset.operator_request_id` with the approval trigger, and makes `registration_invite.bound_email` and the issuing operator mandatory (constraints `NOT VALID` so legacy history stays; open unbound codes and single-operator reset codes are withdrawn). The down migration reverses it.

@@ -23,7 +23,8 @@ describe('loadMigrations', () => {
       '0002_catalogue_inventory',
       '0003_identity_access',
       '0004_operator_access',
-      '0005_operator_identity',
+      '0005_sync_api',
+      '0006_operator_identity',
     ]);
     expect(all.every((m) => /^[0-9a-f]{64}$/.test(m.checksum))).toBe(true);
     expect(all[0]?.up).toContain('CREATE TABLE business');

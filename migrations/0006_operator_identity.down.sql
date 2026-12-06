@@ -1,4 +1,4 @@
--- Reverses 0005_operator_identity. Operator-issued reset codes keep the 0004 shape (no request id).
+-- Reverses 0006_operator_identity. Operator-issued reset codes keep the 0004 shape (no request id).
 ALTER TABLE registration_invite DROP CONSTRAINT registration_invite_operator_required;
 ALTER TABLE registration_invite DROP CONSTRAINT registration_invite_email_required;
 ALTER TABLE registration_invite DROP COLUMN created_by_operator_id;

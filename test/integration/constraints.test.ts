@@ -640,7 +640,9 @@ describe('row-level value invariants', () => {
       WHERE table_schema = 'public' AND (column_name LIKE '%\\_at' OR column_name = 'expiry_date')`);
     expect(r.rows.length).toBeGreaterThan(10);
     for (const row of r.rows) {
-      const expected = row.column_name === 'expiry_date' ? 'date' : 'timestamp with time zone';
+      // calendar dates (no time, no zone): batch expiry and a purchase order's expected day
+      const calendar = ['expiry_date', 'expected_at'].includes(row.column_name);
+      const expected = calendar ? 'date' : 'timestamp with time zone';
       expect(row.data_type, `${row.table_name}.${row.column_name}`).toBe(expected);
     }
   });

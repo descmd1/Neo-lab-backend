@@ -59,7 +59,8 @@ const ALL_MIGRATIONS = [
   '0002_catalogue_inventory',
   '0003_identity_access',
   '0004_operator_access',
-  '0005_operator_identity',
+  '0005_sync_api',
+  '0006_operator_identity',
 ];
 
 const EXPECTED_TABLES = [
@@ -75,16 +76,19 @@ const EXPECTED_TABLES = [
   'device',
   'invite',
   'login_identity',
+  'mutation_receipt',
   'operator_account',
   'operator_audit',
   'operator_request',
   'password_reset',
   'product',
+  'purchase_order',
   'refresh_token',
   'registration_invite',
   'schema_migrations',
   'stock_event',
   'supplier',
+  'sync_conflict',
   'sync_state',
   'unit',
 ];
@@ -141,7 +145,7 @@ describe('migrations from an empty database', () => {
             'operator_account', 'operator_request'
           )
         ORDER BY 1`);
-      expect(r.rows.length).toBe(17);
+      expect(r.rows.length).toBe(20);
       for (const row of r.rows) {
         expect(row.relrowsecurity, row.relname).toBe(true);
         expect(row.relforcerowsecurity, row.relname).toBe(true);
@@ -223,9 +227,12 @@ describe('rollback', () => {
     const db = await freshDb(true);
     const c = await db.ownerClient();
     try {
-      expect(await migrateDown(c, dir, 1)).toEqual(['0005_operator_identity']);
+      expect(await migrateDown(c, dir, 1)).toEqual(['0006_operator_identity']);
       expect((await tableNames(c)).includes('operator_account')).toBe(false);
       expect((await tableNames(c)).includes('registration_invite')).toBe(true);
+      expect(await migrateDown(c, dir, 1)).toEqual(['0005_sync_api']);
+      expect((await tableNames(c)).includes('sync_conflict')).toBe(false);
+      expect((await tableNames(c)).includes('operator_audit')).toBe(true);
       expect(await migrateDown(c, dir, 1)).toEqual(['0004_operator_access']);
       expect((await tableNames(c)).includes('registration_invite')).toBe(false);
       expect((await tableNames(c)).includes('login_identity')).toBe(true);
@@ -244,7 +251,7 @@ describe('rollback', () => {
   });
 });
 
-describe('migration 0005 on a database that already holds 0004 data', () => {
+describe('migration 0006 on a database that already holds 0004 data', () => {
   it('withdraws open unbound registration codes and operator reset codes, keeps history, and enforces the new rules', async () => {
     const db = await freshDb('0004_operator_access');
     const c = await db.ownerClient();
@@ -282,7 +289,7 @@ describe('migration 0005 on a database that already holds 0004 data', () => {
       );
       await c.query('COMMIT');
 
-      expect(await migrateUp(c, dir)).toEqual(['0005_operator_identity']);
+      expect(await migrateUp(c, dir)).toEqual(['0005_sync_api', '0006_operator_identity']);
 
       const state = await c.query<{ token_hash: string; revoked: boolean; used: boolean }>(
         `SELECT token_hash, revoked_at IS NOT NULL AS revoked, used_at IS NOT NULL AS used
@@ -317,6 +324,109 @@ describe('migration 0005 on a database that already holds 0004 data', () => {
         code: '23514',
         constraint: 'registration_invite_operator_required',
       });
+    } finally {
+      await c.end();
+    }
+  });
+});
+
+describe('migration 0006 on a database that already holds main 0005_sync_api data', () => {
+  it('keeps every 0005 row, applies only 0006, enforces the new rules and reverts cleanly', async () => {
+    const db = await freshDb('0005_sync_api');
+    const c = await db.ownerClient();
+    try {
+      const businessId = randomUUID();
+      const userId = randomUUID();
+      const supplierId = randomUUID();
+      const productId = randomUUID();
+      const poId = randomUUID();
+      await c.query(
+        `INSERT INTO business (id, name, currency, timezone) VALUES ($1, 'Mama Put', 'NGN', 'Africa/Lagos')`,
+        [businessId],
+      );
+      await c.query(
+        `INSERT INTO app_user (id, business_id, role, display_name, email, password_hash)
+         VALUES ($1, $2, 'owner', 'Ada', 'ada@example.com', $3)`,
+        [userId, businessId, 'x'.repeat(40)],
+      );
+      // rows only the 0005 sync API schema can hold
+      await c.query('BEGIN');
+      await c.query(`SELECT set_config('app.business_id', $1, true)`, [businessId]);
+      await c.query(
+        `INSERT INTO supplier (id, business_id, name, phone, lead_time_days, note) VALUES ($1, $2, 'Mama Ngozi', '0801', 3, 'cash')`,
+        [supplierId, businessId],
+      );
+      await c.query(
+        `INSERT INTO product (id, business_id, name, is_favourite, photo_url) VALUES ($1, $2, 'Rice', true, 'data:image/jpeg;base64,AAAA')`,
+        [productId, businessId],
+      );
+      await c.query(
+        `INSERT INTO unit (business_id, product_id, label, factor, is_base, is_default_sale, allow_fraction)
+         VALUES ($1, $2, 'kg', 1, true, true, true)`,
+        [businessId, productId],
+      );
+      await c.query(
+        `INSERT INTO purchase_order (id, business_id, supplier_id, status, lines) VALUES ($1, $2, $3, 'draft', '[{"p":1}]')`,
+        [poId, businessId, supplierId],
+      );
+      await c.query(
+        `INSERT INTO sync_conflict (business_id, kind, product_id, message) VALUES ($1, 'negative_stock', $2, 'oversold')`,
+        [businessId, productId],
+      );
+      await c.query(
+        `INSERT INTO mutation_receipt (business_id, idempotency_key, kind, user_id) VALUES ($1, 'k-1', 'product', $2)`,
+        [businessId, userId],
+      );
+      await c.query('COMMIT');
+      // a legacy unbound registration code from 0004 is also present
+      const hash = 'a'.repeat(64);
+      await c.query(
+        `INSERT INTO registration_invite (token_hash, note, bound_email, created_by_operator, created_at, expires_at)
+         VALUES ($1, 'legacy', NULL, 'old@host', now(), now() + interval '30 days')`,
+        [hash],
+      );
+
+      expect(await migrateUp(c, dir)).toEqual(['0006_operator_identity']);
+
+      await c.query('BEGIN');
+      await c.query(`SELECT set_config('app.business_id', $1, true)`, [businessId]);
+      const counts = await c.query<{ t: string; n: string }>(`
+        SELECT 'supplier' t, count(*) n FROM supplier WHERE phone = '0801' AND lead_time_days = 3
+        UNION ALL SELECT 'product', count(*) FROM product WHERE is_favourite AND photo_url IS NOT NULL
+        UNION ALL SELECT 'unit', count(*) FROM unit WHERE is_default_sale AND allow_fraction
+        UNION ALL SELECT 'purchase_order', count(*) FROM purchase_order WHERE id = '${poId}'
+        UNION ALL SELECT 'sync_conflict', count(*) FROM sync_conflict WHERE message = 'oversold'
+        UNION ALL SELECT 'mutation_receipt', count(*) FROM mutation_receipt WHERE idempotency_key = 'k-1'`);
+      await c.query('COMMIT');
+      expect(counts.rows.map((r) => [r.t, Number(r.n)])).toEqual([
+        ['supplier', 1],
+        ['product', 1],
+        ['unit', 1],
+        ['purchase_order', 1],
+        ['sync_conflict', 1],
+        ['mutation_receipt', 1],
+      ]);
+      const invite = await c.query<{ revoked: boolean }>(
+        'SELECT revoked_at IS NOT NULL AS revoked FROM registration_invite WHERE token_hash = $1',
+        [hash],
+      );
+      expect(invite.rows).toEqual([{ revoked: true }]);
+      await expect(
+        c.query(
+          `INSERT INTO registration_invite (token_hash, note, bound_email, created_by_operator, created_at, expires_at)
+           VALUES ($1, 'x', NULL, 'x', now(), now() + interval '1 day')`,
+          ['b'.repeat(64)],
+        ),
+      ).rejects.toMatchObject({ code: '23514', constraint: 'registration_invite_email_required' });
+      const status = await migrationStatus(c, dir);
+      expect(status.applied.slice(-2)).toEqual(['0005_sync_api', '0006_operator_identity']);
+      expect(status.pending).toEqual([]);
+
+      // reverting 0006 leaves main's 0005 schema and its data in place
+      expect(await migrateDown(c, dir, 1)).toEqual(['0006_operator_identity']);
+      const left = await c.query('SELECT count(*)::int AS n FROM purchase_order');
+      expect(left.rows[0]).toEqual({ n: 1 });
+      expect((await tableNames(c)).includes('operator_account')).toBe(false);
     } finally {
       await c.end();
     }
@@ -359,7 +469,8 @@ describe('migration from the immediately previous schema version', () => {
         '0002_catalogue_inventory',
         '0003_identity_access',
         '0004_operator_access',
-        '0005_operator_identity',
+        '0005_sync_api',
+        '0006_operator_identity',
       ]);
 
       // the user created before identity existed can still be found by the login lookup

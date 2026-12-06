@@ -1,0 +1,241 @@
+/**
+ * Wire types of the PWA sync contract. They mirror the frontend's `src/lib/api/contract.ts`
+ * field for field: the PWA sends and receives exactly these shapes.
+ *
+ * Conventions: money is an integer in minor units (`*Minor`); quantities are decimals in the
+ * product's base unit (`*Base`); ids are UUIDs; stock event ids are generated on the device.
+ * Cost fields are optional because they are removed for roles without `cost.view`.
+ */
+
+export type Role = 'owner' | 'manager' | 'attendant';
+export type ISODate = string;
+export type ISODateTime = string;
+
+export interface Unit {
+  id: string;
+  productId: string;
+  name: string;
+  factor: number;
+  isBase: boolean;
+  sellPriceMinor?: number;
+  isDefaultSale: boolean;
+  allowFraction: boolean;
+}
+
+export interface Product {
+  id: string;
+  name: string;
+  category: string;
+  photoUrl?: string;
+  sku?: string;
+  reorderLevelBase: number;
+  isFavourite: boolean;
+  deletedAt?: ISODateTime;
+  updatedAt: ISODateTime;
+}
+
+export type ProductPatch = Partial<
+  Pick<Product, 'reorderLevelBase' | 'isFavourite' | 'name' | 'category' | 'sku' | 'photoUrl'>
+>;
+
+export interface ProductWithUnits extends Product {
+  units: Unit[];
+}
+
+export interface CatalogueTemplate {
+  key: string;
+  name: string;
+  category: string;
+  units: Pick<Unit, 'name' | 'factor' | 'isBase' | 'isDefaultSale' | 'allowFraction'>[];
+}
+
+export interface Batch {
+  id: string;
+  productId: string;
+  receivedAt: ISODateTime;
+  expiryDate?: ISODate;
+  qtyReceivedBase: number;
+  qtyRemainingBase: number;
+  costPerBaseMinor?: number;
+  supplierId?: string;
+}
+
+export interface StockLevel {
+  productId: string;
+  qtyOnHandBase: number;
+  looseQtyBase: number;
+  nearestExpiry?: ISODate;
+  valueMinor?: number;
+  lastCostPerBaseMinor?: number;
+}
+
+export type SpoilageReason = 'expired' | 'spoiled' | 'damaged' | 'pests' | 'theft' | 'other';
+export type AdjustmentReason = 'found' | 'correction' | 'returned' | 'other';
+
+interface EventBase<T extends string, P> {
+  id: string;
+  type: T;
+  businessId: string;
+  productId: string;
+  deviceId: string;
+  userId: string;
+  occurredAt: ISODateTime;
+  payload: P;
+}
+
+export type SaleEvent = EventBase<
+  'sale',
+  { unitId: string; qty: number; qtyBase: number; unitPriceMinor: number; totalMinor: number }
+>;
+export type SaleVoidEvent = EventBase<'sale_void', { saleEventId: string }>;
+export type StockInEvent = EventBase<
+  'stock_in',
+  {
+    batchId: string;
+    unitId: string;
+    qty: number;
+    qtyBase: number;
+    costPerUnitMinor?: number;
+    totalCostMinor?: number;
+    expiryDate?: ISODate;
+    supplierId?: string;
+    purchaseOrderId?: string;
+  }
+>;
+export type SpoilageEvent = EventBase<
+  'spoilage',
+  { unitId: string; qty: number; qtyBase: number; reason: SpoilageReason; note?: string }
+>;
+export type AdjustmentEvent = EventBase<
+  'adjustment',
+  { qtyBaseDelta: number; reason: AdjustmentReason; note?: string }
+>;
+export type CountEvent = EventBase<
+  'count',
+  {
+    countSessionId: string;
+    expectedBase: number;
+    countedBase: number;
+    unitId: string;
+    countedQty: number;
+  }
+>;
+
+export type StockEvent =
+  SaleEvent | SaleVoidEvent | StockInEvent | SpoilageEvent | AdjustmentEvent | CountEvent;
+
+export type StockEventType = StockEvent['type'];
+
+export interface PushEventsResponse {
+  accepted: string[];
+  duplicates: string[];
+  rejected: { id: string; code: string; message: string }[];
+}
+
+export type ConflictKind = 'negative_stock' | 'product_deleted' | 'out_of_order';
+
+export interface Conflict {
+  id: string;
+  kind: ConflictKind;
+  productId: string;
+  eventId?: string;
+  message: string;
+  detectedAt: ISODateTime;
+  status: 'open' | 'resolved';
+  resolution?: 'accepted' | 'adjusted' | 'voided';
+}
+
+export type ConflictResolution =
+  { action: 'accept' } | { action: 'adjust'; qtyBase: number } | { action: 'void' };
+
+export interface Supplier {
+  id: string;
+  name: string;
+  phone?: string;
+  leadTimeDays: number;
+  note?: string;
+  updatedAt: ISODateTime;
+}
+
+export interface PurchaseOrderLine {
+  productId: string;
+  unitId: string;
+  qty: number;
+  expectedCostPerUnitMinor?: number;
+  receivedQty?: number;
+}
+
+export interface PurchaseOrder {
+  id: string;
+  supplierId: string;
+  status: 'draft' | 'sent' | 'received' | 'cancelled';
+  lines: PurchaseOrderLine[];
+  createdAt: ISODateTime;
+  expectedAt?: ISODate;
+  receivedAt?: ISODateTime;
+  updatedAt: ISODateTime;
+}
+
+export interface PullResponse {
+  cursor: string;
+  serverTime: ISODateTime;
+  full: boolean;
+  products: ProductWithUnits[];
+  stock: StockLevel[];
+  batches: Batch[];
+  conflicts: Conflict[];
+  suppliers: Supplier[];
+  purchaseOrders: PurchaseOrder[];
+  users: { id: string; name: string; role: Role }[];
+}
+
+export interface Alert {
+  id: string;
+  kind: 'low_stock' | 'near_expiry';
+  productId: string;
+  batchId?: string;
+  message: string;
+  createdAt: ISODateTime;
+}
+
+export interface ProductFigure {
+  productId: string;
+  name: string;
+  qtyBase: number;
+  baseUnitName: string;
+  salesMinor: number;
+}
+
+export interface ReportSummary {
+  from: ISODate;
+  to: ISODate;
+  currency: string;
+  salesMinor: number;
+  salesCount: number;
+  costOfSalesMinor?: number;
+  grossProfitMinor?: number;
+  marginPct?: number;
+  wasteValueMinor?: number;
+  stockValueMinor?: number;
+  daily: { date: ISODate; salesMinor: number }[];
+  topSellers: ProductFigure[];
+  slowMovers: ProductFigure[];
+  wasteByReason: { reason: SpoilageReason; valueMinor: number; count: number }[];
+  reorder: {
+    productId: string;
+    name: string;
+    onHandBase: number;
+    reorderLevelBase: number;
+    baseUnitName: string;
+  }[];
+  generatedAt: ISODateTime;
+}
+
+export interface CostHistoryPoint {
+  productId: string;
+  supplierId?: string;
+  date: ISODateTime;
+  costPerBaseMinor: number;
+}
+
+export type CsvExportKind = 'summary' | 'stock' | 'sales';

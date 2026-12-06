@@ -1,4 +1,4 @@
--- 0005_operator_identity (Prompt 3 decisions of 2026-12-06: authenticated two-person Owner recovery,
+-- 0006_operator_identity (Prompt 3 decisions of 2026-12-06: authenticated two-person Owner recovery,
 -- mandatory email binding of registration codes)
 --
 -- Adds:

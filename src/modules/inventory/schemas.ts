@@ -1,0 +1,227 @@
+import { z } from 'zod';
+import { ApiException, type ErrorDetail } from '../../platform/http/errors.js';
+import { isIsoDate } from './domain/dates.js';
+
+/**
+ * Request validation for the sync API. The PWA's bodies are nested unions (events, mutations), so
+ * they are checked with zod instead of class-validator DTOs. Unknown keys are dropped.
+ */
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_QTY = 1e12;
+const MAX_MINOR = 1e15;
+
+export const uuid = z.string().regex(UUID_RE, 'must be a UUID');
+const isoDateTime = z
+  .string()
+  .max(40)
+  .refine((s) => !Number.isNaN(Date.parse(s)), 'must be an ISO-8601 date-time')
+  .transform((s) => new Date(s).toISOString());
+const isoDate = z.string().refine(isIsoDate, 'must be a date YYYY-MM-DD');
+const qty = z.number().min(0).max(MAX_QTY);
+const positiveQty = z.number().gt(0).max(MAX_QTY);
+const minor = z.number().int().min(0).max(MAX_MINOR);
+const note = z.string().max(500).optional();
+
+const base = {
+  id: uuid,
+  productId: uuid,
+  occurredAt: isoDateTime,
+  // informational; the server uses the authenticated user, device and business instead
+  businessId: z.string().optional(),
+  deviceId: z.string().optional(),
+  userId: z.string().optional(),
+};
+
+export const stockEventSchema = z.discriminatedUnion('type', [
+  z.object({
+    ...base,
+    type: z.literal('sale'),
+    payload: z.object({
+      unitId: uuid,
+      qty: positiveQty,
+      qtyBase: positiveQty,
+      unitPriceMinor: minor,
+      totalMinor: minor,
+    }),
+  }),
+  z.object({
+    ...base,
+    type: z.literal('sale_void'),
+    payload: z.object({ saleEventId: uuid }),
+  }),
+  z.object({
+    ...base,
+    type: z.literal('stock_in'),
+    payload: z.object({
+      batchId: uuid,
+      unitId: uuid,
+      qty: positiveQty,
+      qtyBase: positiveQty,
+      costPerUnitMinor: minor.optional(),
+      totalCostMinor: minor.optional(),
+      expiryDate: isoDate.optional(),
+      supplierId: uuid.optional(),
+      purchaseOrderId: uuid.optional(),
+    }),
+  }),
+  z.object({
+    ...base,
+    type: z.literal('spoilage'),
+    payload: z.object({
+      unitId: uuid,
+      qty: positiveQty,
+      qtyBase: positiveQty,
+      reason: z.enum(['expired', 'spoiled', 'damaged', 'pests', 'theft', 'other']),
+      note,
+    }),
+  }),
+  z.object({
+    ...base,
+    type: z.literal('adjustment'),
+    payload: z.object({
+      qtyBaseDelta: z
+        .number()
+
+        .min(-MAX_QTY)
+        .max(MAX_QTY)
+        .refine((n) => n !== 0, 'must not be 0'),
+      reason: z.enum(['found', 'correction', 'returned', 'other']),
+      note,
+    }),
+  }),
+  z.object({
+    ...base,
+    type: z.literal('count'),
+    payload: z.object({
+      countSessionId: z.string().min(1).max(100),
+      expectedBase: z.number(),
+      countedBase: qty,
+      unitId: uuid,
+      countedQty: qty,
+    }),
+  }),
+]);
+export type ParsedStockEvent = z.infer<typeof stockEventSchema>;
+
+export const pushEventsSchema = z.object({
+  deviceId: z.string().max(100).optional(),
+  events: z.array(z.unknown()).max(500),
+});
+
+const unitName = z.string().trim().min(1).max(50);
+
+export const unitSchema = z.object({
+  id: uuid,
+  productId: z.string().optional(),
+  name: unitName,
+  factor: z.number().gt(0).max(MAX_QTY),
+  isBase: z.boolean(),
+  sellPriceMinor: minor.optional().nullable(),
+  isDefaultSale: z.boolean(),
+  allowFraction: z.boolean(),
+});
+export type UnitInput = z.infer<typeof unitSchema>;
+
+export const unitsSchema = z
+  .array(unitSchema)
+  .min(1)
+  .max(30)
+  .superRefine((units, ctx) => {
+    const bases = units.filter((u) => u.isBase);
+    if (bases.length !== 1)
+      ctx.addIssue({ code: 'custom', message: 'exactly one unit must be the base unit' });
+    if (bases.some((u) => u.factor !== 1))
+      ctx.addIssue({ code: 'custom', message: 'the base unit must have factor 1' });
+    const names = new Set(units.map((u) => u.name.toLowerCase()));
+    if (names.size !== units.length)
+      ctx.addIssue({ code: 'custom', message: 'unit names must be different' });
+  });
+
+const productFields = {
+  name: z.string().trim().min(1).max(200),
+  category: z.string().trim().max(100),
+  sku: z.string().trim().max(64).optional().nullable(),
+  reorderLevelBase: qty,
+  isFavourite: z.boolean(),
+  photoUrl: z.string().max(400_000).optional().nullable(),
+};
+
+export const productPatchSchema = z.object(productFields).partial();
+export type ProductPatchInput = z.infer<typeof productPatchSchema>;
+
+export const productCreateSchema = z.object({
+  ...productFields,
+  id: uuid.optional(),
+  units: unitsSchema,
+  updatedAt: z.string().optional(),
+  deletedAt: z.string().optional(),
+});
+export type ProductCreateInput = z.infer<typeof productCreateSchema>;
+
+export const supplierSchema = z.object({
+  id: uuid,
+  name: z.string().trim().min(1).max(200),
+  phone: z.string().trim().max(40).optional().nullable(),
+  leadTimeDays: z.number().int().min(0).max(365),
+  note: z.string().max(1000).optional().nullable(),
+  updatedAt: z.string().optional(),
+});
+export type SupplierInput = z.infer<typeof supplierSchema>;
+
+export const purchaseOrderSchema = z.object({
+  id: uuid,
+  supplierId: uuid,
+  status: z.enum(['draft', 'sent', 'received', 'cancelled']),
+  lines: z
+    .array(
+      z.object({
+        productId: uuid,
+        unitId: uuid,
+        qty: positiveQty,
+        expectedCostPerUnitMinor: minor.optional(),
+        receivedQty: qty.optional(),
+      }),
+    )
+    .max(500),
+  createdAt: isoDateTime.optional(),
+  expectedAt: isoDate.optional().nullable(),
+  receivedAt: isoDateTime.optional().nullable(),
+  updatedAt: z.string().optional(),
+});
+export type PurchaseOrderInput = z.infer<typeof purchaseOrderSchema>;
+
+export const conflictResolutionSchema = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('accept') }),
+  z.object({ action: z.literal('adjust'), qtyBase: qty }),
+  z.object({ action: z.literal('void') }),
+]);
+
+export const reportQuerySchema = z
+  .object({ from: isoDate, to: isoDate })
+  .refine((q) => q.from <= q.to, 'from must not be after to');
+
+export const csvQuerySchema = z
+  .object({ kind: z.enum(['summary', 'stock', 'sales']), from: isoDate, to: isoDate })
+  .refine((q) => q.from <= q.to, 'from must not be after to');
+
+export const costHistoryQuerySchema = z.object({
+  productId: uuid.optional(),
+  supplierId: uuid.optional(),
+});
+
+export function issuesToDetails(issues: readonly z.core.$ZodIssue[]): ErrorDetail[] {
+  return issues.map((i) => ({
+    field: i.path.map(String).join('.'),
+    rule: i.code,
+    message: i.message,
+  }));
+}
+
+/** Parses `value` or throws the standard 400 `validation_failed` error. */
+export function parseOrThrow<S extends z.ZodType>(schema: S, value: unknown): z.output<S> {
+  const r = schema.safeParse(value);
+  if (!r.success)
+    throw new ApiException('validation_failed', undefined, issuesToDetails(r.error.issues));
+  return r.data;
+}
