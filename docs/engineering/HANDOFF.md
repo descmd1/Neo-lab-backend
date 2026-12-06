@@ -1,6 +1,29 @@
 # Handoff
 
-Last updated: 2026-12-06 · Phase: **Prompt 3 follow-up 3: `origin/main` merged into `staging`; operator-identity migration renumbered to 0006; demo registration code removed** · State: **merged and verified locally; Prompt 4 not started; awaiting your review**
+Last updated: 2026-12-06 · Phase: **Prompt 3 close-out** · State: **merge of `origin/main` into `staging` verified locally and on GitHub Actions; Prompt 4 not started; awaiting your review**
+
+## Prompt 3 close-out record (2026-12-06)
+
+- **Merge commit:** `4c7a85044b4867a8aadc42b9694cd8d0bd98c44f` (parents c397e4d and a388ba4), pushed to `origin/staging` only.
+- **GitHub Actions run 47661084716** for that commit: `completed` / `success`; every step succeeded (install, format, lint, type-check, unit, integration against PostgreSQL, build, OpenAPI, client, Docker image). Test totals were not read from the CI logs.
+- **Local verification of the merge:** 400 unit tests and 485 integration tests passed; format, lint, typecheck and build clean; OpenAPI and client up to date.
+- **Migrations 0001 to 0006:** `migrate status / up / status / down 6 / status / up` on an empty database: six applied, six reverted, six re-applied; 20 forced-RLS tables; scratch database dropped, no `afro_test_*` leftovers.
+- **Docker build** `docker build -t afro-inventory-backend:local .`: exit 0. **Gitleaks** (Docker image, `dir`): no leaks found.
+- **Git:** after the push `staging` was clean and level with `origin/staging`; `main` stayed at a388ba4 (nothing pushed, merged into or deployed).
+- **Follow-up commits after the merge** (test change, then this note) are checked on GitHub separately; see the final report.
+
+### The first unit-test failure after the merge
+
+The output of that run was piped through `tail` and not saved, so **the original failure cannot be identified**. Reproduction attempts: 6 runs on an idle machine passed; under load (integration suite running at the same time) two different failures appeared:
+
+1. `test/unit/openapi.test.ts` "keeps clients/typescript/schema.d.ts in sync with the spec": `TestTimeoutError: Test timed out in 5000ms`. The test starts a second Node process and the unit config uses the 5 s default. The client itself is fine (the same check passes alone). The test now has a 30 s limit (same as the integration config). The earlier one-off client-generation timeout noted above was very likely this test.
+2. `src/platform/database/migrator.test.ts` "rejects gaps in the version sequence": `ENOSPC: no space left on device` writing a temp file. **The C: drive of this machine is about full** (about 1 GB free of 238 GB at the last check; 0 bytes at one moment while the integration suite was running, because its databases live in Docker's disk file on C:). This is an environment fault, not a code defect.
+
+Which of the two the original failure was is **not established**. Both are resource problems on this machine; neither reproduces on an idle machine with free disk. Free disk space on the development machine is needed for reliable local runs; nothing was deleted from it.
+
+### Upgrade coverage 0005_sync_api to 0006_operator_identity
+
+Migration 0006 does not reference `stock_event`, `device`, `sync_state` or any other sync table (it changes `operator_*`, `operator_audit`, `password_reset` and `registration_invite`), so interference is not expected. As a regression guard the upgrade test now seeds a device, a `sale`, the `sale_void` reversing it, and a `count` event (payloads as in `src/modules/inventory/schemas.ts`), and asserts after the upgrade: same rows in the same `seq` order, `sale_void` payload and `reverses_event_id` link intact, `count` payload intact, `sync_state.last_seq` unchanged, the log still append-only (UPDATE refused with AF001), a further `count` event still accepted, and after reverting 0006 all four events and the purchase order remain. `stock_in` (batch) fixtures were not added because 0006 has no relation to batches.
 
 ## Merge of `origin/main` into `staging` (2026-12-06)
 
