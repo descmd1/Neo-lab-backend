@@ -666,3 +666,153 @@ describe('pull synchronisation', () => {
     expect(seen.size).toBe(5);
   });
 });
+
+const hoursAgo = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString();
+const countEv = (p: Prod, counted: number, at: string) => ({
+  id: randomUUID(),
+  type: 'count',
+  productId: p.id,
+  occurredAt: at,
+  payload: {
+    countSessionId: `session-${randomUUID()}`,
+    expectedBase: 0,
+    countedBase: counted,
+    unitId: p.kg,
+    countedQty: counted,
+  },
+});
+const voidEv = (p: Prod, saleId: string, at: string) => ({
+  id: randomUUID(),
+  type: 'sale_void',
+  productId: p.id,
+  occurredAt: at,
+  payload: { saleEventId: saleId },
+});
+const onHand = async (token: string, p: Prod) =>
+  (await req('GET', '/stock', token)).json<Pull['stock']>().find((l) => l.productId === p.id)
+    ?.qtyOnHandBase;
+
+describe('a void always reverses its sale (D-057), whatever the device clocks say', () => {
+  it('reverses a sale when the void is dated before it', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const sold = sale(p, 3, hoursAgo(1));
+    await push(s.owner, [stockIn(p, 10, {}, hoursAgo(5)), sold]);
+    expect(await onHand(s.owner, p)).toBe(7);
+    const v = voidEv(p, sold.id, hoursAgo(2)); // dated 1 h before the sale it undoes
+    expect((await push(s.owner, [v])).accepted).toEqual([v.id]);
+    expect(await onHand(s.owner, p)).toBe(10);
+  });
+
+  it("reverses an attendant's own sale when the void is dated before it", async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    await push(s.owner, [stockIn(p, 10, {}, hoursAgo(5))]);
+    const sold = sale(p, 4, hoursAgo(1));
+    expect((await push(s.attendant, [sold])).accepted).toEqual([sold.id]);
+    const v = voidEv(p, sold.id, hoursAgo(1.2));
+    expect((await push(s.attendant, [v])).accepted).toEqual([v.id]);
+    expect(await onHand(s.owner, p)).toBe(10);
+  });
+
+  it('reverses a future-dated sale (flagged clock_suspect) with a void dated now', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const sold = sale(p, 3, hoursFromNow(30));
+    await push(s.owner, [stockIn(p, 10, {}, hoursAgo(2)), sold]);
+    expect((await flags(s.owner, 'open')).map((f) => f.kind)).toContain('clock_suspect');
+    await push(s.owner, [voidEv(p, sold.id, new Date().toISOString())]);
+    expect(await onHand(s.owner, p)).toBe(10);
+  });
+
+  it('reverses the sale when the void has exactly the same time, for either id order', async () => {
+    const s = await shop();
+    for (let i = 0; i < 8; i++) {
+      const p = await product(s.owner, `Item ${i}`);
+      const when = hoursAgo(1);
+      const sold = sale(p, 2, when);
+      await push(s.owner, [stockIn(p, 10, {}, hoursAgo(5)), sold]);
+      await push(s.owner, [voidEv(p, sold.id, when)]);
+      expect(await onHand(s.owner, p), `item ${i}`).toBe(10);
+    }
+  });
+
+  it('gives the same stock whatever order the sale, the void and the stock-in arrive in', async () => {
+    const run = async (order: number[]) => {
+      const s = await shop();
+      const p = await product(s.owner);
+      const sold = sale(p, 3, hoursAgo(1));
+      const ev = [stockIn(p, 10, {}, hoursAgo(5)), sold, voidEv(p, sold.id, hoursAgo(2))];
+      // a void can only be accepted after its sale, so the sale always goes first
+      for (const i of order) await push(s.owner, [ev[i]]);
+      return onHand(s.owner, p);
+    };
+    expect(await run([0, 1, 2])).toBe(10);
+    expect(await run([1, 2, 0])).toBe(10);
+    expect(await run([1, 0, 2])).toBe(10);
+  });
+});
+
+describe('events dated before an already-stored count are applied and flagged out_of_order (D-057)', () => {
+  it('flags a late sale, still applies it, and a later count absorbs it', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    await push(s.owner, [stockIn(p, 10, {}, hoursAgo(5)), countEv(p, 10, hoursAgo(1))]);
+    expect(await flags(s.owner, 'open')).toEqual([]);
+    const late = sale(p, 3, hoursAgo(3));
+    expect((await push(s.owner, [late])).accepted).toEqual([late.id]);
+    const open = await flags(s.owner, 'open');
+    expect(open.map((f) => [f.kind, f.eventId])).toEqual([['out_of_order', late.id]]);
+    expect(await onHand(s.owner, p)).toBe(10); // the 18:00-style count already included the sale
+    const stored = await ownerQuery<{ n: string }>(
+      'SELECT count(*) AS n FROM stock_event WHERE id = $1',
+      [late.id],
+    );
+    expect(stored[0]?.n).toBe('1');
+  });
+
+  it('does not flag an event dated after the count, a count, or another product', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const q = await product(s.owner, 'Beans');
+    await push(s.owner, [stockIn(p, 10, {}, hoursAgo(5)), countEv(p, 10, hoursAgo(2))]);
+    await push(s.owner, [
+      sale(p, 1, hoursAgo(1)), // after the count
+      countEv(p, 9, hoursAgo(3)), // a count itself is never flagged
+      stockIn(q, 5, {}, hoursAgo(4)), // another product has no count
+    ]);
+    expect((await flags(s.owner, 'open')).filter((f) => f.kind === 'out_of_order')).toEqual([]);
+  });
+
+  it('compares with the order the server stored them in: count first flags, sale first does not', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const q = await product(s.owner, 'Beans');
+    await push(s.owner, [stockIn(p, 10, {}, hoursAgo(6)), stockIn(q, 10, {}, hoursAgo(6))]);
+    const lateP = sale(p, 1, hoursAgo(4));
+    const lateQ = sale(q, 1, hoursAgo(4));
+    await push(s.owner, [countEv(p, 9, hoursAgo(1)), lateP]); // count stored first
+    await push(s.owner, [lateQ, countEv(q, 9, hoursAgo(1))]); // sale stored first
+    const f = (await flags(s.owner, 'open')).filter((x) => x.kind === 'out_of_order');
+    expect(f.map((x) => x.eventId)).toEqual([lateP.id]);
+  });
+
+  it('raises the flag once, shows it in a delta pull, and lets a manager resolve it', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    await push(s.owner, [stockIn(p, 10, {}, hoursAgo(5)), countEv(p, 10, hoursAgo(1))]);
+    const before = await pull(s.owner);
+    const late = sale(p, 2, hoursAgo(3));
+    await push(s.owner, [late]);
+    await push(s.owner, [late]); // the same batch again is a duplicate, not a second flag
+    const delta = await pull(s.owner, before.changeCursor);
+    const mine = delta.conflicts.filter((c) => c.kind === 'out_of_order');
+    expect(mine).toHaveLength(1);
+    const res = await req('POST', `/sync/conflicts/${mine[0]?.id}/resolve`, s.manager, {
+      action: 'accept',
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json<Flag>().resolution).toBe('accepted');
+    expect(await flags(s.owner, 'open')).toEqual([]);
+  });
+});

@@ -220,9 +220,9 @@ Adds `operator_account` (public keys; never edited, deleted or re-enabled), `ope
 ### 8.0 Sync, projection and conflicts (Prompt 5, D-057 to D-060)
 
 - **Ingest** (`InventoryService.pushEvents`): locks the business's `sync_state` row, allocates `seq`, stores each valid event once. Same id and content is a duplicate; same id, different content is `idempotency_conflict` (original kept, audited). Suspect events are stored unchanged and flagged.
-- **Projection**: computed on read by replaying the log (`domain/projection.ts`); arrival-order independent; negative-stock flags clear automatically when stock is received.
+- **Projection**: computed on read by replaying the log (`domain/projection.ts`) in `(occurred_at, id)` order, with a void ordered after its sale (D-057); arrival-order independent; negative-stock flags clear automatically when stock is received. `seq` is not used for replay; it is the ingestion order and cursor.
 - **Pull**: `change_seq` triggers (migration 0008) feed `GET /sync/pull?since=`; `changeCursor` is read first so nothing is skipped.
-- **Open**: D-057 replay order.
+- **Late events**: an event dated before an already-stored count of the same product is applied and flagged `out_of_order`. Known limitation: no past-dated clock check (deferred, D-057).
 
 ### 8.1 Units and quantities (D-054, D-055, D-056)
 

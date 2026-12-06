@@ -487,11 +487,13 @@ export class InventoryService {
       }
       if (fresh.length === 0) return res;
 
+      const seqOf = new Map<string, bigint>();
       await trx
         .insertInto('stock_event')
         .values(
           fresh.map((e) => {
             seq += 1n;
+            seqOf.set(e.id, seq);
             return {
               id: e.id,
               business_id: auth.businessId,
@@ -526,9 +528,53 @@ export class InventoryService {
         }
       }
       await this.flagSuspectEvents(trx, auth.businessId, fresh, products);
+      await this.flagLateEvents(trx, auth.businessId, fresh, seqOf, products);
       await this.reconcileStockConflicts(trx, await this.snapshot(trx, auth.businessId));
       return res;
     });
+  }
+
+  /**
+   * D-002 as amended by D-057: an event that is dated before a count of the same product that the
+   * server stored earlier (lower `seq`) is applied in its place in history, and flagged
+   * `out_of_order`, because the count may already include it. A count itself is never flagged.
+   */
+  private async flagLateEvents(
+    trx: Tx,
+    businessId: string,
+    events: ParsedStockEvent[],
+    seqOf: Map<string, bigint>,
+    products: Map<string, { name: string }>,
+  ): Promise<void> {
+    const candidates = events.filter((e) => e.type !== 'count');
+    if (candidates.length === 0) return;
+    const counts = await trx
+      .selectFrom('stock_event')
+      .select(['product_id', 'occurred_at', 'seq'])
+      .where('type', '=', 'count')
+      .where('product_id', 'in', [...new Set(candidates.map((e) => e.productId))])
+      .execute();
+    for (const e of candidates) {
+      const mySeq = seqOf.get(e.id);
+      if (mySeq === undefined) continue;
+      const at = Date.parse(e.occurredAt);
+      let latest: Date | undefined;
+      for (const c of counts) {
+        if (c.product_id !== e.productId || BigInt(c.seq) >= mySeq || c.occurred_at.getTime() <= at)
+          continue;
+        if (latest === undefined || c.occurred_at > latest) latest = c.occurred_at;
+      }
+      if (latest === undefined) continue;
+      const name = products.get(e.productId)?.name ?? 'Item';
+      await this.addConflict(trx, businessId, {
+        kind: 'out_of_order',
+        productId: e.productId,
+        eventId: e.id,
+        message:
+          `A ${e.type.replace('_', ' ')} for ${name} is dated ${e.occurredAt}, before the count recorded at ` +
+          `${latest.toISOString()}. It was applied, and the count may already include it; please check the stock.`,
+      });
+    }
   }
 
   /**

@@ -132,6 +132,10 @@ export interface PushEventsResponse {
   rejected: { id: string; code: string; message: string }[];
 }
 
+/**
+ * `out_of_order` (D-057): an event was applied although it is dated before a count of the same
+ * product that the server stored earlier, so the count may already include it.
+ */
 export type ConflictKind =
   'negative_stock' | 'product_deleted' | 'out_of_order' | 'clock_suspect' | 'unit_mismatch';
 

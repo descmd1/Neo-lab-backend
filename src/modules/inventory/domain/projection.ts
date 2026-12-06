@@ -5,8 +5,10 @@ import type { Batch, StockEvent, StockLevel, Unit } from './contract.js';
  * `src/lib/domain/projection.ts`. The device runs the same rules on its unsynced events, so the
  * server and the phone never disagree about which batch a sale came from.
  *
- * Events are replayed in (occurredAt, id) order, so an event recorded offline yesterday and
- * synced today slots into its true place in history.
+ * Events are replayed in business-time order (occurredAt, id), so an event recorded offline
+ * yesterday and synced today slots into its true place in history (D-057). The server's `seq` is
+ * not used here; it stays authoritative for ingestion and sync cursors. A void is ordered after the
+ * sale it reverses (see `sortEvents`).
  */
 
 export function round4(n: number): number {
@@ -182,19 +184,51 @@ export function applyEvent(s: ProjectionState, e: StockEvent): void {
   }
 }
 
-/** Deterministic order used everywhere: occurredAt, then id. */
-export function sortEvents<T extends Pick<StockEvent, 'occurredAt' | 'id'>>(events: T[]): T[] {
-  return [...events].sort((a, b) =>
-    a.occurredAt < b.occurredAt
-      ? -1
-      : a.occurredAt > b.occurredAt
-        ? 1
-        : a.id < b.id
+interface Orderable {
+  id: string;
+  occurredAt: string;
+  type: string;
+  payload: unknown;
+}
+
+/**
+ * Replay order (D-002 as amended by D-057): the sort key is (time, rank, id).
+ *  - every event except a void has time = occurredAt and rank 0;
+ *  - a `sale_void` has time = the later of its own occurredAt and the occurredAt of the sale it
+ *    reverses, and rank 1. A void is therefore never replayed before its sale, even when the
+ *    device clock that recorded it is behind or the sale is dated in the future, and when the two
+ *    times are equal the void still follows the sale whatever their ids are.
+ * `id` is the final tie-break. It does not depend on arrival, so the order, and the projection, is
+ * the same however the events arrived. The key is total (ids are unique) and uses only the events
+ * themselves. The PWA must apply the same rule.
+ */
+export function sortEvents<T extends Orderable>(events: T[]): T[] {
+  const saleTime = new Map<string, string>();
+  for (const e of events) if (e.type === 'sale') saleTime.set(e.id, e.occurredAt);
+  const keyed = events.map((e) => {
+    if (e.type !== 'sale_void') return { e, at: e.occurredAt, rank: 0 };
+    const target = (e.payload as { saleEventId?: unknown }).saleEventId;
+    const saleAt = typeof target === 'string' ? saleTime.get(target) : undefined;
+    return {
+      e,
+      at: saleAt !== undefined && saleAt > e.occurredAt ? saleAt : e.occurredAt,
+      rank: 1,
+    };
+  });
+  keyed.sort((a, b) =>
+    a.at !== b.at
+      ? a.at < b.at
+        ? -1
+        : 1
+      : a.rank !== b.rank
+        ? a.rank - b.rank
+        : a.e.id < b.e.id
           ? -1
-          : a.id > b.id
+          : a.e.id > b.e.id
             ? 1
             : 0,
   );
+  return keyed.map((k) => k.e);
 }
 
 export function project(events: StockEvent[]): ProjectionState {

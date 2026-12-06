@@ -77,7 +77,11 @@ export class SyncController {
       'Idempotent by event id: the same event again is returned in `duplicates`, never an error. ' +
       'The same id with different content is refused as `idempotency_conflict` (the original is kept and the attempt is audited). ' +
       'Each event is checked on its own; an invalid or forbidden one is returned in `rejected` ' +
-      'and the rest are still stored. The user, device and business come from the session.',
+      'and the rest are still stored. The user, device and business come from the session. ' +
+      'The server assigns each stored event a per-business `seq` (ingestion order, used by cursors). ' +
+      'Stock is replayed in business-time order `(occurredAt, id)`, not `seq`; a `sale_void` is replayed ' +
+      'after the sale it reverses even if its own time is earlier. An event dated before a count of the same ' +
+      'product that was stored earlier is applied and flagged `out_of_order`. Events are never changed.',
   })
   @ApiBody(OBJECT_BODY)
   @ApiOkResponse({ description: '{ accepted, duplicates, rejected }' })
