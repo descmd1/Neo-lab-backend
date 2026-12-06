@@ -558,6 +558,40 @@ export interface paths {
     readonly patch?: never;
     readonly trace?: never;
   };
+  readonly '/stock': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    /** Stock of every product, replayed from the events */
+    readonly get: operations['StockController_list'];
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/stock/{productId}/batches': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    /** The batches of one product, first expiry first */
+    readonly get: operations['StockController_batches'];
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
   readonly '/suppliers/{id}': {
     readonly parameters: {
       readonly query?: never;
@@ -584,6 +618,23 @@ export interface paths {
     };
     /** Cost per base unit of each delivery (empty without cost.view) */
     readonly get: operations['SuppliersController_costHistory'];
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/sync/conflicts': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    /** The flags raised by sync, newest first */
+    readonly get: operations['SyncController_conflicts'];
     readonly put?: never;
     readonly post?: never;
     readonly delete?: never;
@@ -620,7 +671,7 @@ export interface paths {
     readonly put?: never;
     /**
      * Push stock events recorded on a device
-     * @description Idempotent by event id: an id seen before is returned in `duplicates`, never an error. Each event is checked on its own; an invalid or forbidden one is returned in `rejected` and the rest are still stored. The user, device and business come from the session.
+     * @description Idempotent by event id: the same event again is returned in `duplicates`, never an error. The same id with different content is refused as `idempotency_conflict` (the original is kept and the attempt is audited). Each event is checked on its own; an invalid or forbidden one is returned in `rejected` and the rest are still stored. The user, device and business come from the session.
      */
     readonly post: operations['SyncController_push'];
     readonly delete?: never;
@@ -637,8 +688,8 @@ export interface paths {
       readonly cookie?: never;
     };
     /**
-     * Snapshot of products, stock, batches, conflicts, suppliers and users
-     * @description Cost fields are removed for roles without cost.view.
+     * Snapshot, or only what changed since an earlier pull, of products, stock, batches, conflicts, suppliers and users
+     * @description Without `since` the response is the full snapshot (`full: true`). Send the `changeCursor` of an earlier response as `since` to get only products (with units), suppliers, purchase orders and flags that changed after it (`full: false`); stock, batches and users are always complete. Archived products arrive with `deletedAt`. Cost fields are removed for roles without cost.view.
      */
     readonly get: operations['SyncController_pull'];
     readonly put?: never;
@@ -3047,6 +3098,80 @@ export interface operations {
       };
     };
   };
+  readonly StockController_list: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      /** @description StockLevel[] (value and cost removed for roles without cost.view) */
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly StockController_batches: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path: {
+        readonly productId: string;
+      };
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      /** @description Batch[] (cost removed for roles without cost.view) */
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not found (also returned for records that belong to another business). */
+      readonly 404: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
   readonly SuppliersController_supplier: {
     readonly parameters: {
       readonly query?: never;
@@ -3127,6 +3252,44 @@ export interface operations {
           readonly [name: string]: unknown;
         };
         content?: never;
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly SyncController_conflicts: {
+    readonly parameters: {
+      readonly query?: {
+        readonly status?: 'open' | 'resolved';
+      };
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      /** @description Conflict[] */
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
       };
       /** @description Missing, invalid or expired access token, or the session was ended. */
       readonly 401: {
@@ -3254,7 +3417,10 @@ export interface operations {
   };
   readonly SyncController_pull: {
     readonly parameters: {
-      readonly query?: never;
+      readonly query?: {
+        /** @description changeCursor of an earlier pull */
+        readonly since?: unknown;
+      };
       readonly header?: never;
       readonly path?: never;
       readonly cookie?: never;
@@ -3267,6 +3433,15 @@ export interface operations {
           readonly [name: string]: unknown;
         };
         content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
       };
       /** @description Missing, invalid or expired access token, or the session was ended. */
       readonly 401: {

@@ -104,6 +104,20 @@ export const stockEventSchema = z.discriminatedUnion('type', [
 ]);
 export type ParsedStockEvent = z.infer<typeof stockEventSchema>;
 
+/** GET /sync/pull: the change cursor of an earlier pull, a non-negative integer string. */
+export const pullQuerySchema = z
+  .object({
+    since: z
+      .string()
+      .regex(/^\d{1,18}$/)
+      .optional(),
+  })
+  .strict();
+
+export const conflictListQuerySchema = z
+  .object({ status: z.enum(['open', 'resolved']).optional() })
+  .strict();
+
 export const pushEventsSchema = z.object({
   deviceId: z.string().max(100).optional(),
   events: z.array(z.unknown()).max(500),

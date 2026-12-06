@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { Inject, Injectable } from '@nestjs/common';
 import { sql } from 'kysely';
 import { CLOCK, type Clock } from '../../platform/clock.js';
 import { Database, type Tx } from '../../platform/database/database.js';
 import { ApiException } from '../../platform/http/errors.js';
 import type { AuthContext } from '../auth/auth-context.js';
+import { AuditService } from '../auth/audit.service.js';
 import { can, type Permission } from '../auth/rbac/permissions.js';
 import type {
   Alert,
@@ -98,6 +100,7 @@ export class InventoryService {
   constructor(
     private readonly db: Database,
     @Inject(CLOCK) private readonly clock: Clock,
+    private readonly audit: AuditService,
   ) {}
 
   // -------------------------------------------------------------------------------------------
@@ -217,27 +220,22 @@ export class InventoryService {
     return { business, products, events, state: project(events) };
   }
 
-  private async loadConflicts(trx: Tx): Promise<Conflict[]> {
-    const rows = await trx
-      .selectFrom('sync_conflict')
-      .selectAll()
-      .orderBy('detected_at', 'desc')
-      .limit(500)
-      .execute();
-    return rows.map((c) => ({
-      id: c.id,
-      kind: c.kind,
-      productId: c.product_id,
-      eventId: opt(c.event_id),
-      message: c.message,
-      detectedAt: iso(c.detected_at) ?? '',
-      status: c.status,
-      resolution: opt(c.resolution),
-    }));
+  private async loadConflicts(
+    trx: Tx,
+    since?: bigint,
+    status?: 'open' | 'resolved',
+  ): Promise<Conflict[]> {
+    let q = trx.selectFrom('sync_conflict').selectAll();
+    if (since !== undefined) q = q.where('change_seq', '>', since.toString());
+    if (status !== undefined) q = q.where('status', '=', status);
+    const rows = await q.orderBy('detected_at', 'desc').orderBy('id').limit(500).execute();
+    return rows.map(toConflict);
   }
 
-  private async loadSuppliers(trx: Tx): Promise<Supplier[]> {
-    const rows = await trx.selectFrom('supplier').selectAll().orderBy('name').execute();
+  private async loadSuppliers(trx: Tx, since?: bigint): Promise<Supplier[]> {
+    let q = trx.selectFrom('supplier').selectAll();
+    if (since !== undefined) q = q.where('change_seq', '>', since.toString());
+    const rows = await q.orderBy('name').execute();
     return rows.map((s) => ({
       id: s.id,
       name: s.name,
@@ -248,12 +246,10 @@ export class InventoryService {
     }));
   }
 
-  private async loadPurchaseOrders(trx: Tx): Promise<PurchaseOrder[]> {
-    const rows = await trx
-      .selectFrom('purchase_order')
-      .selectAll()
-      .orderBy('created_at', 'desc')
-      .execute();
+  private async loadPurchaseOrders(trx: Tx, since?: bigint): Promise<PurchaseOrder[]> {
+    let q = trx.selectFrom('purchase_order').selectAll();
+    if (since !== undefined) q = q.where('change_seq', '>', since.toString());
+    const rows = await q.orderBy('created_at', 'desc').execute();
     return rows.map((p) => ({
       id: p.id,
       supplierId: p.supplier_id,
@@ -271,42 +267,102 @@ export class InventoryService {
   // -------------------------------------------------------------------------------------------
 
   /**
-   * Always returns the complete business snapshot (`full: true`). The PWA replaces its local copy;
-   * at pilot size (hundreds of products, thousands of events) this is small and always correct.
-   * The cursor is the business's event sequence, so a later delta protocol stays compatible.
+   * Without `since` (or with 0) the response is the complete business snapshot (`full: true`), as
+   * the PWA expects. With `since` set to an earlier `changeCursor` only products (with their
+   * units), suppliers, purchase orders and flags that changed after it are returned (`full:
+   * false`); stock levels, batches and users are small and derived, so they are always complete.
+   * Archived products arrive as products with `deletedAt`, which is the tombstone (D-015).
    */
-  async pull(auth: AuthContext): Promise<PullResponse> {
+  async pull(auth: AuthContext, since?: bigint): Promise<PullResponse> {
+    const delta = since !== undefined && since > 0n;
     const res = await this.db.withBusiness(auth.businessId, async (trx) => {
-      const snap = await this.snapshot(trx, auth.businessId);
-      const seq = await trx
+      // the cursor is read first: anything committed while we read the rest is sent again next time
+      const state = await trx
         .selectFrom('sync_state')
-        .select('last_seq')
+        .select(['last_seq', 'last_change_seq'])
         .where('business_id', '=', auth.businessId)
         .executeTakeFirst();
+      const snap = await this.snapshot(trx, auth.businessId);
       const levels = new Map(stockLevels(snap.state).map((l) => [l.productId, l]));
       const stock: StockLevel[] = snap.products.map(
         (p) => levels.get(p.id) ?? { productId: p.id, qtyOnHandBase: 0, looseQtyBase: 0 },
       );
+      let products = snap.products;
+      if (delta) {
+        const s = since.toString();
+        const changed = new Set<string>([
+          ...(
+            await trx.selectFrom('product').select('id').where('change_seq', '>', s).execute()
+          ).map((r) => r.id),
+          ...(
+            await trx.selectFrom('unit').select('product_id').where('change_seq', '>', s).execute()
+          ).map((r) => r.product_id),
+        ]);
+        products = snap.products.filter((p) => changed.has(p.id));
+      }
       const users = await trx
         .selectFrom('app_user')
         .select(['id', 'display_name', 'role'])
         .orderBy('display_name')
         .execute();
       const response: PullResponse = {
-        cursor: seq?.last_seq ?? '0',
+        cursor: state?.last_seq ?? '0',
+        changeCursor: state?.last_change_seq ?? '0',
         serverTime: this.clock.now().toISOString(),
-        full: true,
-        products: snap.products,
+        full: !delta,
+        products,
         stock,
         batches: allBatches(snap.state),
-        conflicts: await this.loadConflicts(trx),
-        suppliers: await this.loadSuppliers(trx),
-        purchaseOrders: await this.loadPurchaseOrders(trx),
+        conflicts: await this.loadConflicts(trx, delta ? since : undefined),
+        suppliers: await this.loadSuppliers(trx, delta ? since : undefined),
+        purchaseOrders: await this.loadPurchaseOrders(trx, delta ? since : undefined),
         users: users.map((u) => ({ id: u.id, name: u.display_name, role: u.role })),
       };
       return response;
     });
     return can(auth.role, 'cost.view') ? res : stripPull(res);
+  }
+
+  /** BE-13: the flags, newest first, optionally only open or only resolved ones. */
+  async listConflicts(auth: AuthContext, status?: 'open' | 'resolved'): Promise<Conflict[]> {
+    return this.db.withBusiness(auth.businessId, (trx) =>
+      this.loadConflicts(trx, undefined, status),
+    );
+  }
+
+  /** BE-11: stock of every product, from the same replay as the pull (cost stripped by role). */
+  async stock(auth: AuthContext): Promise<StockLevel[]> {
+    const levels = await this.db.withBusiness(auth.businessId, async (trx) => {
+      const snap = await this.snapshot(trx, auth.businessId);
+      const byProduct = new Map(stockLevels(snap.state).map((l) => [l.productId, l]));
+      return snap.products.map(
+        (p) => byProduct.get(p.id) ?? { productId: p.id, qtyOnHandBase: 0, looseQtyBase: 0 },
+      );
+    });
+    return can(auth.role, 'cost.view')
+      ? levels
+      : levels.map((l) => {
+          const rest = { ...l };
+          delete rest.valueMinor;
+          delete rest.lastCostPerBaseMinor;
+          return rest;
+        });
+  }
+
+  /** BE-11: the batches of one product (first-expiry-first-out order), cost stripped by role. */
+  async stockBatches(auth: AuthContext, productId: string): Promise<Batch[]> {
+    const batches = await this.db.withBusiness(auth.businessId, async (trx) => {
+      await this.requireProduct(trx, productId);
+      const snap = await this.snapshot(trx, auth.businessId);
+      return allBatches(snap.state).filter((b) => b.productId === productId);
+    });
+    return can(auth.role, 'cost.view')
+      ? batches
+      : batches.map((b) => {
+          const rest = { ...b };
+          delete rest.costPerBaseMinor;
+          return rest;
+        });
   }
 
   // -------------------------------------------------------------------------------------------
@@ -346,14 +402,14 @@ export class InventoryService {
       if (parsed.length === 0) return res;
 
       const ids = parsed.map((e) => e.id);
-      const existing = new Set(
+      const existing = new Map(
         (
           await trx
             .selectFrom('stock_event')
-            .select('client_event_id')
+            .select(['client_event_id', 'type', 'product_id', 'payload', 'occurred_at'])
             .where('client_event_id', 'in', ids)
             .execute()
-        ).map((r) => r.client_event_id),
+        ).map((r) => [r.client_event_id, r]),
       );
       const productRows = await trx
         .selectFrom('product')
@@ -380,10 +436,28 @@ export class InventoryService {
       );
 
       const fresh: ParsedStockEvent[] = [];
-      const seen = new Set<string>();
+      const seen = new Map<string, ParsedStockEvent>();
+      const clashes: ParsedStockEvent[] = [];
       for (const e of parsed) {
-        if (existing.has(e.id) || seen.has(e.id)) {
-          res.duplicates.push(e.id);
+        const stored = existing.get(e.id);
+        const earlier = seen.get(e.id);
+        if (stored !== undefined || earlier !== undefined) {
+          // the same id is a retry only if it is the same event; otherwise the original is kept as it
+          // is and this one is refused, loudly (D-002: no event payload is ever modified)
+          const same =
+            stored !== undefined
+              ? sameAsStored(stored, e)
+              : earlier !== undefined && isDeepStrictEqual(canonical(earlier), canonical(e));
+          if (same) res.duplicates.push(e.id);
+          else {
+            clashes.push(e);
+            res.rejected.push({
+              id: e.id,
+              code: 'idempotency_conflict',
+              message:
+                'An event with this id was already recorded with different content. The original was kept; this one was not stored.',
+            });
+          }
           continue;
         }
         const problem = this.validateEvent(auth, e, products, storedSales);
@@ -391,7 +465,7 @@ export class InventoryService {
           res.rejected.push({ id: e.id, ...problem });
           continue;
         }
-        seen.add(e.id);
+        seen.set(e.id, e);
         fresh.push(e);
         if (e.type === 'sale') {
           storedSales.set(e.id, {
@@ -401,6 +475,15 @@ export class InventoryService {
           });
         }
         res.accepted.push(e.id);
+      }
+      for (const e of clashes) {
+        await this.audit.record(trx, {
+          businessId: auth.businessId,
+          actorUserId: auth.userId,
+          action: 'sync.idempotency_conflict',
+          outcome: 'denied',
+          metadata: { eventId: e.id, eventType: e.type, deviceId: auth.deviceId },
+        });
       }
       if (fresh.length === 0) return res;
 
@@ -442,9 +525,60 @@ export class InventoryService {
           });
         }
       }
+      await this.flagSuspectEvents(trx, auth.businessId, fresh, products);
       await this.reconcileStockConflicts(trx, await this.snapshot(trx, auth.businessId));
       return res;
     });
+  }
+
+  /**
+   * D-002: flags, never changes. An event time more than 24 h ahead of the server clock is kept as
+   * sent and flagged `clock_suspect`; an event whose unit is not one of the product's units, or
+   * whose base quantity is not quantity x factor, is kept and flagged `unit_mismatch`.
+   */
+  private async flagSuspectEvents(
+    trx: Tx,
+    businessId: string,
+    events: ParsedStockEvent[],
+    products: Map<string, { name: string }>,
+  ): Promise<void> {
+    const horizon = this.clock.now().getTime() + 24 * 3_600_000;
+    const withUnit = events.filter((e) => unitIdOf(e) !== undefined);
+    const units =
+      withUnit.length === 0
+        ? []
+        : await trx
+            .selectFrom('unit')
+            .select(['id', 'product_id', 'factor'])
+            .where('product_id', 'in', [...new Set(withUnit.map((e) => e.productId))])
+            .execute();
+    for (const e of events) {
+      const name = products.get(e.productId)?.name ?? 'Item';
+      if (Date.parse(e.occurredAt) > horizon) {
+        await this.addConflict(trx, businessId, {
+          kind: 'clock_suspect',
+          productId: e.productId,
+          eventId: e.id,
+          message: `A ${e.type.replace('_', ' ')} for ${name} is dated more than a day ahead. The phone's clock may be wrong.`,
+        });
+      }
+      const unitId = unitIdOf(e);
+      if (unitId === undefined) continue;
+      const unit = units.find((u) => u.id === unitId && u.product_id === e.productId);
+      const sent = quantities(e);
+      let problem: string | null = null;
+      if (unit === undefined) problem = "a unit that is not one of this product's units";
+      else if (sent !== null && Math.abs(sent.base - sent.qty * Number(unit.factor)) > 0.0001)
+        problem = "a base quantity that does not match the unit's conversion factor";
+      if (problem !== null) {
+        await this.addConflict(trx, businessId, {
+          kind: 'unit_mismatch',
+          productId: e.productId,
+          eventId: e.id,
+          message: `A ${e.type.replace('_', ' ')} for ${name} has ${problem}. It was recorded as sent; please check it.`,
+        });
+      }
+    }
   }
 
   private validateEvent(
@@ -538,6 +672,15 @@ export class InventoryService {
         .forUpdate()
         .executeTakeFirst();
       if (c === undefined) throw new ApiException('not_found', 'Conflict not found.');
+      if (c.status === 'resolved') {
+        // resolving again with the same decision changes nothing; a different one is refused
+        const same =
+          (r.action === 'accept' && c.resolution === 'accepted') ||
+          (r.action === 'adjust' && c.resolution === 'adjusted') ||
+          (r.action === 'void' && c.resolution === 'voided');
+        if (same) return toConflict(c);
+        throw new ApiException('conflict', 'This flag has already been resolved.');
+      }
       const now = this.clock.now();
 
       let extra: {
@@ -615,16 +758,7 @@ export class InventoryService {
         .selectAll()
         .where('id', '=', id)
         .executeTakeFirstOrThrow();
-      return {
-        id: out.id,
-        kind: out.kind,
-        productId: out.product_id,
-        eventId: opt(out.event_id),
-        message: out.message,
-        detectedAt: iso(out.detected_at) ?? '',
-        status: out.status,
-        resolution: opt(out.resolution),
-      };
+      return toConflict(out);
     });
   }
 
@@ -1105,6 +1239,84 @@ export class InventoryService {
       });
     }
     return out;
+  }
+}
+
+interface ConflictRow {
+  id: string;
+  kind: Conflict['kind'];
+  product_id: string;
+  event_id: string | null;
+  message: string;
+  detected_at: Date | string;
+  status: 'open' | 'resolved';
+  resolution: 'accepted' | 'adjusted' | 'voided' | null;
+}
+
+function toConflict(c: ConflictRow): Conflict {
+  return {
+    id: c.id,
+    kind: c.kind,
+    productId: c.product_id,
+    eventId: opt(c.event_id),
+    message: c.message,
+    detectedAt: iso(c.detected_at) ?? '',
+    status: c.status,
+    resolution: opt(c.resolution),
+  };
+}
+
+/** The parts of an event that make it "the same event" when its id comes again. */
+function canonical(e: ParsedStockEvent): unknown {
+  return JSON.parse(
+    JSON.stringify({
+      type: e.type,
+      productId: e.productId,
+      occurredAt: e.occurredAt,
+      payload: e.payload,
+    }),
+  );
+}
+
+function sameAsStored(
+  stored: { type: string; product_id: string | null; payload: unknown; occurred_at: Date },
+  e: ParsedStockEvent,
+): boolean {
+  return isDeepStrictEqual(
+    {
+      type: stored.type,
+      productId: stored.product_id,
+      occurredAt: stored.occurred_at.toISOString(),
+      payload: stored.payload,
+    },
+    canonical(e),
+  );
+}
+
+/** The unit an event names, for the event types that carry one. */
+function unitIdOf(e: ParsedStockEvent): string | undefined {
+  switch (e.type) {
+    case 'sale':
+    case 'stock_in':
+    case 'spoilage':
+    case 'count':
+      return e.payload.unitId;
+    default:
+      return undefined;
+  }
+}
+
+/** Quantity and base quantity as the device sent them, for events that carry a unit. */
+function quantities(e: ParsedStockEvent): { qty: number; base: number } | null {
+  switch (e.type) {
+    case 'sale':
+    case 'stock_in':
+    case 'spoilage':
+      return { qty: e.payload.qty, base: e.payload.qtyBase };
+    case 'count':
+      return { qty: e.payload.countedQty, base: e.payload.countedBase };
+    default:
+      return null;
   }
 }
 

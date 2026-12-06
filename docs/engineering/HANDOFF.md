@@ -1,6 +1,11 @@
 # Handoff
 
-Last updated: 2026-12-06 · Phase: **D-053 decisions implemented (D-054, D-055, D-056)**, then Prompt 5 · State: see the sections below
+Last updated: 2026-12-06 · Phase: **Prompt 5 implemented (D-057 to D-060), awaiting review** · State: see the sections below
+
+## Prompt 5 status (2026-12-06): event ingestion, idempotency, projection, pull sync, conflicts
+
+Built on main's sync API (not rewritten): migration `0008_sync_changes`; idempotency conflict with audit; `clock_suspect` and `unit_mismatch` flags; delta pull (`?since=`, `changeCursor`); `GET /stock`, `GET /stock/:productId/batches`, `GET /sync/conflicts`; resolve-twice rule. Tests: `test/integration/sync.test.ts` (26), migration 0008 test, route lists in the rbac and OpenAPI tests. Mutation checks (restored): resolve-twice guard removed (caught); content comparison removed (caught).
+**Open for you:** D-057 (server seq order versus the PWA's occurredAt order; behaviour unchanged). **PWA owner:** two new `Conflict.kind` values; optional `since`/`changeCursor`; 409 on used-unit factor edits. D-013 and D-018 remain open and unbuilt; email binding and two-person recovery untouched. Prompt 6 not started.
 
 ## D-053 decisions implemented (2026-12-06)
 

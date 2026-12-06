@@ -16,6 +16,7 @@ import {
 import {
   ApiBody,
   ApiHeader,
+  ApiQuery,
   ApiNoContentResponse,
   ApiOkResponse,
   ApiOperation,
@@ -27,17 +28,21 @@ import { Authenticated, CurrentAuth, RequirePermission } from '../auth/access.de
 import type { AuthContext } from '../auth/auth-context.js';
 import type {
   Alert,
+  Batch,
   CatalogueTemplate,
   Conflict,
   CostHistoryPoint,
   PullResponse,
   PushEventsResponse,
   ReportSummary,
+  StockLevel,
 } from './domain/contract.js';
 import { catalogueTemplates } from './domain/templates.js';
 import { InventoryService } from './inventory.service.js';
 import {
+  conflictListQuerySchema,
   conflictResolutionSchema,
+  pullQuerySchema,
   costHistoryQuerySchema,
   csvQuerySchema,
   parseOrThrow,
@@ -69,7 +74,8 @@ export class SyncController {
   @ApiOperation({
     summary: 'Push stock events recorded on a device',
     description:
-      'Idempotent by event id: an id seen before is returned in `duplicates`, never an error. ' +
+      'Idempotent by event id: the same event again is returned in `duplicates`, never an error. ' +
+      'The same id with different content is refused as `idempotency_conflict` (the original is kept and the attempt is audited). ' +
       'Each event is checked on its own; an invalid or forbidden one is returned in `rejected` ' +
       'and the rest are still stored. The user, device and business come from the session.',
   })
@@ -84,12 +90,30 @@ export class SyncController {
   @Get('pull')
   @Authenticated()
   @ApiOperation({
-    summary: 'Snapshot of products, stock, batches, conflicts, suppliers and users',
-    description: 'Cost fields are removed for roles without cost.view.',
+    summary:
+      'Snapshot, or only what changed since an earlier pull, of products, stock, batches, conflicts, suppliers and users',
+    description:
+      'Without `since` the response is the full snapshot (`full: true`). Send the `changeCursor` of an ' +
+      'earlier response as `since` to get only products (with units), suppliers, purchase orders and flags ' +
+      'that changed after it (`full: false`); stock, batches and users are always complete. Archived ' +
+      'products arrive with `deletedAt`. Cost fields are removed for roles without cost.view.',
   })
+  @ApiQuery({ name: 'since', required: false, description: 'changeCursor of an earlier pull' })
   @ApiOkResponse({ description: 'PullResponse' })
-  pull(@CurrentAuth() auth: AuthContext): Promise<PullResponse> {
-    return this.inventory.pull(auth);
+  @ApiErrors(400)
+  pull(@CurrentAuth() auth: AuthContext, @Query() query: unknown): Promise<PullResponse> {
+    const { since } = parseOrThrow(pullQuerySchema, query);
+    return this.inventory.pull(auth, since === undefined ? undefined : BigInt(since));
+  }
+
+  @Get('conflicts')
+  @Authenticated()
+  @ApiOperation({ summary: 'The flags raised by sync, newest first' })
+  @ApiQuery({ name: 'status', required: false, enum: ['open', 'resolved'] })
+  @ApiOkResponse({ description: 'Conflict[]' })
+  @ApiErrors(400)
+  conflicts(@CurrentAuth() auth: AuthContext, @Query() query: unknown): Promise<Conflict[]> {
+    return this.inventory.listConflicts(auth, parseOrThrow(conflictListQuerySchema, query).status);
   }
 
   @Post('conflicts/:id/resolve')
@@ -180,6 +204,34 @@ export class ProductsController {
     @Body() body: unknown,
   ): Promise<void> {
     await this.inventory.replaceProductUnits(auth, key, id, parseOrThrow(unitsSchema, body));
+  }
+}
+
+@ApiTags('inventory')
+@Controller('stock')
+export class StockController {
+  constructor(private readonly inventory: InventoryService) {}
+
+  @Get()
+  @Authenticated()
+  @ApiOperation({ summary: 'Stock of every product, replayed from the events' })
+  @ApiOkResponse({
+    description: 'StockLevel[] (value and cost removed for roles without cost.view)',
+  })
+  list(@CurrentAuth() auth: AuthContext): Promise<StockLevel[]> {
+    return this.inventory.stock(auth);
+  }
+
+  @Get(':productId/batches')
+  @Authenticated()
+  @ApiOperation({ summary: 'The batches of one product, first expiry first' })
+  @ApiOkResponse({ description: 'Batch[] (cost removed for roles without cost.view)' })
+  @ApiErrors(400, 404)
+  batches(
+    @CurrentAuth() auth: AuthContext,
+    @Param('productId', new ParseUUIDPipe()) productId: string,
+  ): Promise<Batch[]> {
+    return this.inventory.stockBatches(auth, productId);
   }
 }
 

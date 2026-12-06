@@ -62,6 +62,7 @@ const ALL_MIGRATIONS = [
   '0005_sync_api',
   '0006_operator_identity',
   '0007_unit_immutability',
+  '0008_sync_changes',
 ];
 
 const EXPECTED_TABLES = [
@@ -228,6 +229,7 @@ describe('rollback', () => {
     const db = await freshDb(true);
     const c = await db.ownerClient();
     try {
+      expect(await migrateDown(c, dir, 1)).toEqual(['0008_sync_changes']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0007_unit_immutability']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0006_operator_identity']);
       expect((await tableNames(c)).includes('operator_account')).toBe(false);
@@ -295,6 +297,7 @@ describe('migration 0006 on a database that already holds 0004 data', () => {
         '0005_sync_api',
         '0006_operator_identity',
         '0007_unit_immutability',
+        '0008_sync_changes',
       ]);
 
       const state = await c.query<{ token_hash: string; revoked: boolean; used: boolean }>(
@@ -442,7 +445,11 @@ describe('migration 0006 on a database that already holds main 0005_sync_api dat
         [hash],
       );
 
-      expect(await migrateUp(c, dir)).toEqual(['0006_operator_identity', '0007_unit_immutability']);
+      expect(await migrateUp(c, dir)).toEqual([
+        '0006_operator_identity',
+        '0007_unit_immutability',
+        '0008_sync_changes',
+      ]);
 
       await c.query('BEGIN');
       await c.query(`SELECT set_config('app.business_id', $1, true)`, [businessId]);
@@ -513,15 +520,17 @@ describe('migration 0006 on a database that already holds main 0005_sync_api dat
         ),
       ).rejects.toMatchObject({ code: '23514', constraint: 'registration_invite_email_required' });
       const status = await migrationStatus(c, dir);
-      expect(status.applied.slice(-3)).toEqual([
+      expect(status.applied.slice(-4)).toEqual([
         '0005_sync_api',
         '0006_operator_identity',
         '0007_unit_immutability',
+        '0008_sync_changes',
       ]);
       expect(status.pending).toEqual([]);
 
-      // reverting 0007 and 0006 leaves main's 0005 schema and its data in place
-      expect(await migrateDown(c, dir, 2)).toEqual([
+      // reverting 0008, 0007 and 0006 leaves main's 0005 schema and its data in place
+      expect(await migrateDown(c, dir, 3)).toEqual([
+        '0008_sync_changes',
         '0007_unit_immutability',
         '0006_operator_identity',
       ]);
@@ -575,6 +584,7 @@ describe('migration from the immediately previous schema version', () => {
         '0005_sync_api',
         '0006_operator_identity',
         '0007_unit_immutability',
+        '0008_sync_changes',
       ]);
 
       // the user created before identity existed can still be found by the login lookup
@@ -633,6 +643,82 @@ describe('migration from the immediately previous schema version', () => {
     } finally {
       await a.end();
       await b.end();
+    }
+  });
+});
+
+describe('migration 0008 (sync changes)', () => {
+  it('keeps existing rows at change_seq 0, numbers later writes, and reverts removing only the new flags', async () => {
+    const db = await freshDb('0007_unit_immutability');
+    const c = await db.ownerClient();
+    try {
+      const businessId = randomUUID();
+      const oldProduct = randomUUID();
+      await c.query(
+        `INSERT INTO business (id, name, currency, timezone) VALUES ($1, 'Mama Put', 'NGN', 'Africa/Lagos')`,
+        [businessId],
+      );
+      await c.query(`INSERT INTO sync_state (business_id) VALUES ($1) ON CONFLICT DO NOTHING`, [
+        businessId,
+      ]);
+      await c.query(`INSERT INTO product (id, business_id, name) VALUES ($1, $2, 'Garri')`, [
+        oldProduct,
+        businessId,
+      ]);
+      await c.query(
+        `INSERT INTO sync_conflict (business_id, kind, product_id, message) VALUES ($1, 'negative_stock', $2, 'old')`,
+        [businessId, oldProduct],
+      );
+
+      expect(await migrateUp(c, dir)).toEqual(['0008_sync_changes']);
+      const before = await c.query<{ change_seq: string }>(
+        'SELECT change_seq FROM product WHERE id = $1',
+        [oldProduct],
+      );
+      expect(before.rows).toEqual([{ change_seq: '0' }]);
+
+      // later writes are numbered from the business counter, one step each
+      const newProduct = randomUUID();
+      await c.query(`INSERT INTO product (id, business_id, name) VALUES ($1, $2, 'Beans')`, [
+        newProduct,
+        businessId,
+      ]);
+      await c.query(`UPDATE product SET name = 'Beans 2' WHERE id = $1`, [newProduct]);
+      const seq = await c.query<{ change_seq: string }>(
+        'SELECT change_seq FROM product WHERE id = $1',
+        [newProduct],
+      );
+      expect(seq.rows).toEqual([{ change_seq: '2' }]);
+      const counter = await c.query<{ last_change_seq: string }>(
+        'SELECT last_change_seq FROM sync_state WHERE business_id = $1',
+        [businessId],
+      );
+      expect(counter.rows).toEqual([{ last_change_seq: '2' }]);
+
+      // the two new kinds are accepted, an unknown one is not
+      for (const kind of ['clock_suspect', 'unit_mismatch'])
+        await c.query(
+          'INSERT INTO sync_conflict (business_id, kind, product_id, message) VALUES ($1, $2, $3, $4)',
+          [businessId, kind, newProduct, 'new'],
+        );
+      await expect(
+        c.query(
+          "INSERT INTO sync_conflict (business_id, kind, product_id, message) VALUES ($1, 'bogus', $2, 'x')",
+          [businessId, newProduct],
+        ),
+      ).rejects.toMatchObject({ code: '23514' });
+
+      expect(await migrateDown(c, dir, 1)).toEqual(['0008_sync_changes']);
+      const left = await c.query<{ kind: string }>('SELECT kind FROM sync_conflict');
+      expect(left.rows).toEqual([{ kind: 'negative_stock' }]);
+      const cols = await c.query(
+        `SELECT 1 FROM information_schema.columns WHERE table_name = 'product' AND column_name = 'change_seq'`,
+      );
+      expect(cols.rowCount).toBe(0);
+      const products = await c.query('SELECT 1 FROM product WHERE business_id = $1', [businessId]);
+      expect(products.rowCount).toBe(2);
+    } finally {
+      await c.end();
     }
   });
 });

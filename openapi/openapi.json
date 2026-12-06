@@ -3373,6 +3373,95 @@
         ]
       }
     },
+    "/stock": {
+      "get": {
+        "operationId": "StockController_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "StockLevel[] (value and cost removed for roles without cost.view)"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Stock of every product, replayed from the events",
+        "tags": [
+          "inventory"
+        ]
+      }
+    },
+    "/stock/{productId}/batches": {
+      "get": {
+        "operationId": "StockController_batches",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "productId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Batch[] (cost removed for roles without cost.view)"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not found (also returned for records that belong to another business)."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "The batches of one product, first expiry first",
+        "tags": [
+          "inventory"
+        ]
+      }
+    },
     "/suppliers/cost-history": {
       "get": {
         "operationId": "SuppliersController_costHistory",
@@ -3492,6 +3581,59 @@
         ]
       }
     },
+    "/sync/conflicts": {
+      "get": {
+        "operationId": "SyncController_conflicts",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "enum": [
+                "open",
+                "resolved"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Conflict[]"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "The flags raised by sync, newest first",
+        "tags": [
+          "sync"
+        ]
+      }
+    },
     "/sync/conflicts/{id}/resolve": {
       "post": {
         "operationId": "SyncController_resolve",
@@ -3584,7 +3726,7 @@
     },
     "/sync/events": {
       "post": {
-        "description": "Idempotent by event id: an id seen before is returned in `duplicates`, never an error. Each event is checked on its own; an invalid or forbidden one is returned in `rejected` and the rest are still stored. The user, device and business come from the session.",
+        "description": "Idempotent by event id: the same event again is returned in `duplicates`, never an error. The same id with different content is refused as `idempotency_conflict` (the original is kept and the attempt is audited). Each event is checked on its own; an invalid or forbidden one is returned in `rejected` and the rest are still stored. The user, device and business come from the session.",
         "operationId": "SyncController_push",
         "parameters": [],
         "requestBody": {
@@ -3636,12 +3778,30 @@
     },
     "/sync/pull": {
       "get": {
-        "description": "Cost fields are removed for roles without cost.view.",
+        "description": "Without `since` the response is the full snapshot (`full: true`). Send the `changeCursor` of an earlier response as `since` to get only products (with units), suppliers, purchase orders and flags that changed after it (`full: false`); stock, batches and users are always complete. Archived products arrive with `deletedAt`. Cost fields are removed for roles without cost.view.",
         "operationId": "SyncController_pull",
-        "parameters": [],
+        "parameters": [
+          {
+            "description": "changeCursor of an earlier pull",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {}
+          }
+        ],
         "responses": {
           "200": {
             "description": "PullResponse"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
           },
           "401": {
             "content": {
@@ -3659,7 +3819,7 @@
             "bearer": []
           }
         ],
-        "summary": "Snapshot of products, stock, batches, conflicts, suppliers and users",
+        "summary": "Snapshot, or only what changed since an earlier pull, of products, stock, batches, conflicts, suppliers and users",
         "tags": [
           "sync"
         ]

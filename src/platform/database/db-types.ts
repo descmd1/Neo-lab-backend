@@ -88,6 +88,8 @@ export interface ProductTable {
   photo_url: string | null;
   created_at: CreatedAt;
   updated_at: Timestamp;
+  /** per-business change counter set by a trigger (migration 0008) */
+  change_seq: Generated<string>;
 }
 
 export interface UnitTable {
@@ -106,6 +108,8 @@ export interface UnitTable {
   created_at: CreatedAt;
   is_default_sale: Generated<boolean>;
   allow_fraction: Generated<boolean>;
+  /** per-business change counter set by a trigger (migration 0008) */
+  change_seq: Generated<string>;
 }
 
 export interface SupplierTable {
@@ -117,6 +121,8 @@ export interface SupplierTable {
   lead_time_days: Generated<number>;
   note: string | null;
   updated_at: Timestamp;
+  /** per-business change counter set by a trigger (migration 0008) */
+  change_seq: Generated<string>;
 }
 
 export interface PurchaseOrderTable {
@@ -129,12 +135,14 @@ export interface PurchaseOrderTable {
   received_at: Date | string | null;
   created_at: Timestamp;
   updated_at: Timestamp;
+  /** per-business change counter set by a trigger (migration 0008) */
+  change_seq: Generated<string>;
 }
 
 export interface SyncConflictTable {
   id: Generated<string>;
   business_id: string;
-  kind: 'negative_stock' | 'product_deleted' | 'out_of_order';
+  kind: 'negative_stock' | 'product_deleted' | 'out_of_order' | 'clock_suspect' | 'unit_mismatch';
   product_id: string;
   event_id: string | null;
   message: string;
@@ -143,6 +151,8 @@ export interface SyncConflictTable {
   resolution: 'accepted' | 'adjusted' | 'voided' | null;
   resolved_by_user_id: string | null;
   resolved_at: Date | string | null;
+  /** per-business change counter set by a trigger (migration 0008) */
+  change_seq: Generated<string>;
 }
 
 export interface MutationReceiptTable {

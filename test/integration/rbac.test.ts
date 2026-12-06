@@ -126,6 +126,9 @@ const EXPECTED_ACCESS: Record<string, AccessRequirement> = {
   // sync API (migration 0005)
   'POST /sync/events': { kind: 'authenticated' },
   'GET /sync/pull': { kind: 'authenticated' },
+  'GET /sync/conflicts': { kind: 'authenticated' },
+  'GET /stock': { kind: 'authenticated' },
+  'GET /stock/:productId/batches': { kind: 'authenticated' },
   'POST /sync/conflicts/:id/resolve': { kind: 'permission', permission: 'stock.adjust' },
   'POST /products': { kind: 'permission', permission: 'catalogue.write' },
   'PATCH /products/:id': { kind: 'permission', permission: 'catalogue.write' },
@@ -170,6 +173,9 @@ const REQUESTS: Record<string, { url: string; body?: unknown }> = {
   'DELETE /staff/invites/:id': { url: `/staff/invites/${sampleId}` },
   'POST /sync/events': { url: '/sync/events', body: { events: [] } },
   'GET /sync/pull': { url: '/sync/pull' },
+  'GET /sync/conflicts': { url: '/sync/conflicts' },
+  'GET /stock': { url: '/stock' },
+  'GET /stock/:productId/batches': { url: `/stock/${sampleId}/batches` },
   'POST /sync/conflicts/:id/resolve': {
     url: `/sync/conflicts/${sampleId}/resolve`,
     body: { action: 'accept' },

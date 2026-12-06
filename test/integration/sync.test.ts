@@ -1,0 +1,668 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { startApi, type Api } from '../support/api.js';
+
+let api: Api;
+beforeAll(async () => {
+  api = await startApi();
+});
+afterAll(async () => {
+  await api.close();
+});
+
+interface Push {
+  accepted: string[];
+  duplicates: string[];
+  rejected: { id: string; code: string; message: string }[];
+}
+interface Flag {
+  id: string;
+  kind: string;
+  productId: string;
+  eventId?: string;
+  status: 'open' | 'resolved';
+  resolution?: string;
+}
+interface Pull {
+  cursor: string;
+  changeCursor: string;
+  full: boolean;
+  products: { id: string; name: string; category: string; deletedAt?: string; units: unknown[] }[];
+  stock: { productId: string; qtyOnHandBase: number; valueMinor?: number }[];
+  batches: { id: string; productId: string; qtyRemainingBase: number; costPerBaseMinor?: number }[];
+  conflicts: Flag[];
+  suppliers: { id: string }[];
+  purchaseOrders: { id: string }[];
+}
+
+const req = (
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+  url: string,
+  token: string,
+  body?: unknown,
+) =>
+  api.app.inject({
+    method,
+    url,
+    remoteAddress: '10.0.0.1',
+    ...(body === undefined ? {} : { payload: body as Record<string, unknown> }),
+    headers: { authorization: `Bearer ${token}` },
+  });
+
+async function ownerQuery<T extends object>(sql: string, params: unknown[] = []): Promise<T[]> {
+  const c = await api.db.ownerClient();
+  try {
+    return (await c.query<T>(sql, params)).rows;
+  } finally {
+    await c.end();
+  }
+}
+
+const hoursFromNow = (h: number) => new Date(Date.now() + h * 3_600_000).toISOString();
+
+interface Shop {
+  owner: string;
+  manager: string;
+  attendant: string;
+  attendantId: string;
+  businessId: string;
+}
+async function shop(): Promise<Shop> {
+  const t = await api.register();
+  const manager = await api.addStaff(t.owner.accessToken, 'manager');
+  const attendant = await api.addStaff(t.owner.accessToken, 'attendant');
+  const me = await req('GET', '/auth/me', attendant.accessToken);
+  const attendantId = me.json<{ user?: { id: string }; id?: string }>();
+  return {
+    owner: t.owner.accessToken,
+    manager: manager.accessToken,
+    attendant: attendant.accessToken,
+    attendantId: attendantId.user?.id ?? attendantId.id ?? '',
+    businessId: t.businessId,
+  };
+}
+
+interface Prod {
+  id: string;
+  kg: string;
+  cup: string;
+}
+async function product(token: string, name = 'Garri', category = ''): Promise<Prod> {
+  const id = randomUUID();
+  const kg = randomUUID();
+  const cup = randomUUID();
+  const res = await req('POST', '/products', token, {
+    id,
+    name,
+    category,
+    reorderLevelBase: 0,
+    isFavourite: false,
+    units: [
+      { id: kg, name: 'kg', factor: 1, isBase: true, isDefaultSale: true, allowFraction: true },
+      {
+        id: cup,
+        name: 'cup',
+        factor: 0.25,
+        isBase: false,
+        isDefaultSale: false,
+        allowFraction: false,
+      },
+    ],
+  });
+  expect(res.statusCode, res.body).toBe(204);
+  return { id, kg, cup };
+}
+
+const stockIn = (p: Prod, qty: number, extra: Record<string, unknown> = {}, at?: string) => ({
+  id: randomUUID(),
+  type: 'stock_in',
+  productId: p.id,
+  occurredAt: at ?? new Date(Date.now() - 60_000).toISOString(),
+  payload: {
+    batchId: randomUUID(),
+    unitId: p.kg,
+    qty,
+    qtyBase: qty,
+    totalCostMinor: qty * 100,
+    ...extra,
+  },
+});
+const sale = (p: Prod, qtyBase: number, at?: string) => ({
+  id: randomUUID(),
+  type: 'sale',
+  productId: p.id,
+  occurredAt: at ?? new Date(Date.now() - 30_000).toISOString(),
+  payload: {
+    unitId: p.kg,
+    qty: qtyBase,
+    qtyBase,
+    unitPriceMinor: 500,
+    totalMinor: qtyBase * 500,
+  },
+});
+
+const push = async (token: string, events: unknown[]): Promise<Push> => {
+  const res = await req('POST', '/sync/events', token, { events });
+  expect(res.statusCode, res.body).toBe(200);
+  return res.json<Push>();
+};
+const pull = async (token: string, since?: string): Promise<Pull> => {
+  const res = await req('GET', `/sync/pull${since === undefined ? '' : `?since=${since}`}`, token);
+  expect(res.statusCode, res.body).toBe(200);
+  return res.json<Pull>();
+};
+const flags = async (token: string, status?: string): Promise<Flag[]> => {
+  const res = await req(
+    'GET',
+    `/sync/conflicts${status === undefined ? '' : `?status=${status}`}`,
+    token,
+  );
+  expect(res.statusCode, res.body).toBe(200);
+  return res.json<Flag[]>();
+};
+
+describe('event ingestion and idempotency', () => {
+  it('accepts events once; sending the same batch again stores nothing new', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const batch = [stockIn(p, 10), sale(p, 3)];
+    const first = await push(s.owner, batch);
+    expect(first.accepted).toHaveLength(2);
+    const again = await push(s.owner, batch);
+    expect(again.accepted).toEqual([]);
+    expect(again.duplicates.sort()).toEqual(batch.map((e) => e.id).sort());
+    const rows = await ownerQuery<{ n: string }>(
+      'SELECT count(*) AS n FROM stock_event WHERE business_id = $1',
+      [s.businessId],
+    );
+    expect(rows[0]?.n).toBe('2');
+  });
+
+  it('allocates a gap-free increasing seq to accepted events, in batch order', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const e = [stockIn(p, 5), stockIn(p, 5), stockIn(p, 5)];
+    await push(s.owner, e);
+    const rows = await ownerQuery<{ id: string; seq: string }>(
+      'SELECT id, seq FROM stock_event WHERE business_id = $1 ORDER BY seq',
+      [s.businessId],
+    );
+    expect(rows.map((r) => r.id)).toEqual(e.map((x) => x.id));
+    expect(rows.map((r) => Number(r.seq))).toEqual([1, 2, 3]);
+  });
+
+  it('refuses the same id with different content, keeps the original and audits it', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const original = sale(p, 2);
+    await push(s.owner, [stockIn(p, 10), original]);
+    const tampered = { ...original, payload: { ...original.payload, qtyBase: 9, qty: 9 } };
+    const res = await push(s.owner, [tampered]);
+    expect(res.accepted).toEqual([]);
+    expect(res.duplicates).toEqual([]);
+    expect(res.rejected).toEqual([
+      expect.objectContaining({ id: original.id, code: 'idempotency_conflict' }),
+    ]);
+    const stored = await ownerQuery<{ payload: { qtyBase: number } }>(
+      'SELECT payload FROM stock_event WHERE id = $1',
+      [original.id],
+    );
+    expect(stored[0]?.payload.qtyBase).toBe(2);
+    const audit = await ownerQuery<{ outcome: string; metadata: { eventId: string } }>(
+      "SELECT outcome, metadata FROM audit_log WHERE action = 'sync.idempotency_conflict' AND business_id = $1",
+      [s.businessId],
+    );
+    expect(audit).toHaveLength(1);
+    expect(audit[0]?.outcome).toBe('denied');
+    expect(audit[0]?.metadata.eventId).toBe(original.id);
+  });
+
+  it('treats the same id with a different timestamp or type as a conflict too', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const e = stockIn(p, 4);
+    await push(s.owner, [e]);
+    const later = await push(s.owner, [{ ...e, occurredAt: new Date().toISOString() }]);
+    expect(later.rejected[0]?.code).toBe('idempotency_conflict');
+  });
+
+  it('handles the same id twice in one batch: the first wins, the second is a duplicate', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const e = stockIn(p, 4);
+    const res = await push(s.owner, [e, e]);
+    expect(res.accepted).toEqual([e.id]);
+    expect(res.duplicates).toEqual([e.id]);
+  });
+
+  it('does not double-store when the same batch is pushed concurrently', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const batch = [stockIn(p, 10), sale(p, 1), sale(p, 2)];
+    const results = await Promise.all(
+      [1, 2, 3, 4].map(() => req('POST', '/sync/events', s.owner, { events: batch })),
+    );
+    for (const r of results) expect(r.statusCode, r.body).toBe(200);
+    const bodies = results.map((r) => r.json<Push>());
+    expect(bodies.reduce((n, b) => n + b.accepted.length, 0)).toBe(3);
+    expect(bodies.reduce((n, b) => n + b.duplicates.length, 0)).toBe(9);
+    const rows = await ownerQuery<{ n: string }>(
+      'SELECT count(*) AS n FROM stock_event WHERE business_id = $1',
+      [s.businessId],
+    );
+    expect(rows[0]?.n).toBe('3');
+  });
+
+  it('rejects an event on its own without losing the others', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const good = stockIn(p, 5);
+    const ghost = { ...stockIn(p, 5), productId: randomUUID() };
+    const res = await push(s.owner, [good, ghost, { nonsense: true }]);
+    expect(res.accepted).toEqual([good.id]);
+    expect(res.rejected.map((r) => r.code).sort()).toEqual(['bad_payload', 'unknown_product']);
+  });
+
+  it('limits a batch to 500 events', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const res = await req('POST', '/sync/events', s.owner, {
+      events: Array.from({ length: 501 }, () => stockIn(p, 1)),
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
+  it('enforces roles per event type and the attendant void window', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    await push(s.owner, [stockIn(p, 20)]);
+    // an attendant records sales but cannot receive stock
+    const denied = await push(s.attendant, [stockIn(p, 1)]);
+    expect(denied.rejected[0]?.code).toBe('forbidden');
+    const own = sale(p, 1);
+    expect((await push(s.attendant, [own])).accepted).toEqual([own.id]);
+    const ownerSale = sale(p, 1);
+    await push(s.owner, [ownerSale]);
+    const voidOf = (saleId: string, at: string) => ({
+      id: randomUUID(),
+      type: 'sale_void',
+      productId: p.id,
+      occurredAt: at,
+      payload: { saleEventId: saleId },
+    });
+    // someone else's sale: refused
+    const other = await push(s.attendant, [voidOf(ownerSale.id, new Date().toISOString())]);
+    expect(other.rejected[0]?.code).toBe('forbidden');
+    // own sale but outside 10 minutes: refused
+    const late = await push(s.attendant, [
+      voidOf(own.id, new Date(Date.parse(own.occurredAt) + 11 * 60_000).toISOString()),
+    ]);
+    expect(late.rejected[0]?.code).toBe('forbidden');
+    // own sale inside the window: accepted
+    const ok = voidOf(own.id, new Date(Date.parse(own.occurredAt) + 2 * 60_000).toISOString());
+    expect((await push(s.attendant, [ok])).accepted).toEqual([ok.id]);
+    // unknown sale
+    const unknown = await push(s.owner, [voidOf(randomUUID(), new Date().toISOString())]);
+    expect(unknown.rejected[0]?.code).toBe('unknown_sale');
+  });
+
+  it('keeps events append-only and tenant-private', async () => {
+    const a = await shop();
+    const b = await shop();
+    const p = await product(a.owner);
+    const e = stockIn(p, 5);
+    await push(a.owner, [e]);
+    const c = await api.db.ownerClient();
+    try {
+      await expect(
+        c.query('UPDATE stock_event SET type = $2 WHERE id = $1', [e.id, 'sale']),
+      ).rejects.toMatchObject({
+        code: 'AF001',
+      });
+      await expect(c.query('DELETE FROM stock_event WHERE id = $1', [e.id])).rejects.toMatchObject({
+        code: 'AF001',
+      });
+    } finally {
+      await c.end();
+    }
+    // another business sees none of it and cannot push for the product
+    expect((await pull(b.owner)).stock).toEqual([]);
+    const foreign = await push(b.owner, [stockIn(p, 5)]);
+    expect(foreign.rejected[0]?.code).toBe('unknown_product');
+    expect((await req('GET', `/stock/${p.id}/batches`, b.owner)).statusCode).toBe(404);
+  });
+});
+
+describe('stock projection', () => {
+  it('allocates sales first-expiry-first-out', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const soon = stockIn(p, 5, { expiryDate: '2030-01-10' });
+    const later = stockIn(p, 5, { expiryDate: '2030-06-10' });
+    await push(s.owner, [later, soon, sale(p, 6)]);
+    const res = await req('GET', `/stock/${p.id}/batches`, s.owner);
+    expect(res.statusCode, res.body).toBe(200);
+    const batches = res.json<Pull['batches']>();
+    const byId = new Map(batches.map((b) => [b.id, b.qtyRemainingBase]));
+    expect(byId.get(later.payload.batchId as string)).toBe(4);
+    expect(byId.has(soon.payload.batchId as string)).toBe(false);
+    const levels = (await req('GET', '/stock', s.owner)).json<Pull['stock']>();
+    expect(levels.find((l) => l.productId === p.id)?.qtyOnHandBase).toBe(4);
+  });
+
+  it('gives the same stock whatever order the events arrive in', async () => {
+    const events = (p: Prod) => [
+      stockIn(p, 10, { expiryDate: '2030-03-01' }, '2030-01-01T08:00:00.000Z'),
+      stockIn(p, 10, { expiryDate: '2030-02-01' }, '2030-01-01T09:00:00.000Z'),
+      sale(p, 12, '2030-01-01T10:00:00.000Z'),
+      sale(p, 3, '2030-01-01T11:00:00.000Z'),
+    ];
+    const run = async (order: number[]) => {
+      const s = await shop();
+      const p = await product(s.owner);
+      const e = events(p);
+      // fix ids so two runs are comparable
+      for (const i of order) await push(s.owner, [e[i]]);
+      const levels = (await req('GET', '/stock', s.owner)).json<Pull['stock']>();
+      const batches = (await req('GET', `/stock/${p.id}/batches`, s.owner)).json<Pull['batches']>();
+      return {
+        onHand: levels.find((l) => l.productId === p.id)?.qtyOnHandBase,
+        remaining: batches.map((b) => b.qtyRemainingBase).sort(),
+      };
+    };
+    const forward = await run([0, 1, 2, 3]);
+    const backward = await run([3, 2, 1, 0]);
+    const mixed = await run([2, 0, 3, 1]);
+    expect(forward).toEqual({ onHand: 5, remaining: [5] });
+    expect(backward).toEqual(forward);
+    expect(mixed).toEqual(forward);
+  });
+
+  it('flags negative stock and clears the flag when stock is received', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    await push(s.owner, [sale(p, 4)]);
+    const open = await flags(s.owner, 'open');
+    expect(open.map((f) => f.kind)).toEqual(['negative_stock']);
+    await push(s.owner, [stockIn(p, 10)]);
+    expect(await flags(s.owner, 'open')).toEqual([]);
+    const resolved = await flags(s.owner, 'resolved');
+    expect(resolved.map((f) => f.kind)).toEqual(['negative_stock']);
+  });
+
+  it('flags an event for a product that was archived', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    expect((await req('DELETE', `/products/${p.id}`, s.owner)).statusCode).toBe(204);
+    const res = await push(s.owner, [stockIn(p, 2)]);
+    expect(res.accepted).toHaveLength(1);
+    expect((await flags(s.owner, 'open')).map((f) => f.kind)).toContain('product_deleted');
+  });
+
+  it('removes cost from stock, batches and pull for an attendant', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    await push(s.owner, [stockIn(p, 10)]);
+    const level = (await req('GET', '/stock', s.attendant)).json<Pull['stock']>();
+    expect(level[0]).not.toHaveProperty('valueMinor');
+    const batches = (await req('GET', `/stock/${p.id}/batches`, s.attendant)).json<
+      Pull['batches']
+    >();
+    expect(batches[0]).not.toHaveProperty('costPerBaseMinor');
+    const pulled = await pull(s.attendant);
+    expect(pulled.batches[0]).not.toHaveProperty('costPerBaseMinor');
+    const ownerLevel = (await req('GET', '/stock', s.owner)).json<Pull['stock']>();
+    expect(ownerLevel[0]?.valueMinor).toBe(1000);
+  });
+});
+
+describe('suspect events are flagged, never changed', () => {
+  it('flags an event more than 24 hours in the future as clock_suspect', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    await push(s.owner, [stockIn(p, 10)]);
+    const future = sale(p, 1, hoursFromNow(30));
+    const near = sale(p, 1, hoursFromNow(2));
+    expect((await push(s.owner, [future, near])).accepted).toHaveLength(2);
+    const f = await flags(s.owner, 'open');
+    expect(f.map((x) => [x.kind, x.eventId])).toEqual([['clock_suspect', future.id]]);
+    const stored = await ownerQuery<{ occurred_at: Date }>(
+      'SELECT occurred_at FROM stock_event WHERE id = $1',
+      [future.id],
+    );
+    expect(stored[0]?.occurred_at.toISOString()).toBe(future.occurredAt);
+  });
+
+  it("flags a unit that is not the product's and a base quantity that does not add up", async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    await push(s.owner, [stockIn(p, 20)]);
+    const foreignUnit = { ...sale(p, 1), payload: { ...sale(p, 1).payload, unitId: randomUUID() } };
+    const badMath = {
+      ...sale(p, 1),
+      payload: { unitId: p.cup, qty: 4, qtyBase: 2, unitPriceMinor: 100, totalMinor: 400 },
+    };
+    const goodMath = {
+      ...sale(p, 1),
+      payload: { unitId: p.cup, qty: 4, qtyBase: 1, unitPriceMinor: 100, totalMinor: 400 },
+    };
+    const res = await push(s.owner, [foreignUnit, badMath, goodMath]);
+    expect(res.accepted).toHaveLength(3);
+    const f = (await flags(s.owner, 'open')).filter((x) => x.kind === 'unit_mismatch');
+    expect(f.map((x) => x.eventId).sort()).toEqual([foreignUnit.id, badMath.id].sort());
+  });
+});
+
+describe('conflict listing and resolution', () => {
+  it('lists newest first and filters by status; rejects a bad status', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    await push(s.owner, [sale(p, 1)]);
+    expect((await flags(s.owner)).length).toBe(1);
+    expect((await flags(s.owner, 'resolved')).length).toBe(0);
+    expect((await req('GET', '/sync/conflicts?status=bogus', s.owner)).statusCode).toBe(400);
+    expect((await flags(s.attendant, 'open')).length).toBe(1);
+  });
+
+  it('resolves once; the same decision again is a no-op, a different one is 409', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const s1 = sale(p, 2);
+    await push(s.owner, [s1]);
+    const [flag] = await flags(s.owner, 'open');
+    const url = `/sync/conflicts/${flag?.id}/resolve`;
+    const first = await req('POST', url, s.owner, { action: 'accept' });
+    expect(first.statusCode, first.body).toBe(200);
+    expect(first.json<Flag>().resolution).toBe('accepted');
+    const eventsBefore = await ownerQuery<{ n: string }>(
+      'SELECT count(*) AS n FROM stock_event WHERE business_id = $1',
+      [s.businessId],
+    );
+    const same = await req('POST', url, s.owner, { action: 'accept' });
+    expect(same.statusCode).toBe(200);
+    const different = await req('POST', url, s.owner, { action: 'void' });
+    expect(different.statusCode).toBe(409);
+    expect(different.json<{ code: string }>().code).toBe('conflict');
+    const eventsAfter = await ownerQuery<{ n: string }>(
+      'SELECT count(*) AS n FROM stock_event WHERE business_id = $1',
+      [s.businessId],
+    );
+    expect(eventsAfter).toEqual(eventsBefore);
+  });
+
+  it('voids the sale and adjusts the count by appending events', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const s1 = sale(p, 2);
+    await push(s.owner, [s1]);
+    const [flag] = await flags(s.owner, 'open');
+    const voided = await req('POST', `/sync/conflicts/${flag?.id}/resolve`, s.owner, {
+      action: 'void',
+    });
+    expect(voided.statusCode, voided.body).toBe(200);
+    expect(voided.json<Flag>().resolution).toBe('voided');
+    const levels = (await req('GET', '/stock', s.owner)).json<Pull['stock']>();
+    expect(levels.find((l) => l.productId === p.id)?.qtyOnHandBase).toBe(0);
+    const rows = await ownerQuery<{ type: string }>(
+      'SELECT type FROM stock_event WHERE business_id = $1 ORDER BY seq',
+      [s.businessId],
+    );
+    expect(rows.map((r) => r.type)).toEqual(['sale', 'sale_void']);
+
+    const q = await product(s.owner, 'Beans');
+    await push(s.owner, [sale(q, 1)]);
+    const next = (await flags(s.owner, 'open'))[0];
+    const adjusted = await req('POST', `/sync/conflicts/${next?.id}/resolve`, s.owner, {
+      action: 'adjust',
+      qtyBase: 7,
+    });
+    expect(adjusted.statusCode, adjusted.body).toBe(200);
+    const after = (await req('GET', '/stock', s.owner)).json<Pull['stock']>();
+    expect(after.find((l) => l.productId === q.id)?.qtyOnHandBase).toBe(7);
+  });
+
+  it('needs stock.adjust and a real flag', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    await push(s.owner, [sale(p, 1)]);
+    const [flag] = await flags(s.owner, 'open');
+    const a = await req('POST', `/sync/conflicts/${flag?.id}/resolve`, s.attendant, {
+      action: 'accept',
+    });
+    expect(a.statusCode).toBe(403);
+    const missing = await req('POST', `/sync/conflicts/${randomUUID()}/resolve`, s.owner, {
+      action: 'accept',
+    });
+    expect(missing.statusCode).toBe(404);
+  });
+});
+
+describe('pull synchronisation', () => {
+  it('returns a full snapshot without since, and nothing new when nothing changed', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    await push(s.owner, [stockIn(p, 5)]);
+    const full = await pull(s.owner);
+    expect(full.full).toBe(true);
+    expect(full.products.map((x) => x.id)).toEqual([p.id]);
+    const none = await pull(s.owner, full.changeCursor);
+    expect(none.full).toBe(false);
+    expect(none.products).toEqual([]);
+    expect(none.suppliers).toEqual([]);
+    expect(none.conflicts).toEqual([]);
+    // stock and batches are always complete
+    expect(none.stock).toHaveLength(1);
+    expect(none.batches).toHaveLength(1);
+    expect(BigInt(none.changeCursor)).toBeGreaterThanOrEqual(BigInt(full.changeCursor));
+  });
+
+  it('returns only products, units, suppliers, orders and flags that changed', async () => {
+    const s = await shop();
+    const a = await product(s.owner, 'Garri');
+    const b = await product(s.owner, 'Beans');
+    const base = await pull(s.owner);
+
+    // edit one product
+    expect(
+      (await req('PATCH', `/products/${a.id}`, s.owner, { name: 'Garri Ijebu' })).statusCode,
+    ).toBe(204);
+    const d1 = await pull(s.owner, base.changeCursor);
+    expect(d1.full).toBe(false);
+    expect(d1.products.map((x) => x.id)).toEqual([a.id]);
+    expect(d1.products[0]?.units).toHaveLength(2);
+
+    // change a unit of the other one: its product comes back
+    const units = [
+      { id: b.kg, name: 'kg', factor: 1, isBase: true, isDefaultSale: true, allowFraction: true },
+      {
+        id: b.cup,
+        name: 'cup',
+        factor: 0.25,
+        isBase: false,
+        isDefaultSale: false,
+        allowFraction: false,
+        sellPriceMinor: 700,
+      },
+    ];
+    expect((await req('PUT', `/products/${b.id}/units`, s.owner, units)).statusCode).toBe(204);
+    const d2 = await pull(s.owner, d1.changeCursor);
+    expect(d2.products.map((x) => x.id)).toEqual([b.id]);
+
+    // a supplier and a flag
+    const supplierId = randomUUID();
+    expect(
+      (
+        await req('PUT', `/suppliers/${supplierId}`, s.owner, {
+          id: supplierId,
+          name: 'Mama Ade',
+          leadTimeDays: 2,
+        })
+      ).statusCode,
+    ).toBeLessThan(300);
+    await push(s.owner, [sale(a, 1)]);
+    const d3 = await pull(s.owner, d2.changeCursor);
+    expect(d3.suppliers.map((x) => x.id)).toEqual([supplierId]);
+    expect(d3.conflicts.map((x) => x.kind)).toEqual(['negative_stock']);
+    expect(d3.products).toEqual([]);
+
+    // a delta from the start is the same as a full pull
+    const fromZero = await pull(s.owner, '0');
+    expect(fromZero.full).toBe(true);
+    expect(fromZero.products.map((x) => x.id).sort()).toEqual([a.id, b.id].sort());
+  });
+
+  it("delivers an archived product as a tombstone, and a renamed category's products", async () => {
+    const s = await shop();
+    const cat = await req('POST', '/categories', s.owner, { name: 'Grains' });
+    expect(cat.statusCode, cat.body).toBeLessThan(300);
+    const catId = cat.json<{ id: string }>().id;
+    const p = await product(s.owner, 'Rice', 'Grains');
+    const other = await product(s.owner, 'Salt', '');
+    const base = await pull(s.owner);
+
+    expect(
+      (await req('PATCH', `/categories/${catId}`, s.owner, { name: 'Cereals' })).statusCode,
+    ).toBeLessThan(300);
+    const renamed = await pull(s.owner, base.changeCursor);
+    expect(renamed.products.map((x) => [x.id, x.category])).toEqual([[p.id, 'Cereals']]);
+
+    expect((await req('DELETE', `/products/${other.id}`, s.owner)).statusCode).toBe(204);
+    const gone = await pull(s.owner, renamed.changeCursor);
+    expect(gone.products.map((x) => x.id)).toEqual([other.id]);
+    expect(gone.products[0]?.deletedAt).toBeTruthy();
+  });
+
+  it('validates since, keeps the old numeric cursor, and hides cost from attendants', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    await push(s.owner, [stockIn(p, 5)]);
+    for (const bad of ['-1', 'abc', '1.5', '12345678901234567890']) {
+      expect((await req('GET', `/sync/pull?since=${bad}`, s.owner)).statusCode, bad).toBe(400);
+    }
+    expect((await req('GET', '/sync/pull?foo=1', s.owner)).statusCode).toBe(400);
+    const a = await pull(s.owner);
+    expect(a.cursor).toBe('1');
+    await push(s.owner, [stockIn(p, 5)]);
+    expect((await pull(s.owner)).cursor).toBe('2');
+    const att = await pull(s.attendant, a.changeCursor);
+    expect(JSON.stringify(att)).not.toContain('costPerBaseMinor');
+    expect(JSON.stringify(att)).not.toContain('valueMinor');
+  });
+
+  it('never skips a change that commits after the cursor was read', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const first = await pull(s.owner);
+    // pulls and edits interleaved: every edit shows up in exactly the next pull at or after it
+    let cursor = first.changeCursor;
+    const seen = new Set<string>();
+    for (let i = 0; i < 5; i++) {
+      await req('PATCH', `/products/${p.id}`, s.owner, { name: `Garri ${i}` });
+      const d = await pull(s.owner, cursor);
+      expect(d.products.map((x) => x.name)).toEqual([`Garri ${i}`]);
+      seen.add(d.changeCursor);
+      cursor = d.changeCursor;
+    }
+    expect(seen.size).toBe(5);
+  });
+});

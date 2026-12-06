@@ -1,8 +1,10 @@
 import { Module } from '@nestjs/common';
+import { AuthModule } from '../auth/auth.module.js';
 import {
   CatalogueController,
   ProductsController,
   ReportsController,
+  StockController,
   SuppliersController,
   SyncController,
 } from './inventory.controller.js';
@@ -13,12 +15,14 @@ import { InventoryService } from './inventory.service.js';
  * conflicts, catalogue/supplier mutations, alerts, reports and CSV exports.
  */
 @Module({
+  imports: [AuthModule],
   controllers: [
     SyncController,
     ProductsController,
     SuppliersController,
     CatalogueController,
     ReportsController,
+    StockController,
   ],
   providers: [InventoryService],
   exports: [InventoryService],

@@ -132,7 +132,8 @@ export interface PushEventsResponse {
   rejected: { id: string; code: string; message: string }[];
 }
 
-export type ConflictKind = 'negative_stock' | 'product_deleted' | 'out_of_order';
+export type ConflictKind =
+  'negative_stock' | 'product_deleted' | 'out_of_order' | 'clock_suspect' | 'unit_mismatch';
 
 export interface Conflict {
   id: string;
@@ -177,7 +178,13 @@ export interface PurchaseOrder {
 }
 
 export interface PullResponse {
+  /** the business's event sequence (unchanged meaning) */
   cursor: string;
+  /**
+   * Send this back as `?since=` to get only what changed (D-058). Taken before anything else is
+   * read, so a change committed while the pull runs is returned again next time, never skipped.
+   */
+  changeCursor: string;
   serverTime: ISODateTime;
   full: boolean;
   products: ProductWithUnits[];
