@@ -49,6 +49,12 @@ describe('stripCostFields', () => {
     expect(stripCostFields({ at: d })).toEqual({ at: d });
   });
 
+  it('passes binary bodies (product photos) through as the same bytes', () => {
+    const photo = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]);
+    expect(stripCostFields(photo)).toBe(photo);
+    expect(stripCostFields({ photo })).toEqual({ photo });
+  });
+
   it('does not mutate its input', () => {
     const body = { costMinor: 1, inner: { totalCostMinor: 2, x: 1 } };
     const copy = structuredClone(body);

@@ -42,6 +42,8 @@ const MAX_DEPTH = 32;
 /** Returns a copy of `value` without any cost field, at any depth. Dates and primitives pass. */
 export function stripCostFields(value: unknown, depth = 0): unknown {
   if (depth > MAX_DEPTH) return value;
+  // binary bodies (product photos) are data, not an object to walk
+  if (value instanceof Uint8Array) return value;
   if (Array.isArray(value)) return value.map((v) => stripCostFields(v, depth + 1));
   if (value !== null && typeof value === 'object' && !(value instanceof Date)) {
     const out: Record<string, unknown> = {};

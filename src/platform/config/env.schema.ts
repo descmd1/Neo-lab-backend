@@ -39,6 +39,10 @@ const baseSchema = z.object({
     .transform((v) => v === 'true'),
   ENABLE_API_DOCS: z.enum(['true', 'false']).optional(),
   MIGRATIONS_DIR: z.string().min(1).optional(),
+  // product photos (D-016): 'local' = files under MEDIA_LOCAL_DIR, 'none' = photo endpoints answer 503
+  MEDIA_STORAGE: z.enum(['local', 'none']).optional(),
+  MEDIA_LOCAL_DIR: z.string().min(1).optional(),
+  MEDIA_MAX_BYTES: intFromString(1024, 5 * 1024 * 1024).default(2 * 1024 * 1024),
   // --- authentication (D-011 / D-030) ---
   AUTH_JWT_SECRET: z.string().optional(),
   AUTH_ACCESS_TOKEN_TTL_SECONDS: intFromString(30, 3600).default(900),
@@ -75,7 +79,15 @@ export interface AppConfig {
   trustProxy: boolean;
   apiDocsEnabled: boolean;
   migrationsDir: string | undefined;
+  media: MediaConfig;
   auth: AuthConfig;
+}
+
+export interface MediaConfig {
+  storage: 'local' | 'none';
+  /** directory for the local adapter (set when storage is 'local') */
+  localDir: string | undefined;
+  maxBytes: number;
 }
 
 export interface AuthConfig {
@@ -184,6 +196,10 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
       'AUTH_MAX_FAILED_LOGINS_PER_ACCOUNT: must not be lower than AUTH_MAX_FAILED_LOGINS',
     );
   }
+  const mediaStorage = e.MEDIA_STORAGE ?? (productionLike ? 'none' : 'local');
+  if (mediaStorage === 'local' && productionLike && e.MEDIA_LOCAL_DIR === undefined) {
+    problems.push('MEDIA_LOCAL_DIR: required in staging and production when MEDIA_STORAGE=local');
+  }
   if (problems.length > 0) throw new ConfigError(problems);
 
   return {
@@ -206,6 +222,11 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
     apiDocsEnabled:
       e.ENABLE_API_DOCS === undefined ? !productionLike : e.ENABLE_API_DOCS === 'true',
     migrationsDir: e.MIGRATIONS_DIR,
+    media: {
+      storage: mediaStorage,
+      localDir: mediaStorage === 'local' ? (e.MEDIA_LOCAL_DIR ?? './var/media') : undefined,
+      maxBytes: e.MEDIA_MAX_BYTES,
+    },
     auth: {
       jwtSecret:
         e.AUTH_JWT_SECRET !== undefined && e.AUTH_JWT_SECRET.length > 0

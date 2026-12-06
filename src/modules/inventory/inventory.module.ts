@@ -21,5 +21,6 @@ import { InventoryService } from './inventory.service.js';
     ReportsController,
   ],
   providers: [InventoryService],
+  exports: [InventoryService],
 })
 export class InventoryModule {}

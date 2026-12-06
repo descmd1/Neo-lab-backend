@@ -231,4 +231,33 @@ describe('authentication settings', () => {
       problems({ ...DEV, AUTH_REFRESH_TOKEN_TTL_DAYS: '60', AUTH_SESSION_MAX_DAYS: '30' }),
     ).toEqual([expect.stringContaining('AUTH_SESSION_MAX_DAYS')]);
   });
+
+  it('stores product photos on local disk in development and turns them off in production by default', () => {
+    expect(parseConfig(DEV).media).toEqual({
+      storage: 'local',
+      localDir: './var/media',
+      maxBytes: 2 * 1024 * 1024,
+    });
+    expect(parseConfig(PROD).media).toEqual({
+      storage: 'none',
+      localDir: undefined,
+      maxBytes: 2 * 1024 * 1024,
+    });
+  });
+
+  it('needs an explicit directory for local photo storage in production, and bounds the photo size', () => {
+    expect(problems({ ...PROD, MEDIA_STORAGE: 'local' })).toEqual([
+      expect.stringContaining('MEDIA_LOCAL_DIR'),
+    ]);
+    expect(
+      parseConfig({ ...PROD, MEDIA_STORAGE: 'local', MEDIA_LOCAL_DIR: '/data/media' }).media,
+    ).toMatchObject({ storage: 'local', localDir: '/data/media' });
+    expect(problems({ ...DEV, MEDIA_STORAGE: 's3' })).toEqual([
+      expect.stringContaining('MEDIA_STORAGE'),
+    ]);
+    for (const bytes of ['10', String(6 * 1024 * 1024), 'lots'])
+      expect(problems({ ...DEV, MEDIA_MAX_BYTES: bytes })).toEqual([
+        expect.stringContaining('MEDIA_MAX_BYTES'),
+      ]);
+  });
 });

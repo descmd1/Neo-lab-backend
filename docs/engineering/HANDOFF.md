@@ -1,6 +1,38 @@
 # Handoff
 
-Last updated: 2026-12-06 · Phase: **Prompt 3 close-out** · State: **merge of `origin/main` into `staging` verified locally and on GitHub Actions; Prompt 4 not started; awaiting your review**
+Last updated: 2026-12-06 · Phase: **Prompt 4: product catalogue (BE-07, BE-08, BE-09)** · State: **implemented and verified locally; awaiting your review; Prompt 5 not started**
+
+## Prompt 4 status (2026-12-06)
+
+**Delivered** (details and the decisions I assumed are D-047 to D-053 in DECISION_LOG):
+
+- `GET /products` with search (`q`: name, SKU, barcode, any letter case), `categoryId`, `archived=exclude|include|only`, keyset paging; `GET /products/:id` (archived stay readable); `POST /products/:id/restore`; optional `barcode` on the existing product create/edit routes.
+- Categories: `GET/POST /categories`, `PATCH/DELETE /categories/:id` (delete refused while any product, archived or not, uses it).
+- Seeded catalogue: `GET /catalogue` (search, category, `alreadyAdded`), `POST /products/from-catalogue` (up to 100, all or nothing, safe to repeat).
+- Units: `GET /products/:id/units`, `GET /products/:id/convert` (exact decimal arithmetic; 50 kg bag to cups and back tested).
+- Photos: storage port with local-disk and memory adapters, `PUT/GET/DELETE /products/:id/photo`, content checked by its bytes, size limit, tenant-scoped keys. **No S3 adapter** (no provider chosen, D-016/D-018).
+- OpenAPI and the TypeScript client regenerated. **No new migration** (`barcode` and `photo_key` already existed), no new dependency. New settings: `MEDIA_STORAGE`, `MEDIA_LOCAL_DIR`, `MEDIA_MAX_BYTES` (`.env.example`, env tests).
+- Unchanged: Prompt 3 (auth, roles, two-person recovery, mandatory email binding), the sync/event code from `main`, D-013 and D-018 (open, unbuilt).
+
+**Needs your decision** (D-053): unit edits in place on units that events reference; where photos live in staging (provider); whether the PWA should read quantities as strings. **Notes to the frontend owner:** new read routes mirror the existing contract; photos are fetched from `GET /products/:id/photo` with the bearer token (sync pull does not carry them).
+
+### Verification (this machine, 2026-12-06, Git Bash, pnpm 9.15.9, PostgreSQL 17 in Docker)
+
+| Command                                                              | Result                                                                       |
+| -------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm build`     | all exit 0                                                                   |
+| `node dist/scripts/generate-openapi.js --check`, `pnpm client:check` | both up to date (after regeneration)                                         |
+| `pnpm test:unit`                                                     | **22 files, 414 tests passed** (was 400)                                     |
+| `pnpm test:integration`                                              | **15 files, 564 tests passed** (was 485); 0 leftover `afro_test_*` databases |
+| `migrate up / down 6 / up / status` on an empty database             | six applied, six reverted, six re-applied; no new migration in this phase    |
+| `docker build -t afro-inventory-backend:local .`                     | exit 0                                                                       |
+| `gitleaks dir` (Docker image)                                        | no leaks found                                                               |
+
+Tests added: `test/integration/catalogue.test.ts` (23: search and ranking, wildcards, paging, 1,500-product timing, archive and restore, barcode, categories, catalogue and bulk add including atomic rollback, conversion both ways, photo upload/replace/remove/refusals/limits/legacy/503, role matrix, tenant isolation with two businesses), `src/modules/catalogue/catalogue.test.ts` (11: decimal maths, photo signatures, cursor, LIKE escaping, storage adapters and path-traversal keys), 2 config tests, 1 redaction test, 15 route rows in `rbac.test.ts` (every new route x every role), OpenAPI route lists. Mutation checks by hand (broken, confirmed to fail, restored): photo type not matched to its bytes (caught by 1 integration test); LIKE escaping removed (caught by 1 integration and 1 unit test). The 1,500-product timing test measures wall-clock and could fail on a very busy machine.
+
+**Machine note:** this computer's C: drive is nearly full (about 1 GB free); a full disk was the cause of one earlier unit failure. Free space for reliable local runs.
+
+## Earlier phases (Prompt 3 and its close-out, kept for reference)
 
 ## Prompt 3 close-out record (2026-12-06)
 

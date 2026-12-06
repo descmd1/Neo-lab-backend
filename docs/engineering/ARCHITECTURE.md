@@ -206,3 +206,13 @@ Adds `registration_invite`, `operator_audit` (append-only trigger, RLS on with n
 ### Migration 0006
 
 Adds `operator_account` (public keys; never edited, deleted or re-enabled), `operator_request` (two-person requests with their signatures and decision), identity and signature columns on `operator_audit`, `password_reset.operator_request_id` with the approval trigger, and makes `registration_invite.bound_email` and the issuing operator mandatory (constraints `NOT VALID` so legacy history stays; open unbound codes and single-operator reset codes are withdrawn). The down migration reverses it.
+
+## 8. Product catalogue (Prompt 4, D-047 to D-053)
+
+**Module `catalogue`** (`src/modules/catalogue`) depends on `inventory` (it reuses `InventoryService.insertProduct` so bulk add and single create share one code path) and on the platform. It adds reads, categories, bulk add, conversion and photos; product writes and unit replacement remain in `inventory` because the PWA contract lives there.
+
+- **Tenant path:** every query runs inside `Database.withBusiness`, so RLS scopes it; there is no `business_id` taken from a request. A product id from another business is "not found". Storage keys begin with the business id and are built by the server from the authenticated context.
+- **Search:** `lower(...) LIKE` over name, SKU and barcode with escaped wildcards; keyset paging on (rank, lower(name), id) with an opaque, validated cursor.
+- **Conversion:** `domain/convert.ts`, integers scaled by 10^6, half-up, no floats (D-004).
+- **Photos:** `ObjectStorage` port (`storage/object-storage.ts`), `LocalDiskStorage` (keys restricted to a safe pattern, resolved path must stay under the root, write-then-rename), `MemoryStorage`, `DisabledStorage` (503). A Fastify content-type parser for `image/jpeg|png|webp` has its own limit (`MEDIA_MAX_BYTES`); the bytes are checked against the declared type before anything is stored; the row stores only the key.
+- **Response filter:** binary bodies pass through the attendant cost-redaction interceptor unchanged.

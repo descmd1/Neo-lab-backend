@@ -736,27 +736,43 @@ export class InventoryService {
     input: ProductCreateInput & { id: string },
   ): Promise<void> {
     await this.mutate(auth, key, 'product.create', async (trx) => {
-      const exists = await trx
-        .selectFrom('product')
-        .select('id')
-        .where('id', '=', input.id)
-        .executeTakeFirst();
-      if (exists !== undefined) return; // same id twice = same product
-      await trx
-        .insertInto('product')
-        .values({
-          id: input.id,
-          business_id: auth.businessId,
-          category_id: await this.categoryId(trx, auth.businessId, input.category),
-          name: input.name,
-          sku: input.sku === undefined || input.sku === null || input.sku === '' ? null : input.sku,
-          reorder_level: input.reorderLevelBase,
-          is_favourite: input.isFavourite,
-          photo_url: input.photoUrl ?? null,
-        })
-        .execute();
-      await this.replaceUnits(trx, auth.businessId, input.id, input.units);
+      await this.insertProduct(trx, auth.businessId, input);
     });
+  }
+
+  /**
+   * Inserts a product and its units inside the caller's transaction. The same id twice is the same
+   * product: nothing happens and false is returned. Also used by the bulk add from the catalogue.
+   */
+  async insertProduct(
+    trx: Tx,
+    businessId: string,
+    input: ProductCreateInput & { id: string },
+  ): Promise<boolean> {
+    const exists = await trx
+      .selectFrom('product')
+      .select('id')
+      .where('id', '=', input.id)
+      .executeTakeFirst();
+    if (exists !== undefined) return false;
+    const blank = (v: string | null | undefined): string | null =>
+      v === undefined || v === null || v === '' ? null : v;
+    await trx
+      .insertInto('product')
+      .values({
+        id: input.id,
+        business_id: businessId,
+        category_id: await this.categoryId(trx, businessId, input.category),
+        name: input.name,
+        sku: blank(input.sku),
+        barcode: blank(input.barcode),
+        reorder_level: input.reorderLevelBase,
+        is_favourite: input.isFavourite,
+        photo_url: input.photoUrl ?? null,
+      })
+      .execute();
+    await this.replaceUnits(trx, businessId, input.id, input.units);
+    return true;
   }
 
   async updateProduct(
@@ -773,6 +789,8 @@ export class InventoryService {
         set.category_id = await this.categoryId(trx, auth.businessId, patch.category);
       if (patch.sku !== undefined)
         set.sku = patch.sku === null || patch.sku === '' ? null : patch.sku;
+      if (patch.barcode !== undefined)
+        set.barcode = patch.barcode === null || patch.barcode === '' ? null : patch.barcode;
       if (patch.reorderLevelBase !== undefined) set.reorder_level = patch.reorderLevelBase;
       if (patch.isFavourite !== undefined) set.is_favourite = patch.isFavourite;
       if (patch.photoUrl !== undefined)

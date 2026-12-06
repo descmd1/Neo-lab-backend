@@ -142,6 +142,7 @@ const productFields = {
   name: z.string().trim().min(1).max(200),
   category: z.string().trim().max(100),
   sku: z.string().trim().max(64).optional().nullable(),
+  barcode: z.string().trim().max(64).optional().nullable(),
   reorderLevelBase: qty,
   isFavourite: z.boolean(),
   photoUrl: z.string().max(400_000).optional().nullable(),

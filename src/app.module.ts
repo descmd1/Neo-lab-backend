@@ -1,5 +1,6 @@
 import { Global, Module, type DynamicModule } from '@nestjs/common';
 import { AuthModule } from './modules/auth/auth.module.js';
+import { CatalogueModule } from './modules/catalogue/catalogue.module.js';
 import { InventoryModule } from './modules/inventory/inventory.module.js';
 import { TenancyModule } from './modules/tenancy/tenancy.module.js';
 import { CLOCK, systemClock, type Clock } from './platform/clock.js';
@@ -42,6 +43,7 @@ export class AppModule {
         AuthModule,
         TenancyModule,
         InventoryModule,
+        CatalogueModule,
       ],
     };
   }

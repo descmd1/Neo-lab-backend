@@ -55,6 +55,14 @@ export async function createApp(
   });
 
   const fastify = adapter.getInstance();
+  // product photos arrive as the raw image; their own size limit (MEDIA_MAX_BYTES) applies
+  fastify.addContentTypeParser(
+    ['image/jpeg', 'image/png', 'image/webp'],
+    { parseAs: 'buffer', bodyLimit: config.media.maxBytes },
+    (_req, body, done) => {
+      done(null, body);
+    },
+  );
   fastify.addHook('onRequest', (req, reply, done) => {
     void reply.header(REQUEST_ID_HEADER, req.id);
     // every log line written while this request is in flight carries its correlation id
