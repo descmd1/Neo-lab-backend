@@ -189,3 +189,63 @@ describe('storage adapters', () => {
     await expect(off.delete()).rejects.toMatchObject({ status: 503 });
   });
 });
+
+/**
+ * What every ObjectStorage adapter must do (D-052, D-056). The S3-compatible adapter, when a
+ * provider is approved, has to pass this same suite before it can be selected.
+ */
+describe.each([
+  ['memory', () => Promise.resolve({ store: new MemoryStorage(), done: () => Promise.resolve() })],
+  [
+    'local disk',
+    async () => {
+      const dir = await mkdtemp(path.join(os.tmpdir(), 'afro-contract-'));
+      return {
+        store: new LocalDiskStorage(dir),
+        done: () => rm(dir, { recursive: true, force: true }),
+      };
+    },
+  ],
+] as const)('ObjectStorage contract: %s adapter', (_name, make) => {
+  it('returns exactly the bytes it was given, with the type implied by the key', async () => {
+    const { store, done } = await make();
+    try {
+      const bytes = Buffer.from(Array.from({ length: 256 }, (_, i) => i)); // every byte value
+      await store.put('b/products/p/one.webp', bytes, 'image/webp');
+      const got = await store.get('b/products/p/one.webp');
+      expect(got?.data.equals(bytes)).toBe(true);
+      expect(got?.contentType).toBe('image/webp');
+    } finally {
+      await done();
+    }
+  });
+
+  it('answers undefined for a missing key, replaces on a second put, and deletes idempotently', async () => {
+    const { store, done } = await make();
+    try {
+      expect(await store.get('b/products/p/none.jpg')).toBeUndefined();
+      await store.put('b/products/p/a.jpg', Buffer.from('first'), 'image/jpeg');
+      await store.put('b/products/p/a.jpg', Buffer.from('second'), 'image/jpeg');
+      expect((await store.get('b/products/p/a.jpg'))?.data.toString()).toBe('second');
+      await store.delete('b/products/p/a.jpg');
+      await store.delete('b/products/p/a.jpg');
+      expect(await store.get('b/products/p/a.jpg')).toBeUndefined();
+    } finally {
+      await done();
+    }
+  });
+
+  it('keeps keys apart: one business key never reads another', async () => {
+    const { store, done } = await make();
+    try {
+      await store.put('biz-a/products/p/x.png', Buffer.from('A'), 'image/png');
+      await store.put('biz-b/products/p/x.png', Buffer.from('B'), 'image/png');
+      expect((await store.get('biz-a/products/p/x.png'))?.data.toString()).toBe('A');
+      expect((await store.get('biz-b/products/p/x.png'))?.data.toString()).toBe('B');
+      await store.delete('biz-a/products/p/x.png');
+      expect((await store.get('biz-b/products/p/x.png'))?.data.toString()).toBe('B');
+    } finally {
+      await done();
+    }
+  });
+});

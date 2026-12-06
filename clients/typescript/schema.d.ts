@@ -265,7 +265,7 @@ export interface paths {
     };
     /**
      * List and search products
-     * @description Ordered by name (exact matches first when `q` is given). `q` matches name, SKU and barcode, ignoring letter case. Archived products are hidden unless `archived` is `include` or `only`. Page with `cursor` from the previous response.
+     * @description Ordered by name (exact matches first when `q` is given). `q` matches name, SKU and barcode, ignoring letter case. Archived products are hidden unless `archived` is `include` or `only`. Page with `cursor` from the previous response. Quantities and factors (`reorderLevelBase`, `units[].factor`) are exact decimal strings, e.g. "0.25"; prices are integers in minor units. (The sync API keeps its older numeric contract.)
      */
     readonly get: operations['ProductCatalogueController_list'];
     readonly put?: never;
@@ -384,7 +384,7 @@ export interface paths {
     readonly put?: never;
     /**
      * Add several products from the seeded catalogue in one request
-     * @description All or nothing. Each item carries a client-generated product `id`, so repeating the request changes nothing (`status: exists`). A product whose name is already in use is skipped with `status: duplicate_name`.
+     * @description All or nothing. Each item carries a client-generated product `id`, so repeating the request changes nothing (`status: exists`). A product whose name is already in use is skipped with `status: duplicate_name`. `reorderLevelBase` is an exact decimal string (a JSON number is refused).
      */
     readonly post: operations['ProductCatalogueController_fromCatalogue'];
     readonly delete?: never;
@@ -2354,7 +2354,7 @@ export interface operations {
     };
     readonly requestBody?: never;
     readonly responses: {
-      /** @description Unit[] */
+      /** @description Unit[] (factor is an exact decimal string) */
       readonly 200: {
         headers: {
           readonly [name: string]: unknown;

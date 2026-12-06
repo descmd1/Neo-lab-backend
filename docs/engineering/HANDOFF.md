@@ -1,6 +1,13 @@
 # Handoff
 
-Last updated: 2026-12-06 · Phase: **Prompt 4: product catalogue (BE-07, BE-08, BE-09)** · State: **implemented and verified locally; awaiting your review; Prompt 5 not started**
+Last updated: 2026-12-06 · Phase: **D-053 decisions implemented (D-054, D-055, D-056)**, then Prompt 5 · State: see the sections below
+
+## D-053 decisions implemented (2026-12-06)
+
+1. **Used units are frozen (D-054):** 409 `unit_in_use` on a changed factor or base flag of a unit that stock events use; a new unit record is required; old units keep their factor. New migration `0007_unit_immutability` (trigger + index). PWA owner: handle that 409 on sync.
+2. **Photo storage (D-056):** abstraction kept; no provider, region, bucket or credentials invented; only `local`/`none` accepted; shared adapter contract test added. Production presigned upload stays deferred.
+3. **Decimal strings (D-055):** new contracts only; the sync API and PWA product routes keep numbers (pinned by a test).
+   OpenAPI and the client were regenerated (the text of the descriptions changed; the new routes document their bodies in prose).
 
 ## Prompt 4 status (2026-12-06)
 

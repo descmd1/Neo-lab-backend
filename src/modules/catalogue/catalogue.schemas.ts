@@ -2,6 +2,11 @@ import { z } from 'zod';
 
 const uuid = z.guid();
 
+/** Quantities on new contracts are exact decimal strings, never JSON numbers (D-055). */
+export const decimalString = z
+  .string()
+  .regex(/^\d{1,14}(\.\d{1,6})?$/, 'a decimal string with at most 6 places, e.g. "2.5"');
+
 /** Query string of GET /products. Unknown parameters are refused. */
 export const productListQuerySchema = z
   .object({
@@ -17,7 +22,7 @@ export type ProductListQuery = z.output<typeof productListQuerySchema>;
 /** Query string of GET /products/:id/convert; quantities are decimal strings, never floats. */
 export const convertQuerySchema = z
   .object({
-    qty: z.string().regex(/^\d{1,14}(\.\d{1,6})?$/, 'a decimal number with at most 6 places'),
+    qty: decimalString,
     from: z.string().trim().min(1).max(100),
     to: z.string().trim().min(1).max(100),
   })
@@ -47,7 +52,8 @@ const bulkItem = z
     category: z.string().trim().min(1).max(100).optional(),
     sku: z.string().trim().min(1).max(64).optional(),
     barcode: z.string().trim().min(1).max(64).optional(),
-    reorderLevelBase: z.number().min(0).max(1e12).default(0),
+    /** exact decimal string in the base unit (D-055), at most 6 places */
+    reorderLevelBase: decimalString.default('0'),
     isFavourite: z.boolean().default(false),
     /** selling price per unit, in minor units, keyed by the template's unit name */
     prices: z.record(z.string().max(50), z.number().int().min(0).max(1e12)).optional(),

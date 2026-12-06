@@ -27,7 +27,6 @@ import { ApiErrors } from '../../platform/http/api-errors.js';
 import { ApiException } from '../../platform/http/errors.js';
 import { Authenticated, CurrentAuth, RequirePermission } from '../auth/access.decorators.js';
 import type { AuthContext } from '../auth/auth-context.js';
-import type { Unit } from '../inventory/domain/contract.js';
 import { parseOrThrow } from '../inventory/schemas.js';
 import {
   bulkFromCatalogueSchema,
@@ -45,6 +44,7 @@ import {
   type ConversionView,
   type ProductPage,
   type ProductView,
+  type UnitView,
 } from './catalogue.service.js';
 import { PHOTO_TYPES } from './photo.js';
 
@@ -63,7 +63,9 @@ export class ProductCatalogueController {
     description:
       'Ordered by name (exact matches first when `q` is given). ' +
       '`q` matches name, SKU and barcode, ignoring letter case. Archived products are hidden unless ' +
-      '`archived` is `include` or `only`. Page with `cursor` from the previous response.',
+      '`archived` is `include` or `only`. Page with `cursor` from the previous response. ' +
+      'Quantities and factors (`reorderLevelBase`, `units[].factor`) are exact decimal strings, e.g. "0.25"; ' +
+      'prices are integers in minor units. (The sync API keeps its older numeric contract.)',
   })
   @ApiOkResponse({ description: '{ items: Product[], nextCursor: string | null }' })
   @ApiErrors(400)
@@ -79,7 +81,7 @@ export class ProductCatalogueController {
     description:
       'All or nothing. Each item carries a client-generated product `id`, so repeating the request ' +
       'changes nothing (`status: exists`). A product whose name is already in use is skipped with ' +
-      '`status: duplicate_name`.',
+      '`status: duplicate_name`. `reorderLevelBase` is an exact decimal string (a JSON number is refused).',
   })
   @ApiBody(OBJECT_BODY)
   @ApiOkResponse({ description: '{ results: { templateKey, id, status, unitIds }[] }' })
@@ -124,12 +126,12 @@ export class ProductCatalogueController {
   @Get(':id/units')
   @Authenticated()
   @ApiOperation({ summary: 'The active units of a product, smallest factor first' })
-  @ApiOkResponse({ description: 'Unit[]' })
+  @ApiOkResponse({ description: 'Unit[] (factor is an exact decimal string)' })
   @ApiErrors(400, 404)
   units(
     @CurrentAuth() auth: AuthContext,
     @Param('id', new ParseUUIDPipe()) id: string,
-  ): Promise<Unit[]> {
+  ): Promise<UnitView[]> {
     return this.catalogue.listUnits(auth, id);
   }
 

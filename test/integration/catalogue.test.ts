@@ -25,7 +25,7 @@ interface ErrorBody {
 interface UnitView {
   id: string;
   name: string;
-  factor: number;
+  factor: string;
   isBase: boolean;
 }
 interface ProductBody {
@@ -407,7 +407,7 @@ describe('seeded catalogue and bulk add', () => {
     items[0] = item('garri-white', {
       prices: { cup: 25000, KG: 90000 },
       isFavourite: true,
-      reorderLevelBase: 5,
+      reorderLevelBase: '5',
     });
 
     const res = await req('POST', '/products/from-catalogue', s.owner, { items });
@@ -423,10 +423,10 @@ describe('seeded catalogue and bulk add', () => {
     expect(Number(count[0]?.n)).toBe(30);
 
     const first = (await req('GET', `/products/${items[0].id}`, s.owner)).json<
-      ProductBody & { reorderLevelBase: number; isFavourite: boolean }
+      ProductBody & { reorderLevelBase: string; isFavourite: boolean }
     >();
     expect(first.isFavourite).toBe(true);
-    expect(first.reorderLevelBase).toBe(5);
+    expect(first.reorderLevelBase).toBe('5');
     expect(first.category).toBe('Grains & flour');
     expect(first.units.map((u) => u.name)).toEqual(['cup', 'kg', 'paint bucket', '50 kg bag']);
     const prices = Object.fromEntries(

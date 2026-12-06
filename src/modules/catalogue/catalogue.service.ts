@@ -5,7 +5,7 @@ import { APP_CONFIG, type AppConfig } from '../../platform/config/config.js';
 import { Database, type Tx } from '../../platform/database/database.js';
 import { ApiException } from '../../platform/http/errors.js';
 import type { AuthContext } from '../auth/auth-context.js';
-import type { CatalogueTemplate, Unit } from '../inventory/domain/contract.js';
+import type { CatalogueTemplate } from '../inventory/domain/contract.js';
 import { catalogueTemplates } from '../inventory/domain/templates.js';
 import { InventoryService } from '../inventory/inventory.service.js';
 import type { UnitInput } from '../inventory/schemas.js';
@@ -30,7 +30,23 @@ const num = (v: string | number | null | undefined): number =>
 const iso = (d: Date | string | null | undefined): string | undefined =>
   d === null || d === undefined ? undefined : (d instanceof Date ? d : new Date(d)).toISOString();
 
-/** What a product looks like on the catalogue endpoints (mirrors the PWA contract, plus extras). */
+/**
+ * A unit on the catalogue endpoints. Unlike the PWA sync contract (numbers), the factor is an exact
+ * decimal string (D-055): at most 6 decimal places, no float rounding. Prices stay integers.
+ */
+export interface UnitView {
+  id: string;
+  productId: string;
+  name: string;
+  /** base units in one of this unit, e.g. "0.25" */
+  factor: string;
+  isBase: boolean;
+  sellPriceMinor?: number;
+  isDefaultSale: boolean;
+  allowFraction: boolean;
+}
+
+/** What a product looks like on the catalogue endpoints (field names as in the PWA contract). */
 export interface ProductView {
   id: string;
   name: string;
@@ -38,13 +54,14 @@ export interface ProductView {
   category: string;
   sku?: string;
   barcode?: string;
-  reorderLevelBase: number;
+  /** exact decimal string in the base unit, e.g. "12.5" */
+  reorderLevelBase: string;
   isFavourite: boolean;
   /** where to fetch the photo with the same bearer token; null when the product has none */
   photo: { path: string } | null;
   deletedAt?: string;
   updatedAt: string;
-  units: Unit[];
+  units: UnitView[];
 }
 
 export interface ProductPage {
@@ -84,6 +101,12 @@ export interface PhotoFile {
   data: Buffer;
   contentType: string;
   etag: string;
+}
+
+/** numeric(20,6) as the driver returns it ("0.250000") to the shortest exact form ("0.25"). */
+function decimalText(v: string | number | null | undefined): string {
+  const parsed = v === null || v === undefined ? 0n : parseDecimal(String(v));
+  return formatDecimal(parsed ?? 0n);
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -183,7 +206,7 @@ export class CatalogueService {
     });
   }
 
-  async listUnits(auth: AuthContext, productId: string): Promise<Unit[]> {
+  async listUnits(auth: AuthContext, productId: string): Promise<UnitView[]> {
     return this.db.withBusiness(auth.businessId, async (trx) => {
       await this.productRow(trx, productId);
       return (await this.unitsFor(trx, [productId])).get(productId) ?? [];
@@ -221,8 +244,8 @@ export class CatalogueService {
     return row;
   }
 
-  private async unitsFor(trx: Tx, productIds: string[]): Promise<Map<string, Unit[]>> {
-    const byProduct = new Map<string, Unit[]>();
+  private async unitsFor(trx: Tx, productIds: string[]): Promise<Map<string, UnitView[]>> {
+    const byProduct = new Map<string, UnitView[]>();
     if (productIds.length === 0) return byProduct;
     const rows = await trx
       .selectFrom('unit')
@@ -238,7 +261,7 @@ export class CatalogueService {
         id: u.id,
         productId: u.product_id,
         name: u.label,
-        factor: num(u.factor),
+        factor: decimalText(u.factor),
         isBase: u.is_base,
         ...(u.default_price_minor === null ? {} : { sellPriceMinor: num(u.default_price_minor) }),
         isDefaultSale: u.is_default_sale,
@@ -658,7 +681,7 @@ interface ProductRow {
   category_name: string | null;
 }
 
-function toView(r: ProductRow, units: Unit[]): ProductView {
+function toView(r: ProductRow, units: UnitView[]): ProductView {
   const deletedAt = iso(r.archived_at);
   return {
     id: r.id,
@@ -667,7 +690,7 @@ function toView(r: ProductRow, units: Unit[]): ProductView {
     category: r.category_name ?? '',
     ...(r.sku === null ? {} : { sku: r.sku }),
     ...(r.barcode === null ? {} : { barcode: r.barcode }),
-    reorderLevelBase: num(r.reorder_level),
+    reorderLevelBase: decimalText(r.reorder_level),
     isFavourite: r.is_favourite,
     photo: r.photo_key !== null || r.photo_url !== null ? { path: photoPath(r.id) } : null,
     ...(deletedAt === undefined ? {} : { deletedAt }),

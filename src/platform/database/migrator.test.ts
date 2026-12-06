@@ -25,6 +25,7 @@ describe('loadMigrations', () => {
       '0004_operator_access',
       '0005_sync_api',
       '0006_operator_identity',
+      '0007_unit_immutability',
     ]);
     expect(all.every((m) => /^[0-9a-f]{64}$/.test(m.checksum))).toBe(true);
     expect(all[0]?.up).toContain('CREATE TABLE business');

@@ -216,3 +216,9 @@ Adds `operator_account` (public keys; never edited, deleted or re-enabled), `ope
 - **Conversion:** `domain/convert.ts`, integers scaled by 10^6, half-up, no floats (D-004).
 - **Photos:** `ObjectStorage` port (`storage/object-storage.ts`), `LocalDiskStorage` (keys restricted to a safe pattern, resolved path must stay under the root, write-then-rename), `MemoryStorage`, `DisabledStorage` (503). A Fastify content-type parser for `image/jpeg|png|webp` has its own limit (`MEDIA_MAX_BYTES`); the bytes are checked against the declared type before anything is stored; the row stores only the key.
 - **Response filter:** binary bodies pass through the attendant cost-redaction interceptor unchanged.
+
+### 8.1 Units and quantities (D-054, D-055, D-056)
+
+- **Used units are frozen.** `InventoryService.replaceUnits` first checks whether a changed unit is named by any stock event and refuses with 409 (`unit_in_use`); migration `0007_unit_immutability` adds the backstop trigger and an index on `stock_event ((payload->>'unitId'))`. A different factor is a new unit row.
+- **Two quantity formats, on purpose.** The sync API and the PWA product routes keep JSON numbers. Everything new (catalogue reads, conversion, bulk add) uses decimal strings parsed with scaled integers (`domain/convert.ts`). `decimalString` in `catalogue.schemas.ts` is the single validator for new request fields.
+- **Storage.** Only `local` and `none` are valid `MEDIA_STORAGE` values. A new adapter must implement `ObjectStorage` and pass the adapter contract test (`catalogue.test.ts`).

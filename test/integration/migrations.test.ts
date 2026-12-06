@@ -61,6 +61,7 @@ const ALL_MIGRATIONS = [
   '0004_operator_access',
   '0005_sync_api',
   '0006_operator_identity',
+  '0007_unit_immutability',
 ];
 
 const EXPECTED_TABLES = [
@@ -227,6 +228,7 @@ describe('rollback', () => {
     const db = await freshDb(true);
     const c = await db.ownerClient();
     try {
+      expect(await migrateDown(c, dir, 1)).toEqual(['0007_unit_immutability']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0006_operator_identity']);
       expect((await tableNames(c)).includes('operator_account')).toBe(false);
       expect((await tableNames(c)).includes('registration_invite')).toBe(true);
@@ -289,7 +291,11 @@ describe('migration 0006 on a database that already holds 0004 data', () => {
       );
       await c.query('COMMIT');
 
-      expect(await migrateUp(c, dir)).toEqual(['0005_sync_api', '0006_operator_identity']);
+      expect(await migrateUp(c, dir)).toEqual([
+        '0005_sync_api',
+        '0006_operator_identity',
+        '0007_unit_immutability',
+      ]);
 
       const state = await c.query<{ token_hash: string; revoked: boolean; used: boolean }>(
         `SELECT token_hash, revoked_at IS NOT NULL AS revoked, used_at IS NOT NULL AS used
@@ -436,7 +442,7 @@ describe('migration 0006 on a database that already holds main 0005_sync_api dat
         [hash],
       );
 
-      expect(await migrateUp(c, dir)).toEqual(['0006_operator_identity']);
+      expect(await migrateUp(c, dir)).toEqual(['0006_operator_identity', '0007_unit_immutability']);
 
       await c.query('BEGIN');
       await c.query(`SELECT set_config('app.business_id', $1, true)`, [businessId]);
@@ -507,11 +513,18 @@ describe('migration 0006 on a database that already holds main 0005_sync_api dat
         ),
       ).rejects.toMatchObject({ code: '23514', constraint: 'registration_invite_email_required' });
       const status = await migrationStatus(c, dir);
-      expect(status.applied.slice(-2)).toEqual(['0005_sync_api', '0006_operator_identity']);
+      expect(status.applied.slice(-3)).toEqual([
+        '0005_sync_api',
+        '0006_operator_identity',
+        '0007_unit_immutability',
+      ]);
       expect(status.pending).toEqual([]);
 
-      // reverting 0006 leaves main's 0005 schema and its data in place
-      expect(await migrateDown(c, dir, 1)).toEqual(['0006_operator_identity']);
+      // reverting 0007 and 0006 leaves main's 0005 schema and its data in place
+      expect(await migrateDown(c, dir, 2)).toEqual([
+        '0007_unit_immutability',
+        '0006_operator_identity',
+      ]);
       const left = await c.query('SELECT count(*)::int AS n FROM purchase_order');
       expect(left.rows[0]).toEqual({ n: 1 });
       const eventsLeft = await c.query('SELECT count(*)::int AS n FROM stock_event');
@@ -561,6 +574,7 @@ describe('migration from the immediately previous schema version', () => {
         '0004_operator_access',
         '0005_sync_api',
         '0006_operator_identity',
+        '0007_unit_immutability',
       ]);
 
       // the user created before identity existed can still be found by the login lookup

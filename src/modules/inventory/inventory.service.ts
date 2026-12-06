@@ -689,6 +689,7 @@ export class InventoryService {
     productId: string,
     units: UnitInput[],
   ): Promise<void> {
+    await this.refuseChangedFactorOfUsedUnits(trx, productId, units);
     await trx
       .updateTable('unit')
       .set({ active: false })
@@ -721,6 +722,47 @@ export class InventoryService {
     }
   }
 
+  /**
+   * D-054: a unit that stock events refer to keeps its conversion factor and base flag. Changing
+   * either needs a new unit (new id); the old one can be left out of the list, which deactivates
+   * it without touching its factor. The database has a trigger as a backstop.
+   */
+  private async refuseChangedFactorOfUsedUnits(
+    trx: Tx,
+    productId: string,
+    units: UnitInput[],
+  ): Promise<void> {
+    const existing = await trx
+      .selectFrom('unit')
+      .select(['id', 'factor', 'is_base'])
+      .where('product_id', '=', productId)
+      .execute();
+    const micro = (v: string | number): number => Math.round(Number(v) * 1e6);
+    for (const u of units) {
+      const old = existing.find((e) => e.id === u.id.toLowerCase());
+      if (old === undefined) continue;
+      if (micro(old.factor) === micro(u.factor) && old.is_base === u.isBase) continue;
+      const used = await trx
+        .selectFrom('stock_event')
+        .select('id')
+        .where(sql<boolean>`(payload ->> 'unitId') = ${old.id}`)
+        .limit(1)
+        .executeTakeFirst();
+      if (used !== undefined)
+        throw new ApiException(
+          'conflict',
+          'This unit is used by recorded stock, so its conversion factor cannot change. Add a new unit with the new factor instead.',
+          [
+            {
+              field: `units.${u.id}`,
+              rule: 'unit_in_use',
+              message: 'conversion factor and base flag are fixed once stock events use the unit',
+            },
+          ],
+        );
+    }
+  }
+
   private async requireProduct(trx: Tx, productId: string): Promise<void> {
     const p = await trx
       .selectFrom('product')
@@ -747,7 +789,11 @@ export class InventoryService {
   async insertProduct(
     trx: Tx,
     businessId: string,
-    input: ProductCreateInput & { id: string },
+    input: Omit<ProductCreateInput, 'reorderLevelBase'> & {
+      id: string;
+      /** a decimal string is stored exactly; a number is what the PWA contract sends */
+      reorderLevelBase: number | string;
+    },
   ): Promise<boolean> {
     const exists = await trx
       .selectFrom('product')
