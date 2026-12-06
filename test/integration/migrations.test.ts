@@ -377,6 +377,56 @@ describe('migration 0006 on a database that already holds main 0005_sync_api dat
         `INSERT INTO mutation_receipt (business_id, idempotency_key, kind, user_id) VALUES ($1, 'k-1', 'product', $2)`,
         [businessId, userId],
       );
+      // event model of 0005: a sale, the void that reverses it, and one counted product
+      // (payload shapes as in src/modules/inventory/schemas.ts)
+      const deviceId = randomUUID();
+      const saleId = randomUUID();
+      const voidId = randomUUID();
+      const countId = randomUUID();
+      await c.query(
+        `INSERT INTO device (id, business_id, user_id, label) VALUES ($1, $2, $3, 'till')`,
+        [deviceId, businessId, userId],
+      );
+      const insertEvent = (
+        id: string,
+        type: string,
+        payload: object,
+        seq: number,
+        reverses: string | null,
+      ): Promise<unknown> =>
+        c.query(
+          `INSERT INTO stock_event
+             (id, business_id, client_event_id, device_id, user_id, type, product_id, payload, occurred_at, seq, reverses_event_id)
+           VALUES ($1, $2, $1, $3, $4, $5, $6, $7, now(), $8, $9)`,
+          [
+            id,
+            businessId,
+            deviceId,
+            userId,
+            type,
+            productId,
+            JSON.stringify(payload),
+            seq,
+            reverses,
+          ],
+        );
+      const unitId = randomUUID();
+      await insertEvent(
+        saleId,
+        'sale',
+        { unitId, qty: 2, qtyBase: 2, unitPriceMinor: 150000, totalMinor: 300000 },
+        1,
+        null,
+      );
+      await insertEvent(voidId, 'sale_void', { saleEventId: saleId }, 2, saleId);
+      await insertEvent(
+        countId,
+        'count',
+        { countSessionId: 'c-1', expectedBase: 5, countedBase: 4, unitId, countedQty: 4 },
+        3,
+        null,
+      );
+      await c.query('UPDATE sync_state SET last_seq = 3 WHERE business_id = $1', [businessId]);
       await c.query('COMMIT');
       // a legacy unbound registration code from 0004 is also present
       const hash = 'a'.repeat(64);
@@ -406,6 +456,44 @@ describe('migration 0006 on a database that already holds main 0005_sync_api dat
         ['sync_conflict', 1],
         ['mutation_receipt', 1],
       ]);
+      // the stock event log is untouched: same rows, same order, same payloads, link intact
+      await c.query('BEGIN');
+      await c.query(`SELECT set_config('app.business_id', $1, true)`, [businessId]);
+      const events = await c.query<{
+        id: string;
+        type: string;
+        seq: string;
+        reverses_event_id: string | null;
+        payload: Record<string, unknown>;
+      }>(
+        `SELECT id, type, seq, reverses_event_id, payload FROM stock_event WHERE business_id = $1 ORDER BY seq`,
+        [businessId],
+      );
+      const lastSeq = await c.query<{ last_seq: string }>('SELECT last_seq FROM sync_state');
+      await c.query('COMMIT');
+      expect(events.rows.map((r) => [r.id, r.type, Number(r.seq), r.reverses_event_id])).toEqual([
+        [saleId, 'sale', 1, null],
+        [voidId, 'sale_void', 2, saleId],
+        [countId, 'count', 3, null],
+      ]);
+      expect(events.rows[1]?.payload).toEqual({ saleEventId: saleId });
+      expect(events.rows[2]?.payload).toMatchObject({ countedBase: 4, expectedBase: 5 });
+      expect(Number(lastSeq.rows[0]?.last_seq)).toBe(3);
+      // still append-only after the upgrade
+      await expect(
+        c.query(`UPDATE stock_event SET seq = seq + 10 WHERE id = $1`, [saleId]),
+      ).rejects.toMatchObject({
+        code: 'AF001',
+      });
+      // and the 0005 event types are still accepted
+      await insertEvent(
+        randomUUID(),
+        'count',
+        { countSessionId: 'c-2', expectedBase: 4, countedBase: 4, unitId, countedQty: 4 },
+        4,
+        null,
+      );
+
       const invite = await c.query<{ revoked: boolean }>(
         'SELECT revoked_at IS NOT NULL AS revoked FROM registration_invite WHERE token_hash = $1',
         [hash],
@@ -426,6 +514,8 @@ describe('migration 0006 on a database that already holds main 0005_sync_api dat
       expect(await migrateDown(c, dir, 1)).toEqual(['0006_operator_identity']);
       const left = await c.query('SELECT count(*)::int AS n FROM purchase_order');
       expect(left.rows[0]).toEqual({ n: 1 });
+      const eventsLeft = await c.query('SELECT count(*)::int AS n FROM stock_event');
+      expect(eventsLeft.rows[0]).toEqual({ n: 4 });
       expect((await tableNames(c)).includes('operator_account')).toBe(false);
     } finally {
       await c.end();

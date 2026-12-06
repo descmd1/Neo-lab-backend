@@ -178,6 +178,7 @@ describe('OpenAPI document and generated client', () => {
     }
   });
 
+  // starts a second Node process: more than the 5 s default when the machine is busy
   it('keeps clients/typescript/schema.d.ts in sync with the spec', () => {
     const result = spawnSync(process.execPath, ['scripts/generate-client.mjs', '--check'], {
       cwd: root,
@@ -185,7 +186,7 @@ describe('OpenAPI document and generated client', () => {
     });
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
-  });
+  }, 30_000);
 
   it('the generated client calls the documented path and parses the typed response', async () => {
     const calls: string[] = [];
