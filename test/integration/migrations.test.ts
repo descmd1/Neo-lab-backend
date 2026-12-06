@@ -59,6 +59,7 @@ const ALL_MIGRATIONS = [
   '0002_catalogue_inventory',
   '0003_identity_access',
   '0004_operator_access',
+  '0005_operator_identity',
 ];
 
 const EXPECTED_TABLES = [
@@ -74,7 +75,9 @@ const EXPECTED_TABLES = [
   'device',
   'invite',
   'login_identity',
+  'operator_account',
   'operator_audit',
+  'operator_request',
   'password_reset',
   'product',
   'refresh_token',
@@ -134,7 +137,8 @@ describe('migrations from an empty database', () => {
         JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'public' AND c.relkind = 'r'
           AND c.relname NOT IN (
-            'currency', 'schema_migrations', 'login_identity', 'operator_audit', 'registration_invite'
+            'currency', 'schema_migrations', 'login_identity', 'operator_audit', 'registration_invite',
+            'operator_account', 'operator_request'
           )
         ORDER BY 1`);
       expect(r.rows.length).toBe(17);
@@ -158,6 +162,14 @@ describe('migrations from an empty database', () => {
         `SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE relname = 'operator_audit'`,
       );
       expect(oa.rows[0]).toEqual({ relrowsecurity: true, relforcerowsecurity: false });
+      // operator accounts and two-person requests are global too, with the same protection
+      for (const t of ['operator_account', 'operator_request']) {
+        const g = await c.query<{ relrowsecurity: boolean; relforcerowsecurity: boolean }>(
+          'SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE relname = $1',
+          [t],
+        );
+        expect(g.rows[0], t).toEqual({ relrowsecurity: true, relforcerowsecurity: false });
+      }
       // registration_invite is global by nature (it exists before any business); it holds hashes
       // only and is protected by column-level grants rather than RLS
       const ri = await c.query<{ relrowsecurity: boolean }>(
@@ -176,7 +188,8 @@ describe('migrations from an empty database', () => {
       const r = await c.query<{ table_name: string }>(`
         SELECT t.table_name FROM information_schema.tables t
         WHERE t.table_schema = 'public' AND t.table_name NOT IN (
-          'currency', 'schema_migrations', 'business', 'registration_invite', 'operator_audit'
+          'currency', 'schema_migrations', 'business', 'registration_invite', 'operator_audit',
+          'operator_account', 'operator_request'
         )
           AND NOT EXISTS (SELECT 1 FROM information_schema.columns c
             WHERE c.table_schema = 'public' AND c.table_name = t.table_name AND c.column_name = 'business_id')`);
@@ -193,7 +206,9 @@ describe('rollback', () => {
     const c = await db.ownerClient();
     try {
       const before = await schemaSnapshot(c);
-      expect(await migrateDown(c, dir, 4)).toEqual([...ALL_MIGRATIONS].reverse());
+      expect(await migrateDown(c, dir, ALL_MIGRATIONS.length)).toEqual(
+        [...ALL_MIGRATIONS].reverse(),
+      );
       expect(await tableNames(c)).toEqual(['schema_migrations']);
       const fns = await c.query(`SELECT 1 FROM pg_proc WHERE pronamespace='public'::regnamespace`);
       expect(fns.rowCount).toBe(0);
@@ -208,6 +223,9 @@ describe('rollback', () => {
     const db = await freshDb(true);
     const c = await db.ownerClient();
     try {
+      expect(await migrateDown(c, dir, 1)).toEqual(['0005_operator_identity']);
+      expect((await tableNames(c)).includes('operator_account')).toBe(false);
+      expect((await tableNames(c)).includes('registration_invite')).toBe(true);
       expect(await migrateDown(c, dir, 1)).toEqual(['0004_operator_access']);
       expect((await tableNames(c)).includes('registration_invite')).toBe(false);
       expect((await tableNames(c)).includes('login_identity')).toBe(true);
@@ -220,6 +238,85 @@ describe('rollback', () => {
       await migrateUp(c, dir);
       expect((await tableNames(c)).includes('stock_event')).toBe(true);
       expect((await tableNames(c)).includes('login_identity')).toBe(true);
+    } finally {
+      await c.end();
+    }
+  });
+});
+
+describe('migration 0005 on a database that already holds 0004 data', () => {
+  it('withdraws open unbound registration codes and operator reset codes, keeps history, and enforces the new rules', async () => {
+    const db = await freshDb('0004_operator_access');
+    const c = await db.ownerClient();
+    try {
+      const businessId = randomUUID();
+      const userId = randomUUID();
+      await c.query(
+        `INSERT INTO business (id, name, currency, timezone) VALUES ($1, 'Mama Put', 'NGN', 'Africa/Lagos')`,
+        [businessId],
+      );
+      await c.query(
+        `INSERT INTO app_user (id, business_id, role, display_name, email, password_hash)
+         VALUES ($1, $2, 'owner', 'Ada', 'ada@example.com', $3)`,
+        [userId, businessId, 'x'.repeat(40)],
+      );
+      // legacy rows: an open unbound code, an open bound one, a used unbound one
+      const hash = (n: string): string => n.repeat(64);
+      const insertInvite = (h: string, email: string | null, used: boolean): Promise<unknown> =>
+        c.query(
+          `INSERT INTO registration_invite
+             (token_hash, note, bound_email, created_by_operator, created_at, expires_at, used_at, used_business_id)
+           VALUES ($1, 'legacy', $2, 'old@host', now(), now() + interval '30 days', $3, $4)`,
+          [h, email, used ? new Date() : null, used ? businessId : null],
+        );
+      await insertInvite(hash('a'), null, false);
+      await insertInvite(hash('b'), 'bound@example.com', false);
+      await insertInvite(hash('c'), null, true);
+      // a reset code issued by the single-operator command of 0004
+      await c.query('BEGIN');
+      await c.query(`SELECT set_config('app.business_id', $1, true)`, [businessId]);
+      await c.query(
+        `INSERT INTO password_reset (business_id, user_id, token_hash, created_by, issued_by_operator, created_at, expires_at)
+         VALUES ($1, $2, $3, NULL, true, now(), now() + interval '1 day')`,
+        [businessId, userId, hash('d')],
+      );
+      await c.query('COMMIT');
+
+      expect(await migrateUp(c, dir)).toEqual(['0005_operator_identity']);
+
+      const state = await c.query<{ token_hash: string; revoked: boolean; used: boolean }>(
+        `SELECT token_hash, revoked_at IS NOT NULL AS revoked, used_at IS NOT NULL AS used
+           FROM registration_invite ORDER BY token_hash`,
+      );
+      expect(state.rows).toEqual([
+        { token_hash: hash('a'), revoked: true, used: false }, // open and unbound: withdrawn
+        { token_hash: hash('b'), revoked: false, used: false }, // bound: untouched
+        { token_hash: hash('c'), revoked: false, used: true }, // history: untouched
+      ]);
+      await c.query('BEGIN');
+      await c.query(`SELECT set_config('app.business_id', $1, true)`, [businessId]);
+      const reset = await c.query<{ used: boolean }>(
+        'SELECT used_at IS NOT NULL AS used FROM password_reset WHERE business_id = $1',
+        [businessId],
+      );
+      await c.query('COMMIT');
+      expect(reset.rows).toEqual([{ used: true }]); // issued by one person, so it is spent
+
+      // the new rules apply to every new row
+      await expect(insertInvite(hash('e'), null, false)).rejects.toMatchObject({
+        code: '23514',
+        constraint: 'registration_invite_email_required',
+      });
+      await expect(
+        c.query(
+          `INSERT INTO registration_invite (token_hash, note, bound_email, created_by_operator, created_at, expires_at)
+           VALUES ($1, 'x', 'new@example.com', 'x', now(), now() + interval '1 day')`,
+          [hash('f')],
+        ),
+      ).rejects.toMatchObject({
+        code: '23514',
+        constraint: 'registration_invite_operator_required',
+      });
     } finally {
       await c.end();
     }
@@ -262,6 +359,7 @@ describe('migration from the immediately previous schema version', () => {
         '0002_catalogue_inventory',
         '0003_identity_access',
         '0004_operator_access',
+        '0005_operator_identity',
       ]);
 
       // the user created before identity existed can still be found by the login lookup
@@ -374,7 +472,7 @@ describe('migration safety', () => {
     const [a, b] = await Promise.all([db.ownerClient(), db.ownerClient()]);
     try {
       const [ra, rb] = await Promise.all([migrateUp(a, dir), migrateUp(b, dir)]);
-      expect([ra.length, rb.length].sort()).toEqual([0, 4]);
+      expect([ra.length, rb.length].sort()).toEqual([0, ALL_MIGRATIONS.length]);
     } finally {
       await a.end();
       await b.end();
@@ -383,7 +481,7 @@ describe('migration safety', () => {
 
   it('the committed migration files are the ones the loader returns (no stray files)', async () => {
     const all = await loadMigrations(dir);
-    expect(all).toHaveLength(4);
+    expect(all).toHaveLength(ALL_MIGRATIONS.length);
     const upSql = await readFile(
       path.join(root, 'migrations', '0001_tenancy_identity.up.sql'),
       'utf8',
@@ -410,7 +508,9 @@ describe('runtime role privileges', () => {
     const db = await freshDb(true);
     const c = await db.appClient();
     try {
-      expect((await c.query('SELECT name FROM schema_migrations')).rowCount).toBe(4);
+      expect((await c.query('SELECT name FROM schema_migrations')).rowCount).toBe(
+        ALL_MIGRATIONS.length,
+      );
       await expect(c.query(`DELETE FROM schema_migrations`)).rejects.toMatchObject({
         code: '42501',
       });

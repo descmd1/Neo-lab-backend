@@ -37,7 +37,8 @@ export class RegistrationInviteService {
     if (row === undefined || row.revoked_at !== null) throw new ApiException('invalid_code');
     if (row.used_at !== null) throw new ApiException('code_used');
     if (row.expires_at <= this.clock.now()) throw new ApiException('code_expired');
-    if (row.bound_email !== null && row.bound_email !== email) {
+    // the email binding is mandatory: a code with none (legacy row) is never accepted
+    if (row.bound_email === null || row.bound_email !== email) {
       throw new ApiException('invalid_code');
     }
     return { id: row.id };

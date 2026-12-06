@@ -187,11 +187,13 @@ Many independent businesses; each has exactly one Owner (unique index, created i
 
 ### Registration is invite-only (D-039, D-042)
 
-`POST /auth/register` needs a `registrationCode` issued by an operator. `RegistrationInviteService.check` runs first (before password hashing and before the "email already exists" answer); `consume` spends the code with one atomic UPDATE inside the sign-up transaction, so racing sign-ups cannot both win and a failed sign-up leaves the code unspent. The table `registration_invite` is global (it exists before any business) and holds hashes only; the runtime role has column-level grants to read a code's state and mark it used, and nothing else. To allow public registration later, replace this one class (check becomes "email verified", consume a no-op); the rest of sign-up does not care how permission was granted.
+`POST /auth/register` needs a `registrationCode` issued by an operator. `RegistrationInviteService.check` runs first (before password hashing and before the "email already exists" answer); `consume` spends the code with one atomic UPDATE inside the sign-up transaction, so racing sign-ups cannot both win and a failed sign-up leaves the code unspent. The table `registration_invite` is global (it exists before any business) and holds hashes only; the runtime role has column-level grants to read a code's state and mark it used, and nothing else. The code is always bound to one email address (CLI, service, sign-up check and a database constraint). To allow public registration later, replace this one class (check becomes "email verified", consume a no-op); the rest of sign-up does not care how permission was granted.
 
-### Operator commands (D-043)
+### Operator commands and identity (D-043, D-045)
 
-`src/operator/commands.ts` (logic, tested with a fake clock) and `scripts/operator.ts` (CLI): create, list and revoke registration codes, and issue an Owner recovery code. They run with the schema-owner credential, each in one transaction with its audit row (`operator_audit`, append-only, global, no runtime privilege), require a reason, and print only the one-time code to stdout. Owner recovery uses the normal `/auth/reset-password` flow (`password_reset.issued_by_operator`, no creating user), so the operator never sees the password. Procedure: `OPERATOR_RUNBOOK.md`.
+`src/operator/commands.ts` (logic, tested with a fake clock), `src/operator/keys.ts` (Ed25519 keys, encrypted key files, signing, canonical JSON) and `scripts/operator.ts` (CLI). Operators are **individuals with their own signing keys**; the database stores public keys only (`operator_account`). The shared schema-owner credential gives a connection and no identity. Every command is authenticated (proof of possession of the registered key), runs in one transaction with its audit rows, needs a reason, and stores a signed copy of the action in the append-only `operator_audit`.
+
+Owner recovery is two commands by two different operators: `request` (records who, which Owner, which verification channel; issues nothing) and `approve` (a different operator; re-checks everything, then issues the one-time code). The database enforces the rule: a CHECK and trigger refuse an approval by the requester or by an inactive operator, requests cannot change after signing, and a trigger on `password_reset` refuses an operator-issued code without an approved request. The Owner then uses the normal `/auth/reset-password` flow, so no operator sees the password. `operator audit-verify` re-checks every signature. Procedure and limits: `OPERATOR_RUNBOOK.md`.
 
 ### Sign-in throttling (D-030, D-044)
 
@@ -200,3 +202,7 @@ Many independent businesses; each has exactly one Owner (unique index, created i
 ### Migration 0004
 
 Adds `registration_invite`, `operator_audit` (append-only trigger, RLS on with no policy, runtime privileges revoked) and makes `password_reset.created_by` optional with an `issued_by_operator` flag (a check keeps the two consistent). The down migration reverses it.
+
+### Migration 0005
+
+Adds `operator_account` (public keys; never edited, deleted or re-enabled), `operator_request` (two-person requests with their signatures and decision), identity and signature columns on `operator_audit`, `password_reset.operator_request_id` with the approval trigger, and makes `registration_invite.bound_email` and the issuing operator mandatory (constraints `NOT VALID` so legacy history stays; open unbound codes and single-operator reset codes are withdrawn). The down migration reverses it.
