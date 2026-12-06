@@ -59,6 +59,7 @@ const ALL_MIGRATIONS = [
   '0002_catalogue_inventory',
   '0003_identity_access',
   '0004_operator_access',
+  '0005_sync_api',
 ];
 
 const EXPECTED_TABLES = [
@@ -74,14 +75,17 @@ const EXPECTED_TABLES = [
   'device',
   'invite',
   'login_identity',
+  'mutation_receipt',
   'operator_audit',
   'password_reset',
   'product',
+  'purchase_order',
   'refresh_token',
   'registration_invite',
   'schema_migrations',
   'stock_event',
   'supplier',
+  'sync_conflict',
   'sync_state',
   'unit',
 ];
@@ -137,7 +141,7 @@ describe('migrations from an empty database', () => {
             'currency', 'schema_migrations', 'login_identity', 'operator_audit', 'registration_invite'
           )
         ORDER BY 1`);
-      expect(r.rows.length).toBe(17);
+      expect(r.rows.length).toBe(20);
       for (const row of r.rows) {
         expect(row.relrowsecurity, row.relname).toBe(true);
         expect(row.relforcerowsecurity, row.relname).toBe(true);
@@ -193,7 +197,7 @@ describe('rollback', () => {
     const c = await db.ownerClient();
     try {
       const before = await schemaSnapshot(c);
-      expect(await migrateDown(c, dir, 4)).toEqual([...ALL_MIGRATIONS].reverse());
+      expect(await migrateDown(c, dir, 5)).toEqual([...ALL_MIGRATIONS].reverse());
       expect(await tableNames(c)).toEqual(['schema_migrations']);
       const fns = await c.query(`SELECT 1 FROM pg_proc WHERE pronamespace='public'::regnamespace`);
       expect(fns.rowCount).toBe(0);
@@ -208,6 +212,8 @@ describe('rollback', () => {
     const db = await freshDb(true);
     const c = await db.ownerClient();
     try {
+      expect(await migrateDown(c, dir, 1)).toEqual(['0005_sync_api']);
+      expect((await tableNames(c)).includes('sync_conflict')).toBe(false);
       expect(await migrateDown(c, dir, 1)).toEqual(['0004_operator_access']);
       expect((await tableNames(c)).includes('registration_invite')).toBe(false);
       expect((await tableNames(c)).includes('login_identity')).toBe(true);
@@ -262,6 +268,7 @@ describe('migration from the immediately previous schema version', () => {
         '0002_catalogue_inventory',
         '0003_identity_access',
         '0004_operator_access',
+        '0005_sync_api',
       ]);
 
       // the user created before identity existed can still be found by the login lookup
@@ -374,7 +381,7 @@ describe('migration safety', () => {
     const [a, b] = await Promise.all([db.ownerClient(), db.ownerClient()]);
     try {
       const [ra, rb] = await Promise.all([migrateUp(a, dir), migrateUp(b, dir)]);
-      expect([ra.length, rb.length].sort()).toEqual([0, 4]);
+      expect([ra.length, rb.length].sort()).toEqual([0, 5]);
     } finally {
       await a.end();
       await b.end();
@@ -383,7 +390,7 @@ describe('migration safety', () => {
 
   it('the committed migration files are the ones the loader returns (no stray files)', async () => {
     const all = await loadMigrations(dir);
-    expect(all).toHaveLength(4);
+    expect(all).toHaveLength(5);
     const upSql = await readFile(
       path.join(root, 'migrations', '0001_tenancy_identity.up.sql'),
       'utf8',
@@ -410,7 +417,7 @@ describe('runtime role privileges', () => {
     const db = await freshDb(true);
     const c = await db.appClient();
     try {
-      expect((await c.query('SELECT name FROM schema_migrations')).rowCount).toBe(4);
+      expect((await c.query('SELECT name FROM schema_migrations')).rowCount).toBe(5);
       await expect(c.query(`DELETE FROM schema_migrations`)).rejects.toMatchObject({
         code: '42501',
       });

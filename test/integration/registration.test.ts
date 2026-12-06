@@ -241,3 +241,32 @@ describe('the application cannot mint, extend or erase registration codes', () =
     expect(JSON.stringify(rows)).not.toContain(code.slice(4));
   });
 });
+
+describe('demo registration code (AUTH_DEMO_REGISTRATION_CODE, development only)', () => {
+  it('is refused when the setting is not configured', async () => {
+    const res = await register({ registrationCode: '123456' });
+    expect(res.statusCode).toBe(400);
+    expect(res.json<ErrorBody>().code).toBe('invalid_code');
+  });
+
+  it('when configured, works any number of times and spends no operator code', async () => {
+    const demo = await startApi({ env: { AUTH_DEMO_REGISTRATION_CODE: '123456' } });
+    try {
+      const ids: string[] = [];
+      for (const name of ['Demo Shop A', 'Demo Shop B']) {
+        const res = await demo.call('POST', '/auth/register', {
+          body: body({ businessName: name, registrationCode: '123456' }),
+        });
+        expect(res.statusCode).toBe(201);
+        ids.push(res.json<{ business: { id: string } }>().business.id);
+      }
+      expect(new Set(ids).size).toBe(2);
+      const wrong = await demo.call('POST', '/auth/register', {
+        body: body({ registrationCode: '654321' }),
+      });
+      expect(wrong.json<ErrorBody>().code).toBe('invalid_code');
+    } finally {
+      await demo.close();
+    }
+  });
+});

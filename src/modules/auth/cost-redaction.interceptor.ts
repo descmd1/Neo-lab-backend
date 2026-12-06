@@ -26,6 +26,15 @@ export const COST_FIELD_NAMES: ReadonlySet<string> = new Set([
   'spoilageValueMinor',
   'wasteValueMinor',
   'defaultCostMinor',
+  // sync API (PWA contract)
+  'costPerBaseMinor',
+  'costPerUnitMinor',
+  'lastCostPerBaseMinor',
+  'expectedCostPerUnitMinor',
+  'valueMinor',
+  'costOfSalesMinor',
+  'grossProfitMinor',
+  'marginPct',
 ]);
 
 const MAX_DEPTH = 32;

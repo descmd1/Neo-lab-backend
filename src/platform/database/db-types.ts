@@ -21,8 +21,10 @@ export type Role = 'owner' | 'manager' | 'attendant';
 export type EventType =
   | 'stock_in'
   | 'sale'
+  | 'sale_void'
   | 'adjustment'
   | 'spoilage'
+  | 'count'
   | 'count_started'
   | 'count_line'
   | 'count_submitted';
@@ -82,6 +84,8 @@ export interface ProductTable {
   reorder_level: ColumnType<string | null, string | number | null, string | number | null>;
   photo_key: string | null;
   archived_at: Date | string | null;
+  is_favourite: Generated<boolean>;
+  photo_url: string | null;
   created_at: CreatedAt;
   updated_at: Timestamp;
 }
@@ -100,12 +104,52 @@ export interface UnitTable {
   >;
   active: Generated<boolean>;
   created_at: CreatedAt;
+  is_default_sale: Generated<boolean>;
+  allow_fraction: Generated<boolean>;
 }
 
 export interface SupplierTable {
   id: Generated<string>;
   business_id: string;
   name: string;
+  created_at: CreatedAt;
+  phone: string | null;
+  lead_time_days: Generated<number>;
+  note: string | null;
+  updated_at: Timestamp;
+}
+
+export interface PurchaseOrderTable {
+  id: string;
+  business_id: string;
+  supplier_id: string;
+  status: 'draft' | 'sent' | 'received' | 'cancelled';
+  lines: ColumnType<unknown, string, string>;
+  expected_at: string | null;
+  received_at: Date | string | null;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+}
+
+export interface SyncConflictTable {
+  id: Generated<string>;
+  business_id: string;
+  kind: 'negative_stock' | 'product_deleted' | 'out_of_order';
+  product_id: string;
+  event_id: string | null;
+  message: string;
+  detected_at: Timestamp;
+  status: Generated<'open' | 'resolved'>;
+  resolution: 'accepted' | 'adjusted' | 'voided' | null;
+  resolved_by_user_id: string | null;
+  resolved_at: Date | string | null;
+}
+
+export interface MutationReceiptTable {
+  business_id: string;
+  idempotency_key: string;
+  kind: string;
+  user_id: string;
   created_at: CreatedAt;
 }
 
@@ -281,4 +325,7 @@ export interface DB {
   audit_log: AuditLogTable;
   registration_invite: RegistrationInviteTable;
   operator_audit: OperatorAuditTable;
+  purchase_order: PurchaseOrderTable;
+  sync_conflict: SyncConflictTable;
+  mutation_receipt: MutationReceiptTable;
 }

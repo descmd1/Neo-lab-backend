@@ -123,6 +123,21 @@ const EXPECTED_ACCESS: Record<string, AccessRequirement> = {
   'GET /staff/invites': { kind: 'permission', permission: 'staff.manage_attendants' },
   'POST /staff/invites': { kind: 'permission', permission: 'staff.manage_attendants' },
   'DELETE /staff/invites/:id': { kind: 'permission', permission: 'staff.manage_attendants' },
+  // sync API (migration 0005)
+  'POST /sync/events': { kind: 'authenticated' },
+  'GET /sync/pull': { kind: 'authenticated' },
+  'POST /sync/conflicts/:id/resolve': { kind: 'permission', permission: 'stock.adjust' },
+  'POST /products': { kind: 'permission', permission: 'catalogue.write' },
+  'PATCH /products/:id': { kind: 'permission', permission: 'catalogue.write' },
+  'DELETE /products/:id': { kind: 'permission', permission: 'record.archive' },
+  'PUT /products/:id/units': { kind: 'permission', permission: 'catalogue.write' },
+  'GET /suppliers/cost-history': { kind: 'authenticated' },
+  'PUT /suppliers/:id': { kind: 'permission', permission: 'catalogue.write' },
+  'PUT /purchase-orders/:id': { kind: 'permission', permission: 'catalogue.write' },
+  'GET /catalogue/templates': { kind: 'authenticated' },
+  'GET /alerts': { kind: 'authenticated' },
+  'GET /reports/summary': { kind: 'permission', permission: 'report.view' },
+  'GET /reports/export.csv': { kind: 'permission', permission: 'data.export' },
 };
 
 /** How to call each protected route in the matrix (the call itself may fail validation or 404). */
@@ -138,6 +153,25 @@ const REQUESTS: Record<string, { url: string; body?: unknown }> = {
   'GET /staff/invites': { url: '/staff/invites' },
   'POST /staff/invites': { url: '/staff/invites', body: { role: 'attendant' } },
   'DELETE /staff/invites/:id': { url: `/staff/invites/${sampleId}` },
+  'POST /sync/events': { url: '/sync/events', body: { events: [] } },
+  'GET /sync/pull': { url: '/sync/pull' },
+  'POST /sync/conflicts/:id/resolve': {
+    url: `/sync/conflicts/${sampleId}/resolve`,
+    body: { action: 'accept' },
+  },
+  'POST /products': { url: '/products', body: {} },
+  'PATCH /products/:id': { url: `/products/${sampleId}`, body: { name: 'x' } },
+  'DELETE /products/:id': { url: `/products/${sampleId}` },
+  'PUT /products/:id/units': { url: `/products/${sampleId}/units`, body: [] },
+  'GET /suppliers/cost-history': { url: '/suppliers/cost-history' },
+  'PUT /suppliers/:id': { url: `/suppliers/${sampleId}`, body: {} },
+  'PUT /purchase-orders/:id': { url: `/purchase-orders/${sampleId}`, body: {} },
+  'GET /catalogue/templates': { url: '/catalogue/templates' },
+  'GET /alerts': { url: '/alerts' },
+  'GET /reports/summary': { url: '/reports/summary?from=2026-12-01&to=2026-12-06' },
+  'GET /reports/export.csv': {
+    url: '/reports/export.csv?kind=stock&from=2026-12-01&to=2026-12-06',
+  },
 };
 
 const realRoutes = () => discoverRoutes(api.app).filter((r) => !r.path.startsWith('/probe'));

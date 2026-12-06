@@ -43,6 +43,7 @@ describe('OpenAPI document and generated client', () => {
   it('documents every public route and the shared error schema', () => {
     const doc = buildOpenApiDocument(app);
     expect(Object.keys(doc.paths).sort()).toEqual([
+      '/alerts',
       '/auth/accept-invite',
       '/auth/change-password',
       '/auth/login',
@@ -50,14 +51,26 @@ describe('OpenAPI document and generated client', () => {
       '/auth/refresh',
       '/auth/register',
       '/auth/reset-password',
+      '/catalogue/templates',
       '/health',
       '/me',
+      '/products',
+      '/products/{id}',
+      '/products/{id}/units',
+      '/purchase-orders/{id}',
       '/ready',
+      '/reports/export.csv',
+      '/reports/summary',
       '/staff',
       '/staff/invites',
       '/staff/invites/{id}',
       '/staff/{id}',
       '/staff/{id}/reset-code',
+      '/suppliers/cost-history',
+      '/suppliers/{id}',
+      '/sync/conflicts/{id}/resolve',
+      '/sync/events',
+      '/sync/pull',
     ]);
     const schemas = doc.components?.schemas ?? {};
     expect(Object.keys(schemas)).toEqual(
@@ -86,14 +99,28 @@ describe('OpenAPI document and generated client', () => {
       }
     }
     expect(secured.sort()).toEqual([
+      'DELETE /products/{id}',
       'DELETE /staff/invites/{id}',
+      'GET /alerts',
+      'GET /catalogue/templates',
       'GET /me',
+      'GET /reports/export.csv',
+      'GET /reports/summary',
       'GET /staff',
       'GET /staff/invites',
+      'GET /suppliers/cost-history',
+      'GET /sync/pull',
+      'PATCH /products/{id}',
       'PATCH /staff/{id}',
       'POST /auth/change-password',
+      'POST /products',
       'POST /staff/invites',
       'POST /staff/{id}/reset-code',
+      'POST /sync/conflicts/{id}/resolve',
+      'POST /sync/events',
+      'PUT /products/{id}/units',
+      'PUT /purchase-orders/{id}',
+      'PUT /suppliers/{id}',
     ]);
   });
 

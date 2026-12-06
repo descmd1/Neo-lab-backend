@@ -50,6 +50,8 @@ const baseSchema = z.object({
   AUTH_MAX_FAILED_LOGINS_PER_ACCOUNT: intFromString(1, 10_000).default(50),
   AUTH_MAX_ATTEMPTS_PER_IP: intFromString(1, 10_000).default(30),
   AUTH_REGISTRATION_INVITE_TTL_DAYS: intFromString(1, 90).default(14),
+  // demo/development only: a fixed, reusable registration code (refused in staging/production)
+  AUTH_DEMO_REGISTRATION_CODE: z.string().max(100).optional(),
   AUTH_ATTEMPT_WINDOW_SECONDS: intFromString(1, 86_400).default(900),
   AUTH_ARGON2_MEMORY_KIB: intFromString(8, 1_048_576).default(19_456),
   AUTH_ARGON2_PASSES: intFromString(1, 20).default(2),
@@ -93,6 +95,8 @@ export interface AuthConfig {
   maxAttemptsPerIp: number;
   /** default life of a registration code an operator issues */
   registrationInviteTtlDays: number;
+  /** demo only: a fixed code that registers any number of businesses; never set in staging/production */
+  demoRegistrationCode: string | undefined;
   attemptWindowSeconds: number;
   argon2: { memoryKiB: number; passes: number; parallelism: number };
 }
@@ -176,6 +180,10 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
   ) {
     problems.push(`AUTH_JWT_SECRET: at least ${JWT_SECRET_MIN_LENGTH} characters when set`);
   }
+  const demoCode = e.AUTH_DEMO_REGISTRATION_CODE?.trim() ?? '';
+  if (demoCode !== '' && productionLike) {
+    problems.push('AUTH_DEMO_REGISTRATION_CODE: not allowed in staging and production');
+  }
   if (e.AUTH_SESSION_MAX_DAYS < e.AUTH_REFRESH_TOKEN_TTL_DAYS) {
     problems.push('AUTH_SESSION_MAX_DAYS: must not be shorter than AUTH_REFRESH_TOKEN_TTL_DAYS');
   }
@@ -220,6 +228,7 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
       maxFailedLoginsPerAccount: e.AUTH_MAX_FAILED_LOGINS_PER_ACCOUNT,
       maxAttemptsPerIp: e.AUTH_MAX_ATTEMPTS_PER_IP,
       registrationInviteTtlDays: e.AUTH_REGISTRATION_INVITE_TTL_DAYS,
+      demoRegistrationCode: demoCode === '' ? undefined : demoCode,
       attemptWindowSeconds: e.AUTH_ATTEMPT_WINDOW_SECONDS,
       argon2: {
         memoryKiB: e.AUTH_ARGON2_MEMORY_KIB,

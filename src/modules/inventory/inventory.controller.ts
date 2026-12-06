@@ -1,0 +1,292 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Header,
+  Headers,
+  HttpCode,
+  Param,
+  ParseUUIDPipe,
+  Patch,
+  Post,
+  Put,
+  Query,
+} from '@nestjs/common';
+import {
+  ApiBody,
+  ApiHeader,
+  ApiNoContentResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiProduces,
+  ApiTags,
+} from '@nestjs/swagger';
+import { ApiErrors } from '../../platform/http/api-errors.js';
+import { Authenticated, CurrentAuth, RequirePermission } from '../auth/access.decorators.js';
+import type { AuthContext } from '../auth/auth-context.js';
+import type {
+  Alert,
+  CatalogueTemplate,
+  Conflict,
+  CostHistoryPoint,
+  PullResponse,
+  PushEventsResponse,
+  ReportSummary,
+} from './domain/contract.js';
+import { catalogueTemplates } from './domain/templates.js';
+import { InventoryService } from './inventory.service.js';
+import {
+  conflictResolutionSchema,
+  costHistoryQuerySchema,
+  csvQuerySchema,
+  parseOrThrow,
+  productCreateSchema,
+  productPatchSchema,
+  purchaseOrderSchema,
+  pushEventsSchema,
+  reportQuerySchema,
+  supplierSchema,
+  unitsSchema,
+} from './schemas.js';
+
+const OBJECT_BODY = { schema: { type: 'object', additionalProperties: true } } as const;
+const ARRAY_BODY = { schema: { type: 'array', items: { type: 'object' } } } as const;
+const IDEMPOTENCY = ApiHeader({
+  name: 'Idempotency-Key',
+  required: false,
+  description: 'Client-generated id of this change. Sending it again does nothing.',
+});
+
+@ApiTags('sync')
+@Controller('sync')
+export class SyncController {
+  constructor(private readonly inventory: InventoryService) {}
+
+  @Post('events')
+  @HttpCode(200)
+  @Authenticated()
+  @ApiOperation({
+    summary: 'Push stock events recorded on a device',
+    description:
+      'Idempotent by event id: an id seen before is returned in `duplicates`, never an error. ' +
+      'Each event is checked on its own; an invalid or forbidden one is returned in `rejected` ' +
+      'and the rest are still stored. The user, device and business come from the session.',
+  })
+  @ApiBody(OBJECT_BODY)
+  @ApiOkResponse({ description: '{ accepted, duplicates, rejected }' })
+  @ApiErrors(400)
+  push(@CurrentAuth() auth: AuthContext, @Body() body: unknown): Promise<PushEventsResponse> {
+    const req = parseOrThrow(pushEventsSchema, body);
+    return this.inventory.pushEvents(auth, req.events);
+  }
+
+  @Get('pull')
+  @Authenticated()
+  @ApiOperation({
+    summary: 'Snapshot of products, stock, batches, conflicts, suppliers and users',
+    description: 'Cost fields are removed for roles without cost.view.',
+  })
+  @ApiOkResponse({ description: 'PullResponse' })
+  pull(@CurrentAuth() auth: AuthContext): Promise<PullResponse> {
+    return this.inventory.pull(auth);
+  }
+
+  @Post('conflicts/:id/resolve')
+  @HttpCode(200)
+  @RequirePermission('stock.adjust')
+  @ApiOperation({ summary: 'Resolve a sync conflict (accept, set stock, or undo the sale)' })
+  @ApiBody(OBJECT_BODY)
+  @ApiOkResponse({ description: 'The resolved conflict' })
+  @ApiErrors(400, 404, 422)
+  resolve(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: unknown,
+  ): Promise<Conflict> {
+    return this.inventory.resolveConflict(auth, id, parseOrThrow(conflictResolutionSchema, body));
+  }
+}
+
+@ApiTags('catalogue')
+@Controller('products')
+export class ProductsController {
+  constructor(private readonly inventory: InventoryService) {}
+
+  @Post()
+  @HttpCode(204)
+  @RequirePermission('catalogue.write')
+  @IDEMPOTENCY
+  @ApiOperation({ summary: 'Create a product with its units (client-generated id)' })
+  @ApiBody(OBJECT_BODY)
+  @ApiNoContentResponse({ description: 'Created (or already existed).' })
+  @ApiErrors(400, 409, 422)
+  async create(
+    @CurrentAuth() auth: AuthContext,
+    @Headers('idempotency-key') key: string | undefined,
+    @Body() body: unknown,
+  ): Promise<void> {
+    const input = parseOrThrow(productCreateSchema, body);
+    const raw = body as { productId?: unknown };
+    const id = input.id ?? (typeof raw.productId === 'string' ? raw.productId : undefined);
+    if (id === undefined) parseOrThrow(productCreateSchema.required({ id: true }), body);
+    await this.inventory.createProduct(auth, key, { ...input, id: id ?? '' });
+  }
+
+  @Patch(':id')
+  @HttpCode(204)
+  @RequirePermission('catalogue.write')
+  @IDEMPOTENCY
+  @ApiOperation({ summary: 'Edit product fields' })
+  @ApiBody(OBJECT_BODY)
+  @ApiNoContentResponse({ description: 'Updated.' })
+  @ApiErrors(400, 404, 409)
+  async update(
+    @CurrentAuth() auth: AuthContext,
+    @Headers('idempotency-key') key: string | undefined,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: unknown,
+  ): Promise<void> {
+    await this.inventory.updateProduct(auth, key, id, parseOrThrow(productPatchSchema, body));
+  }
+
+  @Delete(':id')
+  @HttpCode(204)
+  @RequirePermission('record.archive')
+  @IDEMPOTENCY
+  @ApiOperation({ summary: 'Delete (archive) a product; its history is kept' })
+  @ApiNoContentResponse({ description: 'Archived.' })
+  @ApiErrors(400, 404)
+  async remove(
+    @CurrentAuth() auth: AuthContext,
+    @Headers('idempotency-key') key: string | undefined,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ): Promise<void> {
+    await this.inventory.deleteProduct(auth, key, id);
+  }
+
+  @Put(':id/units')
+  @HttpCode(204)
+  @RequirePermission('catalogue.write')
+  @IDEMPOTENCY
+  @ApiOperation({ summary: 'Replace the units of a product' })
+  @ApiBody(ARRAY_BODY)
+  @ApiNoContentResponse({ description: 'Replaced.' })
+  @ApiErrors(400, 404, 409)
+  async units(
+    @CurrentAuth() auth: AuthContext,
+    @Headers('idempotency-key') key: string | undefined,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: unknown,
+  ): Promise<void> {
+    await this.inventory.replaceProductUnits(auth, key, id, parseOrThrow(unitsSchema, body));
+  }
+}
+
+@ApiTags('suppliers')
+@Controller()
+export class SuppliersController {
+  constructor(private readonly inventory: InventoryService) {}
+
+  @Get('suppliers/cost-history')
+  @Authenticated()
+  @ApiOperation({ summary: 'Cost per base unit of each delivery (empty without cost.view)' })
+  @ApiOkResponse({ description: 'CostHistoryPoint[]' })
+  costHistory(
+    @CurrentAuth() auth: AuthContext,
+    @Query() query: Record<string, string>,
+  ): Promise<CostHistoryPoint[]> {
+    const q = parseOrThrow(costHistoryQuerySchema, query);
+    return this.inventory.costHistory(auth, q.productId, q.supplierId);
+  }
+
+  @Put('suppliers/:id')
+  @HttpCode(204)
+  @RequirePermission('catalogue.write')
+  @IDEMPOTENCY
+  @ApiOperation({ summary: 'Create or update a supplier' })
+  @ApiBody(OBJECT_BODY)
+  @ApiNoContentResponse({ description: 'Saved.' })
+  @ApiErrors(400, 409)
+  async supplier(
+    @CurrentAuth() auth: AuthContext,
+    @Headers('idempotency-key') key: string | undefined,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: unknown,
+  ): Promise<void> {
+    const s = parseOrThrow(supplierSchema, { ...(body as object), id });
+    await this.inventory.upsertSupplier(auth, key, s);
+  }
+
+  @Put('purchase-orders/:id')
+  @HttpCode(204)
+  @RequirePermission('catalogue.write')
+  @IDEMPOTENCY
+  @ApiOperation({ summary: 'Create or update a purchase order' })
+  @ApiBody(OBJECT_BODY)
+  @ApiNoContentResponse({ description: 'Saved.' })
+  @ApiErrors(400, 409, 422)
+  async purchaseOrder(
+    @CurrentAuth() auth: AuthContext,
+    @Headers('idempotency-key') key: string | undefined,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: unknown,
+  ): Promise<void> {
+    const po = parseOrThrow(purchaseOrderSchema, { ...(body as object), id });
+    await this.inventory.upsertPurchaseOrder(auth, key, po);
+  }
+}
+
+@ApiTags('catalogue')
+@Controller('catalogue')
+export class CatalogueController {
+  @Get('templates')
+  @Authenticated()
+  @ApiOperation({ summary: 'Preloaded afro-food products with their usual units' })
+  @ApiOkResponse({ description: 'CatalogueTemplate[]' })
+  templates(): CatalogueTemplate[] {
+    return catalogueTemplates();
+  }
+}
+
+@ApiTags('reports')
+@Controller()
+export class ReportsController {
+  constructor(private readonly inventory: InventoryService) {}
+
+  @Get('alerts')
+  @Authenticated()
+  @ApiOperation({ summary: 'Low-stock and near-expiry alerts' })
+  @ApiOkResponse({ description: 'Alert[]' })
+  alerts(@CurrentAuth() auth: AuthContext): Promise<Alert[]> {
+    return this.inventory.alerts(auth);
+  }
+
+  @Get('reports/summary')
+  @RequirePermission('report.view')
+  @ApiOperation({ summary: 'Sales, profit, waste and stock figures for a date range' })
+  @ApiOkResponse({ description: 'ReportSummary' })
+  @ApiErrors(400)
+  summary(
+    @CurrentAuth() auth: AuthContext,
+    @Query() query: Record<string, string>,
+  ): Promise<ReportSummary> {
+    const q = parseOrThrow(reportQuerySchema, query);
+    return this.inventory.report(auth, q.from, q.to);
+  }
+
+  @Get('reports/export.csv')
+  @RequirePermission('data.export')
+  @Header('Content-Type', 'text/csv; charset=utf-8')
+  @ApiProduces('text/csv')
+  @ApiOperation({ summary: 'CSV export: summary, stock or sales' })
+  @ApiOkResponse({ description: 'CSV file' })
+  @ApiErrors(400)
+  async exportCsv(
+    @CurrentAuth() auth: AuthContext,
+    @Query() query: Record<string, string>,
+  ): Promise<string> {
+    const q = parseOrThrow(csvQuerySchema, query);
+    return this.inventory.csv(auth, q.kind, q.from, q.to);
+  }
+}

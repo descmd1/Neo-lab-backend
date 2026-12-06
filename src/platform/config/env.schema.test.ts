@@ -155,6 +155,22 @@ describe('authentication settings', () => {
     ).toBe(5);
   });
 
+  it('allows a demo registration code only outside staging and production', () => {
+    expect(parseConfig(DEV).auth.demoRegistrationCode).toBeUndefined();
+    expect(
+      parseConfig({ ...DEV, AUTH_DEMO_REGISTRATION_CODE: '' }).auth.demoRegistrationCode,
+    ).toBeUndefined();
+    expect(
+      parseConfig({ ...DEV, AUTH_DEMO_REGISTRATION_CODE: ' 123456 ' }).auth.demoRegistrationCode,
+    ).toBe('123456');
+    expect(problems({ ...PROD, AUTH_DEMO_REGISTRATION_CODE: '123456' })).toEqual([
+      expect.stringContaining('AUTH_DEMO_REGISTRATION_CODE: not allowed'),
+    ]);
+    expect(
+      problems({ ...PROD, APP_ENV: 'staging', AUTH_DEMO_REGISTRATION_CODE: '123456' }),
+    ).toHaveLength(1);
+  });
+
   it('bounds the registration code lifetime to 1..90 days', () => {
     expect(problems({ ...DEV, AUTH_REGISTRATION_INVITE_TTL_DAYS: '0' })).toHaveLength(1);
     expect(problems({ ...DEV, AUTH_REGISTRATION_INVITE_TTL_DAYS: '91' })).toHaveLength(1);
