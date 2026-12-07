@@ -231,6 +231,68 @@ describe('POST /auth/refresh', () => {
     expect((await me(t.owner.accessToken)).statusCode).toBe(200);
   });
 
+  it('returns the current user and permissions, the same as GET /me (DEF-028 B1)', async () => {
+    const t = await api.register();
+    const res = await api.call('POST', '/auth/refresh', {
+      body: { refreshToken: t.owner.refreshToken },
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json<{
+      user: { id: string; displayName: string; role: string };
+      permissions: string[];
+    }>();
+    const profile = (await me(t.owner.accessToken)).json<{
+      user: { id: string; displayName: string; role: string };
+      permissions: string[];
+    }>();
+    expect(body.user).toEqual({
+      id: profile.user.id,
+      displayName: profile.user.displayName,
+      role: 'owner',
+    });
+    expect(body.permissions).toEqual(profile.permissions);
+    expect(body.permissions).toContain('staff.manage_managers');
+  });
+
+  it('reflects a demotion at the next renewal: manager → attendant, without signing in again', async () => {
+    const t = await api.register();
+    const manager = await api.addStaff(t.owner.accessToken, 'manager');
+    const demoted = await api.call('PATCH', `/staff/${manager.user.id}`, {
+      token: t.owner.accessToken,
+      body: { role: 'attendant' },
+    });
+    expect(demoted.statusCode).toBe(200);
+    const res = await api.call('POST', '/auth/refresh', {
+      body: { refreshToken: manager.refreshToken },
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json<{ accessToken: string; user: { role: string }; permissions: string[] }>();
+    expect(body.user.role).toBe('attendant');
+    expect(body.permissions).toEqual(['sale.record', 'stock.spoilage', 'count.enter']);
+    expect(body.permissions).not.toContain('cost.view');
+    // the server is the authority regardless of what the device believes: manager-only calls are refused
+    expect((await api.call('GET', '/staff', { token: body.accessToken })).statusCode).toBe(403);
+  });
+
+  it('reflects a promotion at the next renewal: attendant → manager', async () => {
+    const t = await api.register();
+    const attendant = await api.addStaff(t.owner.accessToken, 'attendant');
+    expect(
+      (
+        await api.call('PATCH', `/staff/${attendant.user.id}`, {
+          token: t.owner.accessToken,
+          body: { role: 'manager' },
+        })
+      ).statusCode,
+    ).toBe(200);
+    const body = (
+      await api.call('POST', '/auth/refresh', { body: { refreshToken: attendant.refreshToken } })
+    ).json<{ user: { role: string }; permissions: string[] }>();
+    expect(body.user.role).toBe('manager');
+    expect(body.permissions).toContain('cost.view');
+    expect(body.permissions).not.toContain('staff.manage_managers');
+  });
+
   it('treats reuse of a spent refresh token as theft: the whole session ends and is audited', async () => {
     const t = await api.register();
     const first = await api.call('POST', '/auth/refresh', {

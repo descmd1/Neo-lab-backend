@@ -1,6 +1,6 @@
 import { ApiProperty } from '@nestjs/swagger';
-import type { IssuedSession } from '../session.service.js';
-import type { Role } from '../rbac/permissions.js';
+import type { IssuedSession, RefreshedSession } from '../session.service.js';
+import { PERMISSIONS, permissionsFor, type Permission, type Role } from '../rbac/permissions.js';
 
 /** The plain data of a DTO class, so results can be spread and extended. */
 export type Plain<T> = { [K in keyof T]: T[K] };
@@ -50,6 +50,26 @@ export class SessionResponseDto extends TokensDto {
   user!: SessionUserDto;
 }
 
+/**
+ * POST /auth/refresh. The token pair plus the person's CURRENT user and permissions, so a role
+ * change made since sign-in (for example an owner demoting a manager) reaches the device at its
+ * next renewal. The server stays the authority: every request is checked against the database.
+ */
+export class RefreshResponseDto extends TokensDto {
+  @ApiProperty({
+    type: SessionUserDto,
+    description: 'Who the person is now (role read at refresh).',
+  })
+  user!: SessionUserDto;
+
+  @ApiProperty({
+    enum: PERMISSIONS,
+    isArray: true,
+    description: 'What the current role may do (same list as GET /me).',
+  })
+  permissions!: Permission[];
+}
+
 export function toTokensDto(s: IssuedSession): Plain<TokensDto> {
   return {
     tokenType: 'Bearer',
@@ -68,5 +88,13 @@ export function toSessionResponse(
   return {
     ...toTokensDto(s),
     user: { id: user.id, displayName: user.displayName, role: user.role },
+  };
+}
+
+export function toRefreshResponse(s: RefreshedSession): Plain<RefreshResponseDto> {
+  return {
+    ...toTokensDto(s),
+    user: { id: s.user.id, displayName: s.user.displayName, role: s.user.role },
+    permissions: permissionsFor(s.user.role),
   };
 }

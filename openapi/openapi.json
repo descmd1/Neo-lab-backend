@@ -461,6 +461,79 @@
         ],
         "type": "object"
       },
+      "RefreshResponseDto": {
+        "properties": {
+          "accessToken": {
+            "description": "Short-lived JWT; send as `Authorization: Bearer <token>`.",
+            "type": "string"
+          },
+          "accessTokenExpiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "deviceId": {
+            "description": "Identifies this device. Store it and send it on the next sign-in.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "permissions": {
+            "description": "What the current role may do (same list as GET /me).",
+            "items": {
+              "enum": [
+                "sale.record",
+                "stock.in",
+                "stock.spoilage",
+                "stock.adjust",
+                "count.enter",
+                "count.submit",
+                "cost.view",
+                "catalogue.write",
+                "record.archive",
+                "report.view",
+                "data.export",
+                "staff.manage_attendants",
+                "staff.manage_managers",
+                "business.settings"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "refreshToken": {
+            "description": "Single-use. Exchange it at POST /auth/refresh for a new pair; using it twice ends the session.",
+            "type": "string"
+          },
+          "refreshTokenExpiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "tokenType": {
+            "enum": [
+              "Bearer"
+            ],
+            "type": "string"
+          },
+          "user": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SessionUserDto"
+              }
+            ],
+            "description": "Who the person is now (role read at refresh)."
+          }
+        },
+        "required": [
+          "tokenType",
+          "accessToken",
+          "accessTokenExpiresAt",
+          "refreshToken",
+          "refreshTokenExpiresAt",
+          "deviceId",
+          "user",
+          "permissions"
+        ],
+        "type": "object"
+      },
       "RegisterDto": {
         "properties": {
           "businessName": {
@@ -731,46 +804,6 @@
           "status",
           "createdAt",
           "deactivatedAt"
-        ],
-        "type": "object"
-      },
-      "TokensDto": {
-        "properties": {
-          "accessToken": {
-            "description": "Short-lived JWT; send as `Authorization: Bearer <token>`.",
-            "type": "string"
-          },
-          "accessTokenExpiresAt": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "deviceId": {
-            "description": "Identifies this device. Store it and send it on the next sign-in.",
-            "format": "uuid",
-            "type": "string"
-          },
-          "refreshToken": {
-            "description": "Single-use. Exchange it at POST /auth/refresh for a new pair; using it twice ends the session.",
-            "type": "string"
-          },
-          "refreshTokenExpiresAt": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "tokenType": {
-            "enum": [
-              "Bearer"
-            ],
-            "type": "string"
-          }
-        },
-        "required": [
-          "tokenType",
-          "accessToken",
-          "accessTokenExpiresAt",
-          "refreshToken",
-          "refreshTokenExpiresAt",
-          "deviceId"
         ],
         "type": "object"
       },
@@ -1101,7 +1134,7 @@
     },
     "/auth/refresh": {
       "post": {
-        "description": "Refresh tokens are single use and rotate. Presenting one that was already used ends the whole session (treated as theft); the client must sign in again.",
+        "description": "Refresh tokens are single use and rotate. Presenting one that was already used ends the whole session (treated as theft); the client must sign in again. The response also carries the person’s current user (role read now) and permissions, so a role change made since sign-in applies at the next renewal.",
         "operationId": "AuthController_refresh",
         "parameters": [],
         "requestBody": {
@@ -1119,7 +1152,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TokensDto"
+                  "$ref": "#/components/schemas/RefreshResponseDto"
                 }
               }
             },
