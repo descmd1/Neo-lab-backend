@@ -1,4 +1,5 @@
 import type { Batch, StockEvent, StockLevel, Unit } from './contract.js';
+import { localDate } from './dates.js';
 
 /**
  * Event projection with FEFO (first-expiry-first-out): a 1:1 port of the PWA's
@@ -27,6 +28,18 @@ export interface Allocation {
   batchId: string | null;
   qtyBase: number;
   costPerBaseMinor?: number;
+  /** a sale took this from an expired batch because a Manager or Owner approved the batch (D-063) */
+  viaExpiredApproval?: true;
+}
+
+/**
+ * Inputs of a replay besides the events (D-063). Both come from the server, never from a device:
+ * the business time zone (a batch is usable through the whole local day of its expiry date) and the
+ * ids of the batches that an authenticated Owner or Manager approved for sale after expiry.
+ */
+export interface ProjectionOptions {
+  timeZone?: string;
+  approvedExpiredBatchIds?: ReadonlySet<string>;
 }
 
 export interface ProductState {
@@ -36,10 +49,12 @@ export interface ProductState {
 }
 
 export interface StockIssue {
-  kind: 'negative_stock';
+  kind: 'negative_stock' | 'expired_stock';
   productId: string;
   eventId: string;
   shortByBase: number;
+  /** expired_stock: the unapproved expired batches the sale could not use */
+  batchIds?: string[];
 }
 
 /** What one event did to stock, in base units, at its replay position (D-057). */
@@ -58,16 +73,23 @@ export interface ProjectionState {
   issues: StockIssue[];
   /** per event id, filled during replay; read-only audit information, never an input */
   movements: Map<string, Movement>;
+  options: ProjectionOptions;
 }
 
-export function emptyState(): ProjectionState {
+export function emptyState(options: ProjectionOptions = {}): ProjectionState {
   return {
     products: new Map(),
     allocations: new Map(),
     voidedSales: new Set(),
     issues: [],
     movements: new Map(),
+    options,
   };
+}
+
+/** True when the batch has an expiry date and `at` falls on a later local day (D-063). */
+export function isExpiredAt(b: Pick<Batch, 'expiryDate'>, at: string, timeZone = 'UTC'): boolean {
+  return b.expiryDate !== undefined && localDate(new Date(at), timeZone) > b.expiryDate;
 }
 
 function getProduct(s: ProjectionState, productId: string): ProductState {
@@ -98,6 +120,8 @@ function deduct(
   qtyBase: number,
   flagShortage: boolean,
   preferBatchId?: string,
+  /** sales only: skip expired batches unless approved, and flag what could not be covered */
+  saleAt?: string,
 ): Allocation[] {
   const allocs: Allocation[] = [];
   let need = round6(qtyBase);
@@ -105,13 +129,28 @@ function deduct(
   const ordered = fefoOrder(p.batches);
   const named = preferBatchId === undefined ? -1 : ordered.findIndex((b) => b.id === preferBatchId);
   if (named > 0) ordered.unshift(...ordered.splice(named, 1));
+  const skipped: Batch[] = [];
   for (const b of ordered) {
     if (need <= 0) break;
     if (b.qtyRemainingBase <= 0) continue;
+    let viaApproval = false;
+    if (saleAt !== undefined && isExpiredAt(b, saleAt, s.options.timeZone)) {
+      // an expired batch is sold from only after an Owner or Manager approved it (D-063)
+      if (s.options.approvedExpiredBatchIds?.has(b.id) !== true) {
+        skipped.push(b);
+        continue;
+      }
+      viaApproval = true;
+    }
     const take = Math.min(b.qtyRemainingBase, need);
     b.qtyRemainingBase = round6(b.qtyRemainingBase - take);
     need = round6(need - take);
-    allocs.push({ batchId: b.id, qtyBase: take, costPerBaseMinor: b.costPerBaseMinor });
+    allocs.push({
+      batchId: b.id,
+      qtyBase: take,
+      costPerBaseMinor: b.costPerBaseMinor,
+      ...(viaApproval ? { viaExpiredApproval: true as const } : {}),
+    });
   }
   if (need > 0) {
     const before = p.looseQtyBase;
@@ -119,7 +158,22 @@ function deduct(
     allocs.push({ batchId: null, qtyBase: need, costPerBaseMinor: p.lastCostPerBaseMinor });
     const shortBy = round6(Math.min(need, need - Math.max(before, 0)));
     if (flagShortage && p.looseQtyBase < 0 && shortBy > 0) {
-      s.issues.push({ kind: 'negative_stock', productId, eventId, shortByBase: shortBy });
+      // the part that unapproved expired stock could physically have covered is reported as
+      // expired_stock; only the rest is a real shortfall (D-006, D-063)
+      const expiredQty = round6(skipped.reduce((t, b) => t + b.qtyRemainingBase, 0));
+      const expiredPart = round6(Math.min(shortBy, expiredQty));
+      if (expiredPart > 0) {
+        s.issues.push({
+          kind: 'expired_stock',
+          productId,
+          eventId,
+          shortByBase: expiredPart,
+          batchIds: skipped.map((b) => b.id),
+        });
+      }
+      const rest = round6(shortBy - expiredPart);
+      if (rest > 0)
+        s.issues.push({ kind: 'negative_stock', productId, eventId, shortByBase: rest });
     }
   }
   p.batches = p.batches.filter((b) => b.qtyRemainingBase > 0);
@@ -161,7 +215,10 @@ export function applyEvent(s: ProjectionState, e: StockEvent): void {
       break;
     }
     case 'sale':
-      s.allocations.set(e.id, deduct(s, p, e.productId, e.id, e.payload.qtyBase, true));
+      s.allocations.set(
+        e.id,
+        deduct(s, p, e.productId, e.id, e.payload.qtyBase, true, undefined, e.occurredAt),
+      );
       s.movements.set(e.id, { deltaBase: -e.payload.qtyBase });
       break;
     case 'spoilage':
@@ -267,8 +324,8 @@ export function sortEvents<T extends Orderable>(events: T[]): T[] {
   return keyed.map((k) => k.e);
 }
 
-export function project(events: StockEvent[]): ProjectionState {
-  const state = emptyState();
+export function project(events: StockEvent[], options: ProjectionOptions = {}): ProjectionState {
+  const state = emptyState(options);
   for (const e of sortEvents(events)) applyEvent(state, e);
   return state;
 }

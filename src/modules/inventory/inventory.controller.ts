@@ -34,6 +34,7 @@ import type {
   Conflict,
   CostHistoryPoint,
   CountVarianceLine,
+  ExpiredStockApproval,
   PullResponse,
   PushEventsResponse,
   ReportSummary,
@@ -56,6 +57,7 @@ import {
   reportQuerySchema,
   supplierSchema,
   unitsSchema,
+  expiredApprovalSchema,
 } from './schemas.js';
 
 const OBJECT_BODY = { schema: { type: 'object', additionalProperties: true } } as const;
@@ -230,9 +232,9 @@ export class StockController {
   }
 
   @Get('counts/:sessionId/variance')
-  @Authenticated()
+  @RequirePermission('count.submit')
   @ApiOperation({
-    summary: 'Variance of a stock-count session',
+    summary: 'Variance of a stock-count session (Owner and Manager only)',
     description:
       "For each count in the session: what the server replayed as on hand at that count's replay position " +
       '(occurredAt, id), the counted quantity and the variance. Quantities are exact decimal strings in base units. ' +
@@ -254,6 +256,9 @@ export class StockController {
   @ApiOperation({
     summary: 'Every stock movement of one product, in replay order',
     description:
+      'Owner and Manager get the full history. An Attendant gets a restricted operational history: only sales, voids, ' +
+      'deliveries and spoilage, without adjustments, counts or variance, without user, device, sequence, note or flag ' +
+      'details, and without any cost. ' +
       'Deliveries, sales, voids, spoilage, adjustments and counts with the server-computed change, the FEFO batch ' +
       'allocations of each removal, and for a count the expected stock and variance at its replay position. ' +
       'Quantities are exact decimal strings in base units. Cost fields are removed for roles without cost.view.',
@@ -265,6 +270,31 @@ export class StockController {
     @Param('productId', new ParseUUIDPipe()) productId: string,
   ): Promise<StockMovement[]> {
     return this.inventory.stockMovements(auth, productId);
+  }
+
+  @Post(':productId/batches/:batchId/approve-expired')
+  @HttpCode(200)
+  @RequirePermission('stock.adjust')
+  @ApiOperation({
+    summary: 'Approve the sale of an expired batch (Owner and Manager only)',
+    description:
+      'Until a Manager or Owner approves it, a sale is never allocated from a batch whose expiry date has passed ' +
+      "(in the business's time zone); the sale is still recorded and flagged `expired_stock`. The approval is " +
+      'stored with the approving user and the quantity left, and writes an audit entry. It does not change the ' +
+      'expiry date or any event. Repeating it returns the existing approval. Spoilage, adjustments and counts ' +
+      'can still remove expired stock without approval.',
+  })
+  @ApiBody(OBJECT_BODY)
+  @ApiOkResponse({ description: 'ExpiredStockApproval' })
+  @ApiErrors(400, 404, 409)
+  approveExpired(
+    @CurrentAuth() auth: AuthContext,
+    @Param('productId', new ParseUUIDPipe()) productId: string,
+    @Param('batchId', new ParseUUIDPipe()) batchId: string,
+    @Body() body: unknown,
+  ): Promise<ExpiredStockApproval> {
+    const { note } = parseOrThrow(expiredApprovalSchema, body ?? {});
+    return this.inventory.approveExpired(auth, productId, batchId, note);
   }
 
   @Get(':productId/batches')

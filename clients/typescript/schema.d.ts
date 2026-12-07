@@ -592,6 +592,26 @@ export interface paths {
     readonly patch?: never;
     readonly trace?: never;
   };
+  readonly '/stock/{productId}/batches/{batchId}/approve-expired': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * Approve the sale of an expired batch (Owner and Manager only)
+     * @description Until a Manager or Owner approves it, a sale is never allocated from a batch whose expiry date has passed (in the business's time zone); the sale is still recorded and flagged `expired_stock`. The approval is stored with the approving user and the quantity left, and writes an audit entry. It does not change the expiry date or any event. Repeating it returns the existing approval. Spoilage, adjustments and counts can still remove expired stock without approval.
+     */
+    readonly post: operations['StockController_approveExpired'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
   readonly '/stock/{productId}/movements': {
     readonly parameters: {
       readonly query?: never;
@@ -601,7 +621,7 @@ export interface paths {
     };
     /**
      * Every stock movement of one product, in replay order
-     * @description Deliveries, sales, voids, spoilage, adjustments and counts with the server-computed change, the FEFO batch allocations of each removal, and for a count the expected stock and variance at its replay position. Quantities are exact decimal strings in base units. Cost fields are removed for roles without cost.view.
+     * @description Owner and Manager get the full history. An Attendant gets a restricted operational history: only sales, voids, deliveries and spoilage, without adjustments, counts or variance, without user, device, sequence, note or flag details, and without any cost. Deliveries, sales, voids, spoilage, adjustments and counts with the server-computed change, the FEFO batch allocations of each removal, and for a count the expected stock and variance at its replay position. Quantities are exact decimal strings in base units. Cost fields are removed for roles without cost.view.
      */
     readonly get: operations['StockController_movements'];
     readonly put?: never;
@@ -620,7 +640,7 @@ export interface paths {
       readonly cookie?: never;
     };
     /**
-     * Variance of a stock-count session
+     * Variance of a stock-count session (Owner and Manager only)
      * @description For each count in the session: what the server replayed as on hand at that count's replay position (occurredAt, id), the counted quantity and the variance. Quantities are exact decimal strings in base units. `reportedExpectedBase` is what the device said; it is recorded, never used.
      */
     readonly get: operations['StockController_countVariance'];
@@ -3212,6 +3232,78 @@ export interface operations {
       };
     };
   };
+  readonly StockController_approveExpired: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path: {
+        readonly batchId: string;
+        readonly productId: string;
+      };
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': {
+          readonly [key: string]: unknown;
+        };
+      };
+    };
+    readonly responses: {
+      /** @description ExpiredStockApproval */
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Signed in, but the role does not allow this. */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not found (also returned for records that belong to another business). */
+      readonly 404: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Conflicts with existing data. */
+      readonly 409: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
   readonly StockController_movements: {
     readonly parameters: {
       readonly query?: never;
@@ -3288,6 +3380,15 @@ export interface operations {
       };
       /** @description Missing, invalid or expired access token, or the session was ended. */
       readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Signed in, but the role does not allow this. */
+      readonly 403: {
         headers: {
           readonly [name: string]: unknown;
         };

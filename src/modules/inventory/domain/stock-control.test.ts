@@ -323,3 +323,87 @@ describe('event validation', () => {
     ).toBe(true);
   });
 });
+
+describe('expired stock needs approval (D-063)', () => {
+  // the events are on 2030-01-01; the batch below expired the day before
+  const EXPIRED = '2029-12-31';
+  const approved = (...ids: string[]) => ({ approvedExpiredBatchIds: new Set(ids) });
+  const batchesOf = (events: StockEvent[], options = {}) =>
+    project(events, options).products.get(P)?.batches ?? [];
+
+  it('skips an expired batch for a sale, taking fresh stock first and recording the rest as expired_stock', () => {
+    const events = [
+      stockIn(1, 0, 5, { expiryDate: EXPIRED }),
+      stockIn(2, 1, 3, { expiryDate: '2031-01-01' }),
+      sale(10, 10, 4),
+    ];
+    const s = project(events);
+    expect((s.allocations.get(uuid(10)) ?? []).map((a) => `${a.batchId}:${a.qtyBase}`)).toEqual([
+      'batch-2:3',
+      'null:1',
+    ]);
+    expect(s.issues.filter((i) => i.eventId === uuid(10)).map((i) => i.kind)).toEqual([
+      'expired_stock',
+    ]);
+    expect(batchesOf(events).find((b) => b.id === 'batch-1')?.qtyRemainingBase).toBe(5);
+  });
+
+  it('allocates the expired batch once it is approved, marking the allocation, with no flag', () => {
+    const events = [stockIn(1, 0, 5, { expiryDate: EXPIRED }), sale(10, 10, 2)];
+    const s = project(events, approved('batch-1'));
+    const a = s.allocations.get(uuid(10)) ?? [];
+    expect(a.map((x) => x.batchId)).toEqual(['batch-1']);
+    expect(a[0]?.viaExpiredApproval).toBe(true);
+    expect(s.issues.some((i) => i.eventId === uuid(10))).toBe(false);
+  });
+
+  it('does not change the expiry date and leaves non-expired and undated batches alone', () => {
+    const events = [stockIn(1, 0, 5, { expiryDate: EXPIRED }), stockIn(2, 1, 5), sale(10, 10, 2)];
+    const b = batchesOf(events, approved('batch-1'));
+    expect(b.find((x) => x.id === 'batch-1')?.expiryDate).toBe(EXPIRED);
+    const plain = project(events).allocations.get(uuid(10)) ?? [];
+    expect(plain.map((x) => x.batchId)).toEqual(['batch-2']); // undated is not expired
+    expect(project(events).issues.some((i) => i.eventId === uuid(10))).toBe(false);
+  });
+
+  it('judges expiry at the event time in the business timezone, not at reading time', () => {
+    // 23:30 UTC on 2029-12-31 is already 2030-01-01 in Lagos (UTC+1), so the batch is expired there
+    const lateSale = { ...sale(10, 0, 1), occurredAt: '2029-12-31T23:30:00.000Z' };
+    const events = [
+      { ...stockIn(1, 0, 5, { expiryDate: '2029-12-31' }), occurredAt: '2029-12-30T00:00:00.000Z' },
+      lateSale,
+    ];
+    expect(project(events, { timeZone: 'UTC' }).issues.some((i) => i.eventId === uuid(10))).toBe(
+      false,
+    );
+    expect(
+      project(events, { timeZone: 'Africa/Lagos' }).issues.some((i) => i.eventId === uuid(10)),
+    ).toBe(true);
+  });
+
+  it('is the same for every arrival order of the same events, with and without approval', () => {
+    const events = [
+      stockIn(1, 0, 5, { expiryDate: EXPIRED }),
+      stockIn(2, 1, 2, { expiryDate: '2031-01-01' }),
+      sale(10, 10, 3),
+      sale(11, 11, 2),
+    ];
+    for (const opts of [{}, approved('batch-1')]) {
+      const seen = new Set(
+        permutations(events).map((order) =>
+          JSON.stringify(
+            [...project(order, opts).allocations].sort(([a], [b]) => (a < b ? -1 : 1)),
+          ),
+        ),
+      );
+      expect(seen.size).toBe(1);
+    }
+  });
+
+  it('applies only to sales: spoilage can still write expired stock off', () => {
+    const events = [stockIn(1, 0, 5, { expiryDate: EXPIRED }), spoil(10, 10, 5, 'batch-1')];
+    const s = project(events);
+    expect(onHand(s.products.get(P))).toBe(0);
+    expect(s.issues.some((i) => i.eventId === uuid(10))).toBe(false);
+  });
+});

@@ -138,6 +138,11 @@ export const pullQuerySchema = z
   })
   .strict();
 
+/** POST .../approve-expired: an optional reason, kept with the approval. Nothing else is accepted. */
+export const expiredApprovalSchema = z
+  .object({ note: z.string().trim().max(500).optional() })
+  .strict();
+
 export const conflictListQuerySchema = z
   .object({ status: z.enum(['open', 'resolved']).optional() })
   .strict();

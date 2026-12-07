@@ -831,18 +831,37 @@ describe('E. physical counts and variance at the replay position', () => {
     expect(all.map((f) => f.kind)).toEqual(['negative_stock']);
   });
 
-  it('shows no cost to attendants and allows only managers and owners to submit counts', async () => {
+  it('lets only managers and owners submit counts and read variance; attendants get a restricted history', async () => {
     const s = await shop();
     const p = await product(s.owner);
-    await push(s.owner, [stockIn(p, 10, 0)]);
+    await push(s.owner, [stockIn(p, 10, 0), sale(p, 1, 5)]);
     const c = count(p, 7, 20, 'perm');
     expect((await push(s.attendant, [c])).rejected.map((x) => x.code)).toEqual(['forbidden']);
     expect((await push(s.manager, [c])).accepted).toEqual([c.id]);
-    const res = await req('GET', '/stock/counts/perm/variance', s.attendant);
-    expect(res.statusCode).toBe(200);
-    expect(res.body).not.toMatch(/Minor/);
+    // variance: Owner and Manager only, enforced in the backend
+    for (const token of [s.owner, s.manager]) {
+      expect((await req('GET', '/stock/counts/perm/variance', token)).statusCode).toBe(200);
+    }
+    const denied = await req('GET', '/stock/counts/perm/variance', s.attendant);
+    expect(denied.statusCode).toBe(403);
+    expect(denied.body).not.toMatch(/varianceBase|expectedBase/);
+    // movements: management sees everything, the attendant a restricted operational view
+    const full = await moves(s.manager, p);
+    expect(full.map((m) => m.type)).toEqual(['stock_in', 'sale', 'count']);
+    expect(full.find((m) => m.type === 'count')).toMatchObject({
+      expectedBase: '9',
+      countedBase: '7',
+      deltaBase: '-2',
+    });
     const mv = await req('GET', `/stock/${p.id}/movements`, s.attendant);
-    expect(mv.body).not.toMatch(/costPerBaseMinor|totalCostMinor|valueMinor/);
+    expect(mv.statusCode).toBe(200);
+    expect(mv.body).not.toMatch(
+      /Minor|cost|margin|valuation|expectedBase|varianceBase|countedBase|userId|deviceId|seq|note/i,
+    );
+    const rows = mv.json<Move[]>();
+    expect(rows.map((m) => m.type)).toEqual(['stock_in', 'sale']); // no counts, no adjustments
+    expect(Object.keys(rows[1]?.allocations?.[0] ?? {}).sort()).toEqual(['batchId', 'qtyBase']);
+    expect(rows[1]?.allocations?.[0]?.qtyBase).toBe('1');
   });
 
   it('keeps counts, movements and batches inside their own business', async () => {

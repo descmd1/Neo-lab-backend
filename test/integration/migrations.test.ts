@@ -63,6 +63,7 @@ const ALL_MIGRATIONS = [
   '0006_operator_identity',
   '0007_unit_immutability',
   '0008_sync_changes',
+  '0009_expired_stock_approval',
 ];
 
 const EXPECTED_TABLES = [
@@ -76,6 +77,7 @@ const EXPECTED_TABLES = [
   'count_session',
   'currency',
   'device',
+  'expired_stock_approval',
   'invite',
   'login_identity',
   'mutation_receipt',
@@ -147,7 +149,7 @@ describe('migrations from an empty database', () => {
             'operator_account', 'operator_request'
           )
         ORDER BY 1`);
-      expect(r.rows.length).toBe(20);
+      expect(r.rows.length).toBe(21);
       for (const row of r.rows) {
         expect(row.relrowsecurity, row.relname).toBe(true);
         expect(row.relforcerowsecurity, row.relname).toBe(true);
@@ -229,6 +231,7 @@ describe('rollback', () => {
     const db = await freshDb(true);
     const c = await db.ownerClient();
     try {
+      expect(await migrateDown(c, dir, 1)).toEqual(['0009_expired_stock_approval']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0008_sync_changes']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0007_unit_immutability']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0006_operator_identity']);
@@ -298,6 +301,7 @@ describe('migration 0006 on a database that already holds 0004 data', () => {
         '0006_operator_identity',
         '0007_unit_immutability',
         '0008_sync_changes',
+        '0009_expired_stock_approval',
       ]);
 
       const state = await c.query<{ token_hash: string; revoked: boolean; used: boolean }>(
@@ -449,6 +453,7 @@ describe('migration 0006 on a database that already holds main 0005_sync_api dat
         '0006_operator_identity',
         '0007_unit_immutability',
         '0008_sync_changes',
+        '0009_expired_stock_approval',
       ]);
 
       await c.query('BEGIN');
@@ -520,16 +525,18 @@ describe('migration 0006 on a database that already holds main 0005_sync_api dat
         ),
       ).rejects.toMatchObject({ code: '23514', constraint: 'registration_invite_email_required' });
       const status = await migrationStatus(c, dir);
-      expect(status.applied.slice(-4)).toEqual([
+      expect(status.applied.slice(-5)).toEqual([
         '0005_sync_api',
         '0006_operator_identity',
         '0007_unit_immutability',
         '0008_sync_changes',
+        '0009_expired_stock_approval',
       ]);
       expect(status.pending).toEqual([]);
 
-      // reverting 0008, 0007 and 0006 leaves main's 0005 schema and its data in place
-      expect(await migrateDown(c, dir, 3)).toEqual([
+      // reverting 0009, 0008, 0007 and 0006 leaves main's 0005 schema and its data in place
+      expect(await migrateDown(c, dir, 4)).toEqual([
+        '0009_expired_stock_approval',
         '0008_sync_changes',
         '0007_unit_immutability',
         '0006_operator_identity',
@@ -585,6 +592,7 @@ describe('migration from the immediately previous schema version', () => {
         '0006_operator_identity',
         '0007_unit_immutability',
         '0008_sync_changes',
+        '0009_expired_stock_approval',
       ]);
 
       // the user created before identity existed can still be found by the login lookup
@@ -670,7 +678,7 @@ describe('migration 0008 (sync changes)', () => {
         [businessId, oldProduct],
       );
 
-      expect(await migrateUp(c, dir)).toEqual(['0008_sync_changes']);
+      expect(await migrateUp(c, dir)).toEqual(['0008_sync_changes', '0009_expired_stock_approval']);
       const before = await c.query<{ change_seq: string }>(
         'SELECT change_seq FROM product WHERE id = $1',
         [oldProduct],
@@ -708,7 +716,10 @@ describe('migration 0008 (sync changes)', () => {
         ),
       ).rejects.toMatchObject({ code: '23514' });
 
-      expect(await migrateDown(c, dir, 1)).toEqual(['0008_sync_changes']);
+      expect(await migrateDown(c, dir, 2)).toEqual([
+        '0009_expired_stock_approval',
+        '0008_sync_changes',
+      ]);
       const left = await c.query<{ kind: string }>('SELECT kind FROM sync_conflict');
       expect(left.rows).toEqual([{ kind: 'negative_stock' }]);
       const cols = await c.query(

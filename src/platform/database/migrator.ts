@@ -229,6 +229,8 @@ export async function grantRuntimeRole(client: ClientBase, role: string): Promis
     ['schema_migrations', 'INSERT, UPDATE, DELETE, TRUNCATE'],
     ['currency', 'INSERT, UPDATE, DELETE, TRUNCATE'],
     ['stock_event', 'UPDATE, DELETE, TRUNCATE'],
+    // expired stock approvals (0009): written once by the approval route, never changed or deleted
+    ['expired_stock_approval', 'UPDATE, DELETE, TRUNCATE'],
     // identity (0003): the audit trail is append-only; login_identity is reachable only through
     // the SECURITY DEFINER function auth_resolve_login, never directly
     ['audit_log', 'UPDATE, DELETE, TRUNCATE'],

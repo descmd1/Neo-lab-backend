@@ -142,7 +142,13 @@ export interface PurchaseOrderTable {
 export interface SyncConflictTable {
   id: Generated<string>;
   business_id: string;
-  kind: 'negative_stock' | 'product_deleted' | 'out_of_order' | 'clock_suspect' | 'unit_mismatch';
+  kind:
+    | 'negative_stock'
+    | 'product_deleted'
+    | 'out_of_order'
+    | 'clock_suspect'
+    | 'unit_mismatch'
+    | 'expired_stock';
   product_id: string;
   event_id: string | null;
   message: string;
@@ -153,6 +159,18 @@ export interface SyncConflictTable {
   resolved_at: Date | string | null;
   /** per-business change counter set by a trigger (migration 0008) */
   change_seq: Generated<string>;
+}
+
+export interface ExpiredStockApprovalTable {
+  id: Generated<string>;
+  business_id: string;
+  product_id: string;
+  batch_id: string;
+  expiry_date: Date | string;
+  qty_remaining_base: string;
+  note: string | null;
+  approved_by_user_id: string;
+  approved_at: Generated<Date>;
 }
 
 export interface MutationReceiptTable {
@@ -387,5 +405,6 @@ export interface DB {
   operator_request: OperatorRequestTable;
   purchase_order: PurchaseOrderTable;
   sync_conflict: SyncConflictTable;
+  expired_stock_approval: ExpiredStockApprovalTable;
   mutation_receipt: MutationReceiptTable;
 }

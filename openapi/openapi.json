@@ -3441,6 +3441,16 @@
             },
             "description": "Missing, invalid or expired access token, or the session was ended."
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Signed in, but the role does not allow this."
+          },
           "404": {
             "content": {
               "application/json": {
@@ -3457,7 +3467,7 @@
             "bearer": []
           }
         ],
-        "summary": "Variance of a stock-count session",
+        "summary": "Variance of a stock-count session (Owner and Manager only)",
         "tags": [
           "inventory"
         ]
@@ -3522,9 +3532,108 @@
         ]
       }
     },
+    "/stock/{productId}/batches/{batchId}/approve-expired": {
+      "post": {
+        "description": "Until a Manager or Owner approves it, a sale is never allocated from a batch whose expiry date has passed (in the business's time zone); the sale is still recorded and flagged `expired_stock`. The approval is stored with the approving user and the quantity left, and writes an audit entry. It does not change the expiry date or any event. Repeating it returns the existing approval. Spoilage, adjustments and counts can still remove expired stock without approval.",
+        "operationId": "StockController_approveExpired",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "productId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "batchId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "ExpiredStockApproval"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Signed in, but the role does not allow this."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not found (also returned for records that belong to another business)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Conflicts with existing data."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Approve the sale of an expired batch (Owner and Manager only)",
+        "tags": [
+          "inventory"
+        ]
+      }
+    },
     "/stock/{productId}/movements": {
       "get": {
-        "description": "Deliveries, sales, voids, spoilage, adjustments and counts with the server-computed change, the FEFO batch allocations of each removal, and for a count the expected stock and variance at its replay position. Quantities are exact decimal strings in base units. Cost fields are removed for roles without cost.view.",
+        "description": "Owner and Manager get the full history. An Attendant gets a restricted operational history: only sales, voids, deliveries and spoilage, without adjustments, counts or variance, without user, device, sequence, note or flag details, and without any cost. Deliveries, sales, voids, spoilage, adjustments and counts with the server-computed change, the FEFO batch allocations of each removal, and for a count the expected stock and variance at its replay position. Quantities are exact decimal strings in base units. Cost fields are removed for roles without cost.view.",
         "operationId": "StockController_movements",
         "parameters": [
           {
