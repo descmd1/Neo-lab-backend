@@ -129,6 +129,8 @@ const EXPECTED_ACCESS: Record<string, AccessRequirement> = {
   'GET /sync/conflicts': { kind: 'authenticated' },
   'GET /stock': { kind: 'authenticated' },
   'GET /stock/:productId/batches': { kind: 'authenticated' },
+  'GET /stock/:productId/movements': { kind: 'authenticated' },
+  'GET /stock/counts/:sessionId/variance': { kind: 'authenticated' },
   'POST /sync/conflicts/:id/resolve': { kind: 'permission', permission: 'stock.adjust' },
   'POST /products': { kind: 'permission', permission: 'catalogue.write' },
   'PATCH /products/:id': { kind: 'permission', permission: 'catalogue.write' },
@@ -176,6 +178,8 @@ const REQUESTS: Record<string, { url: string; body?: unknown }> = {
   'GET /sync/conflicts': { url: '/sync/conflicts' },
   'GET /stock': { url: '/stock' },
   'GET /stock/:productId/batches': { url: `/stock/${sampleId}/batches` },
+  'GET /stock/:productId/movements': { url: `/stock/${sampleId}/movements` },
+  'GET /stock/counts/:sessionId/variance': { url: '/stock/counts/some-session/variance' },
   'POST /sync/conflicts/:id/resolve': {
     url: `/sync/conflicts/${sampleId}/resolve`,
     body: { action: 'accept' },

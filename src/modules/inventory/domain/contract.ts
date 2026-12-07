@@ -60,6 +60,53 @@ export interface Batch {
   supplierId?: string;
 }
 
+/**
+ * One stock movement of a product, in replay order (D-057). New contract (D-053): quantities are
+ * exact decimal strings in base units. Cost fields are removed for roles without cost.view.
+ */
+export interface StockMovement {
+  eventId: string;
+  type: StockEventType;
+  occurredAt: ISODateTime;
+  receivedAt: ISODateTime;
+  /** server ingestion sequence (decimal string); not the replay order */
+  seq: string;
+  userId: string;
+  deviceId: string;
+  /** signed change of on-hand stock; for a count, the variance */
+  deltaBase: string;
+  reason?: string;
+  note?: string;
+  /** stock_in: the batch it created */
+  batchId?: string;
+  expiryDate?: ISODate;
+  /** sale_void: the sale it reverses; sale: true once voided */
+  reversesEventId?: string;
+  voided?: boolean;
+  /** counts */
+  countSessionId?: string;
+  expectedBase?: string;
+  countedBase?: string;
+  reportedExpectedBase?: string;
+  /** open or resolved out_of_order flag on this event, if any */
+  outOfOrder?: boolean;
+  /** which batches the removal came from; batchId null is stock without a batch (or a shortfall) */
+  allocations?: { batchId: string | null; qtyBase: string; costPerBaseMinor?: number }[];
+}
+
+export interface CountVarianceLine {
+  eventId: string;
+  productId: string;
+  occurredAt: ISODateTime;
+  seq: string;
+  countedBase: string;
+  /** what the server replayed as on hand just before the count */
+  expectedBase: string;
+  reportedExpectedBase: string;
+  varianceBase: string;
+  outOfOrder: boolean;
+}
+
 export interface StockLevel {
   productId: string;
   qtyOnHandBase: number;
@@ -104,11 +151,26 @@ export type StockInEvent = EventBase<
 >;
 export type SpoilageEvent = EventBase<
   'spoilage',
-  { unitId: string; qty: number; qtyBase: number; reason: SpoilageReason; note?: string }
+  {
+    unitId: string;
+    qty: number;
+    qtyBase: number;
+    reason: SpoilageReason;
+    note?: string;
+    /** optional: take the loss from this batch first (D-062) */
+    batchId?: string;
+  }
 >;
 export type AdjustmentEvent = EventBase<
   'adjustment',
-  { qtyBaseDelta: number; reason: AdjustmentReason; note?: string }
+  {
+    qtyBaseDelta: number;
+    reason: AdjustmentReason;
+    note?: string;
+    /** optional unit snapshot (D-062): unit and signed quantity as entered */
+    unitId?: string;
+    qtyDelta?: number;
+  }
 >;
 export type CountEvent = EventBase<
   'count',

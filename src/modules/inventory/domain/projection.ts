@@ -11,8 +11,8 @@ import type { Batch, StockEvent, StockLevel, Unit } from './contract.js';
  * sale it reverses (see `sortEvents`).
  */
 
-export function round4(n: number): number {
-  return Math.round(n * 10000) / 10000;
+export function round6(n: number): number {
+  return Math.round(n * 1e6) / 1e6;
 }
 
 export function baseUnit(units: readonly Unit[]): Unit | undefined {
@@ -20,7 +20,7 @@ export function baseUnit(units: readonly Unit[]): Unit | undefined {
 }
 
 export function fromBase(qtyBase: number, unit: Pick<Unit, 'factor'>): number {
-  return round4(qtyBase / unit.factor);
+  return round6(qtyBase / unit.factor);
 }
 
 export interface Allocation {
@@ -42,15 +42,32 @@ export interface StockIssue {
   shortByBase: number;
 }
 
+/** What one event did to stock, in base units, at its replay position (D-057). */
+export interface Movement {
+  /** signed change of on-hand stock; for a count it is the variance */
+  deltaBase: number;
+  /** counts only: on hand just before the count, as replayed by the server */
+  expectedBase?: number;
+  countedBase?: number;
+}
+
 export interface ProjectionState {
   products: Map<string, ProductState>;
   allocations: Map<string, Allocation[]>;
   voidedSales: Set<string>;
   issues: StockIssue[];
+  /** per event id, filled during replay; read-only audit information, never an input */
+  movements: Map<string, Movement>;
 }
 
 export function emptyState(): ProjectionState {
-  return { products: new Map(), allocations: new Map(), voidedSales: new Set(), issues: [] };
+  return {
+    products: new Map(),
+    allocations: new Map(),
+    voidedSales: new Set(),
+    issues: [],
+    movements: new Map(),
+  };
 }
 
 function getProduct(s: ProjectionState, productId: string): ProductState {
@@ -80,22 +97,27 @@ function deduct(
   eventId: string,
   qtyBase: number,
   flagShortage: boolean,
+  preferBatchId?: string,
 ): Allocation[] {
   const allocs: Allocation[] = [];
-  let need = round4(qtyBase);
-  for (const b of fefoOrder(p.batches)) {
+  let need = round6(qtyBase);
+  // a loss that names a batch takes from it first; whatever it cannot cover follows FEFO (D-062)
+  const ordered = fefoOrder(p.batches);
+  const named = preferBatchId === undefined ? -1 : ordered.findIndex((b) => b.id === preferBatchId);
+  if (named > 0) ordered.unshift(...ordered.splice(named, 1));
+  for (const b of ordered) {
     if (need <= 0) break;
     if (b.qtyRemainingBase <= 0) continue;
     const take = Math.min(b.qtyRemainingBase, need);
-    b.qtyRemainingBase = round4(b.qtyRemainingBase - take);
-    need = round4(need - take);
+    b.qtyRemainingBase = round6(b.qtyRemainingBase - take);
+    need = round6(need - take);
     allocs.push({ batchId: b.id, qtyBase: take, costPerBaseMinor: b.costPerBaseMinor });
   }
   if (need > 0) {
     const before = p.looseQtyBase;
-    p.looseQtyBase = round4(p.looseQtyBase - need);
+    p.looseQtyBase = round6(p.looseQtyBase - need);
     allocs.push({ batchId: null, qtyBase: need, costPerBaseMinor: p.lastCostPerBaseMinor });
-    const shortBy = round4(Math.min(need, need - Math.max(before, 0)));
+    const shortBy = round6(Math.min(need, need - Math.max(before, 0)));
     if (flagShortage && p.looseQtyBase < 0 && shortBy > 0) {
       s.issues.push({ kind: 'negative_stock', productId, eventId, shortByBase: shortBy });
     }
@@ -106,7 +128,7 @@ function deduct(
 
 export function onHand(p: ProductState | undefined): number {
   if (p === undefined) return 0;
-  return round4(p.batches.reduce((t, b) => t + b.qtyRemainingBase, 0) + p.looseQtyBase);
+  return round6(p.batches.reduce((t, b) => t + b.qtyRemainingBase, 0) + p.looseQtyBase);
 }
 
 export function applyEvent(s: ProjectionState, e: StockEvent): void {
@@ -130,29 +152,42 @@ export function applyEvent(s: ProjectionState, e: StockEvent): void {
       // stock sold before the delivery was recorded came from this delivery
       if (p.looseQtyBase < 0) {
         const cover = Math.min(-p.looseQtyBase, batch.qtyRemainingBase);
-        batch.qtyRemainingBase = round4(batch.qtyRemainingBase - cover);
-        p.looseQtyBase = round4(p.looseQtyBase + cover);
+        batch.qtyRemainingBase = round6(batch.qtyRemainingBase - cover);
+        p.looseQtyBase = round6(p.looseQtyBase + cover);
       }
       if (costPerBase !== undefined) p.lastCostPerBaseMinor = costPerBase;
       if (batch.qtyRemainingBase > 0) p.batches.push(batch);
+      s.movements.set(e.id, { deltaBase: qtyBase });
       break;
     }
     case 'sale':
       s.allocations.set(e.id, deduct(s, p, e.productId, e.id, e.payload.qtyBase, true));
+      s.movements.set(e.id, { deltaBase: -e.payload.qtyBase });
       break;
     case 'spoilage':
-      s.allocations.set(e.id, deduct(s, p, e.productId, e.id, e.payload.qtyBase, false));
+      s.allocations.set(
+        e.id,
+        deduct(s, p, e.productId, e.id, e.payload.qtyBase, false, e.payload.batchId),
+      );
+      s.movements.set(e.id, { deltaBase: -e.payload.qtyBase });
       break;
     case 'adjustment': {
       const d = e.payload.qtyBaseDelta;
       if (d < 0) s.allocations.set(e.id, deduct(s, p, e.productId, e.id, -d, false));
-      else p.looseQtyBase = round4(p.looseQtyBase + d);
+      else p.looseQtyBase = round6(p.looseQtyBase + d);
+      s.movements.set(e.id, { deltaBase: d });
       break;
     }
     case 'count': {
-      const delta = round4(e.payload.countedBase - onHand(p));
+      const expected = onHand(p);
+      const delta = round6(e.payload.countedBase - expected);
+      s.movements.set(e.id, {
+        deltaBase: delta,
+        expectedBase: expected,
+        countedBase: e.payload.countedBase,
+      });
       if (delta < 0) s.allocations.set(e.id, deduct(s, p, e.productId, e.id, -delta, false));
-      else if (delta > 0) p.looseQtyBase = round4(p.looseQtyBase + delta);
+      else if (delta > 0) p.looseQtyBase = round6(p.looseQtyBase + delta);
       // a count settles any oversell on this product
       s.issues = s.issues.filter((i) => i.productId !== e.productId);
       break;
@@ -165,7 +200,7 @@ export function applyEvent(s: ProjectionState, e: StockEvent): void {
       s.voidedSales.add(target);
       for (const a of allocs) {
         const b = a.batchId !== null ? p.batches.find((x) => x.id === a.batchId) : undefined;
-        if (b !== undefined) b.qtyRemainingBase = round4(b.qtyRemainingBase + a.qtyBase);
+        if (b !== undefined) b.qtyRemainingBase = round6(b.qtyRemainingBase + a.qtyBase);
         else if (a.batchId !== null) {
           // batch was fully used; bring it back with what we return
           p.batches.push({
@@ -176,9 +211,10 @@ export function applyEvent(s: ProjectionState, e: StockEvent): void {
             qtyRemainingBase: a.qtyBase,
             costPerBaseMinor: a.costPerBaseMinor,
           });
-        } else p.looseQtyBase = round4(p.looseQtyBase + a.qtyBase);
+        } else p.looseQtyBase = round6(p.looseQtyBase + a.qtyBase);
       }
       s.issues = s.issues.filter((i) => i.eventId !== target);
+      s.movements.set(e.id, { deltaBase: round6(allocs.reduce((t, x) => t + x.qtyBase, 0)) });
       break;
     }
   }

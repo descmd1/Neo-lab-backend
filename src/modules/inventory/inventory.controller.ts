@@ -24,6 +24,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { ApiErrors } from '../../platform/http/api-errors.js';
+import { ApiException } from '../../platform/http/errors.js';
 import { Authenticated, CurrentAuth, RequirePermission } from '../auth/access.decorators.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import type {
@@ -32,10 +33,12 @@ import type {
   CatalogueTemplate,
   Conflict,
   CostHistoryPoint,
+  CountVarianceLine,
   PullResponse,
   PushEventsResponse,
   ReportSummary,
   StockLevel,
+  StockMovement,
 } from './domain/contract.js';
 import { catalogueTemplates } from './domain/templates.js';
 import { InventoryService } from './inventory.service.js';
@@ -224,6 +227,44 @@ export class StockController {
   })
   list(@CurrentAuth() auth: AuthContext): Promise<StockLevel[]> {
     return this.inventory.stock(auth);
+  }
+
+  @Get('counts/:sessionId/variance')
+  @Authenticated()
+  @ApiOperation({
+    summary: 'Variance of a stock-count session',
+    description:
+      "For each count in the session: what the server replayed as on hand at that count's replay position " +
+      '(occurredAt, id), the counted quantity and the variance. Quantities are exact decimal strings in base units. ' +
+      '`reportedExpectedBase` is what the device said; it is recorded, never used.',
+  })
+  @ApiOkResponse({ description: 'CountVarianceLine[]' })
+  @ApiErrors(400, 404)
+  countVariance(
+    @CurrentAuth() auth: AuthContext,
+    @Param('sessionId') sessionId: string,
+  ): Promise<CountVarianceLine[]> {
+    if (sessionId.length === 0 || sessionId.length > 100)
+      throw new ApiException('bad_request', 'sessionId must be 1 to 100 characters.');
+    return this.inventory.countVariance(auth, sessionId);
+  }
+
+  @Get(':productId/movements')
+  @Authenticated()
+  @ApiOperation({
+    summary: 'Every stock movement of one product, in replay order',
+    description:
+      'Deliveries, sales, voids, spoilage, adjustments and counts with the server-computed change, the FEFO batch ' +
+      'allocations of each removal, and for a count the expected stock and variance at its replay position. ' +
+      'Quantities are exact decimal strings in base units. Cost fields are removed for roles without cost.view.',
+  })
+  @ApiOkResponse({ description: 'StockMovement[]' })
+  @ApiErrors(400, 404)
+  movements(
+    @CurrentAuth() auth: AuthContext,
+    @Param('productId', new ParseUUIDPipe()) productId: string,
+  ): Promise<StockMovement[]> {
+    return this.inventory.stockMovements(auth, productId);
   }
 
   @Get(':productId/batches')

@@ -14,6 +14,7 @@ import type {
   Conflict,
   ConflictResolution,
   CostHistoryPoint,
+  CountVarianceLine,
   CsvExportKind,
   ProductWithUnits,
   PullResponse,
@@ -23,15 +24,18 @@ import type {
   StockEvent,
   StockEventType,
   StockLevel,
+  StockMovement,
   Supplier,
   Unit,
 } from './domain/contract.js';
+import { quantityString } from './domain/decimal.js';
 import { daysBetween, localDate } from './domain/dates.js';
 import {
   allBatches,
   baseUnit,
   fromBase,
   project,
+  sortEvents,
   stockLevels,
   type ProjectionState,
 } from './domain/projection.js';
@@ -368,6 +372,150 @@ export class InventoryService {
         });
   }
 
+  /** The events of the given products with the audit columns, in replay order, plus their replay. */
+  private async replayProducts(trx: Tx, productIds: string[]) {
+    const rows = await trx
+      .selectFrom('stock_event')
+      .select([
+        'id',
+        'business_id',
+        'type',
+        'product_id',
+        'device_id',
+        'user_id',
+        'occurred_at',
+        'received_at',
+        'seq',
+        'payload',
+      ])
+      .where('type', 'in', PWA_EVENT_TYPES)
+      .where('product_id', 'in', productIds)
+      .execute();
+    const meta = new Map(rows.map((r) => [r.id, r]));
+    const ordered = sortEvents(
+      rows.map(
+        (r) =>
+          ({
+            id: r.id,
+            type: r.type,
+            businessId: r.business_id,
+            productId: r.product_id ?? '',
+            deviceId: r.device_id,
+            userId: r.user_id,
+            occurredAt: r.occurred_at.toISOString(),
+            payload: r.payload,
+          }) as StockEvent,
+      ),
+    );
+    const state = project(ordered);
+    const flags = await trx
+      .selectFrom('sync_conflict')
+      .select('event_id')
+      .where('kind', '=', 'out_of_order')
+      .where(
+        'event_id',
+        'in',
+        rows.map((r) => r.id),
+      )
+      .execute();
+    return { ordered, meta, state, late: new Set(flags.map((f) => f.event_id)) };
+  }
+
+  /**
+   * GET /stock/:productId/movements. Every recorded event of the product in replay order, with the
+   * server's own result for it: signed change, FEFO batch allocations, and for a count the expected
+   * stock at its replay position and the variance. Read-only: it re-derives, it stores nothing.
+   */
+  async stockMovements(auth: AuthContext, productId: string): Promise<StockMovement[]> {
+    const out = await this.db.withBusiness(auth.businessId, async (trx) => {
+      await this.requireProduct(trx, productId);
+      const { ordered, meta, state, late } = await this.replayProducts(trx, [productId]);
+      return ordered.map((e): StockMovement => {
+        const m = meta.get(e.id);
+        const mv = state.movements.get(e.id);
+        const pl = e.payload as unknown as Record<string, unknown>;
+        const row: StockMovement = {
+          eventId: e.id,
+          type: e.type,
+          occurredAt: e.occurredAt,
+          receivedAt: m?.received_at.toISOString() ?? e.occurredAt,
+          seq: m?.seq ?? '0',
+          userId: e.userId,
+          deviceId: e.deviceId,
+          deltaBase: quantityString(mv?.deltaBase ?? 0),
+        };
+        if (typeof pl.reason === 'string') row.reason = pl.reason;
+        if (typeof pl.note === 'string') row.note = pl.note;
+        if (e.type === 'stock_in') {
+          row.batchId = e.payload.batchId;
+          if (e.payload.expiryDate !== undefined) row.expiryDate = e.payload.expiryDate;
+        }
+        if (e.type === 'sale_void') row.reversesEventId = e.payload.saleEventId;
+        if (e.type === 'sale') row.voided = state.voidedSales.has(e.id);
+        if (e.type === 'count') {
+          row.countSessionId = e.payload.countSessionId;
+          row.expectedBase = quantityString(mv?.expectedBase ?? 0);
+          row.countedBase = quantityString(e.payload.countedBase);
+          row.reportedExpectedBase = quantityString(e.payload.expectedBase);
+        }
+        if (late.has(e.id)) row.outOfOrder = true;
+        const allocs = state.allocations.get(e.id);
+        if (allocs !== undefined) {
+          row.allocations = allocs.map((a) => ({
+            batchId: a.batchId,
+            qtyBase: quantityString(a.qtyBase),
+            ...(a.costPerBaseMinor !== undefined ? { costPerBaseMinor: a.costPerBaseMinor } : {}),
+          }));
+        }
+        return row;
+      });
+    });
+    return can(auth.role, 'cost.view')
+      ? out
+      : out.map((m) => ({
+          ...m,
+          ...(m.allocations !== undefined
+            ? { allocations: m.allocations.map(({ batchId, qtyBase }) => ({ batchId, qtyBase })) }
+            : {}),
+        }));
+  }
+
+  /**
+   * GET /stock/counts/:sessionId/variance. The count events of one count session with the stock the
+   * server expected at each count's replay position (D-057) and the variance; the quantity the
+   * device reported as expected is kept next to it, never used.
+   */
+  async countVariance(auth: AuthContext, sessionId: string): Promise<CountVarianceLine[]> {
+    return this.db.withBusiness(auth.businessId, async (trx) => {
+      const counts = await trx
+        .selectFrom('stock_event')
+        .select(['product_id'])
+        .where('type', '=', 'count')
+        .where(sql<string>`payload->>'countSessionId'`, '=', sessionId)
+        .execute();
+      if (counts.length === 0) throw new ApiException('not_found', 'Count session not found.');
+      const productIds = [...new Set(counts.map((c) => c.product_id ?? ''))];
+      const { ordered, meta, state, late } = await this.replayProducts(trx, productIds);
+      const lines: CountVarianceLine[] = [];
+      for (const e of ordered) {
+        if (e.type !== 'count' || e.payload.countSessionId !== sessionId) continue;
+        const mv = state.movements.get(e.id);
+        lines.push({
+          eventId: e.id,
+          productId: e.productId,
+          occurredAt: e.occurredAt,
+          seq: meta.get(e.id)?.seq ?? '0',
+          countedBase: quantityString(e.payload.countedBase),
+          expectedBase: quantityString(mv?.expectedBase ?? 0),
+          reportedExpectedBase: quantityString(e.payload.expectedBase),
+          varianceBase: quantityString(mv?.deltaBase ?? 0),
+          outOfOrder: late.has(e.id),
+        });
+      }
+      return lines;
+    });
+  }
+
   // -------------------------------------------------------------------------------------------
   // POST /sync/events
   // -------------------------------------------------------------------------------------------
@@ -438,6 +586,7 @@ export class InventoryService {
         ]),
       );
 
+      const refs = await this.loadRefs(trx, parsed);
       const fresh: ParsedStockEvent[] = [];
       const seen = new Map<string, ParsedStockEvent>();
       const clashes: ParsedStockEvent[] = [];
@@ -463,7 +612,7 @@ export class InventoryService {
           }
           continue;
         }
-        const problem = this.validateEvent(auth, e, products, storedSales);
+        const problem = this.validateEvent(auth, e, products, storedSales, refs);
         if (problem !== null) {
           res.rejected.push({ id: e.id, ...problem });
           continue;
@@ -630,16 +779,82 @@ export class InventoryService {
     }
   }
 
+  /** Suppliers, purchase orders and batch ids that the pushed events refer to (RLS-scoped). */
+  private async loadRefs(trx: Tx, events: ParsedStockEvent[]): Promise<EventRefs> {
+    const supplierIds = new Set<string>();
+    const orderIds = new Set<string>();
+    const batchIds = new Set<string>();
+    for (const e of events) {
+      if (e.type === 'stock_in') {
+        if (e.payload.supplierId !== undefined) supplierIds.add(e.payload.supplierId);
+        if (e.payload.purchaseOrderId !== undefined) orderIds.add(e.payload.purchaseOrderId);
+        batchIds.add(e.payload.batchId);
+      } else if (e.type === 'spoilage' && e.payload.batchId !== undefined) {
+        batchIds.add(e.payload.batchId);
+      }
+    }
+    const suppliers =
+      supplierIds.size === 0
+        ? []
+        : await trx
+            .selectFrom('supplier')
+            .select('id')
+            .where('id', 'in', [...supplierIds])
+            .execute();
+    const orders =
+      orderIds.size === 0
+        ? []
+        : await trx
+            .selectFrom('purchase_order')
+            .select('id')
+            .where('id', 'in', [...orderIds])
+            .execute();
+    const batches =
+      batchIds.size === 0
+        ? []
+        : await trx
+            .selectFrom('stock_event')
+            .select([sql<string>`payload->>'batchId'`.as('batch_id'), 'product_id'])
+            .where('type', '=', 'stock_in')
+            .where(sql<string>`payload->>'batchId'`, 'in', [...batchIds])
+            .execute();
+    return {
+      suppliers: new Set(suppliers.map((r) => r.id)),
+      orders: new Set(orders.map((r) => r.id)),
+      batches: new Map(batches.map((r) => [r.batch_id, r.product_id ?? ''])),
+    };
+  }
+
   private validateEvent(
     auth: AuthContext,
     e: ParsedStockEvent,
     products: Map<string, { id: string; name: string; archived_at: Date | string | null }>,
     sales: Map<string, { userId: string; occurredAt: string; productId: string | null }>,
+    refs: EventRefs,
   ): { code: string; message: string } | null {
     if (!products.has(e.productId))
       return { code: 'unknown_product', message: 'Product does not exist on the server.' };
     if (!can(auth.role, EVENT_PERMISSION[e.type]))
       return { code: 'forbidden', message: forbiddenMessage(e.type) };
+    if (e.type === 'stock_in') {
+      // D-062: every reference must be one of this business's own rows (RLS makes the lookups
+      // tenant-scoped, so another business's id looks like "does not exist")
+      const { supplierId, purchaseOrderId, batchId } = e.payload;
+      if (supplierId !== undefined && !refs.suppliers.has(supplierId))
+        return { code: 'unknown_supplier', message: 'The supplier does not exist.' };
+      if (purchaseOrderId !== undefined && !refs.orders.has(purchaseOrderId))
+        return { code: 'unknown_purchase_order', message: 'The purchase order does not exist.' };
+      if (refs.batches.has(batchId))
+        return { code: 'duplicate_batch', message: 'This batch id is already used by a delivery.' };
+      refs.batches.set(batchId, e.productId);
+    }
+    if (e.type === 'spoilage' && e.payload.batchId !== undefined) {
+      if (refs.batches.get(e.payload.batchId) !== e.productId)
+        return {
+          code: 'unknown_batch',
+          message: 'The batch does not exist for this product.',
+        };
+    }
     if (e.type === 'sale_void') {
       const sale = sales.get(e.payload.saleEventId);
       if (sale === undefined)
@@ -1350,12 +1565,20 @@ function sameAsStored(
 }
 
 /** The unit an event names, for the event types that carry one. */
+interface EventRefs {
+  suppliers: Set<string>;
+  orders: Set<string>;
+  /** batch id -> product id, from stored deliveries and the deliveries accepted in this request */
+  batches: Map<string, string>;
+}
+
 function unitIdOf(e: ParsedStockEvent): string | undefined {
   switch (e.type) {
     case 'sale':
     case 'stock_in':
     case 'spoilage':
     case 'count':
+    case 'adjustment':
       return e.payload.unitId;
     default:
       return undefined;
@@ -1371,6 +1594,10 @@ function quantities(e: ParsedStockEvent): { qty: number; base: number } | null {
       return { qty: e.payload.qty, base: e.payload.qtyBase };
     case 'count':
       return { qty: e.payload.countedQty, base: e.payload.countedBase };
+    case 'adjustment':
+      return e.payload.qtyDelta === undefined
+        ? null
+        : { qty: e.payload.qtyDelta, base: e.payload.qtyBaseDelta };
     default:
       return null;
   }
