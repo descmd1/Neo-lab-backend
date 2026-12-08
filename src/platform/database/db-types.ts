@@ -88,6 +88,8 @@ export interface ProductTable {
   photo_url: string | null;
   created_at: CreatedAt;
   updated_at: Timestamp;
+  /** per-business change counter set by a trigger (migration 0008) */
+  change_seq: Generated<string>;
 }
 
 export interface UnitTable {
@@ -106,6 +108,8 @@ export interface UnitTable {
   created_at: CreatedAt;
   is_default_sale: Generated<boolean>;
   allow_fraction: Generated<boolean>;
+  /** per-business change counter set by a trigger (migration 0008) */
+  change_seq: Generated<string>;
 }
 
 export interface SupplierTable {
@@ -117,6 +121,8 @@ export interface SupplierTable {
   lead_time_days: Generated<number>;
   note: string | null;
   updated_at: Timestamp;
+  /** per-business change counter set by a trigger (migration 0008) */
+  change_seq: Generated<string>;
 }
 
 export interface PurchaseOrderTable {
@@ -129,12 +135,14 @@ export interface PurchaseOrderTable {
   received_at: Date | string | null;
   created_at: Timestamp;
   updated_at: Timestamp;
+  /** per-business change counter set by a trigger (migration 0008) */
+  change_seq: Generated<string>;
 }
 
 export interface SyncConflictTable {
   id: Generated<string>;
   business_id: string;
-  kind: 'negative_stock' | 'product_deleted' | 'out_of_order';
+  kind: 'negative_stock' | 'product_deleted' | 'out_of_order' | 'clock_suspect' | 'unit_mismatch';
   product_id: string;
   event_id: string | null;
   message: string;
@@ -143,6 +151,8 @@ export interface SyncConflictTable {
   resolution: 'accepted' | 'adjusted' | 'voided' | null;
   resolved_by_user_id: string | null;
   resolved_at: Date | string | null;
+  /** per-business change counter set by a trigger (migration 0008) */
+  change_seq: Generated<string>;
 }
 
 export interface MutationReceiptTable {
@@ -262,6 +272,7 @@ export interface PasswordResetTable {
   token_hash: string;
   created_by: string | null;
   issued_by_operator: Generated<boolean>;
+  operator_request_id: string | null;
   created_at: Date;
   expires_at: Date;
   used_at: Date | null;
@@ -273,6 +284,7 @@ export interface RegistrationInviteTable {
   note: string;
   bound_email: string | null;
   created_by_operator: string;
+  created_by_operator_id: string | null;
   created_at: Date;
   expires_at: Date;
   revoked_at: Date | null;
@@ -289,6 +301,52 @@ export interface OperatorAuditTable {
   business_id: string | null;
   target_user_id: string | null;
   metadata: Generated<Record<string, unknown>>;
+  operator_id: string | null;
+  co_operator_id: string | null;
+  verification_channel: string | null;
+  outcome: string | null;
+  request_id: string | null;
+  signed_payload: string | null;
+  signature: string | null;
+}
+
+export interface OperatorAccountTable {
+  id: Generated<string>;
+  handle: string;
+  display_name: string;
+  public_key: string;
+  fingerprint: string;
+  status: Generated<'active' | 'disabled'>;
+  created_at: Date;
+  added_via: 'bootstrap' | 'approved_request';
+  add_request_id: string | null;
+  disabled_at: Date | null;
+}
+
+export interface OperatorRequestTable {
+  id: Generated<string>;
+  kind: 'owner_recovery' | 'add_operator';
+  requester_id: string;
+  created_at: Date;
+  expires_at: Date;
+  reason: string;
+  business_id: string | null;
+  owner_user_id: string | null;
+  owner_email: string | null;
+  verification_channel: string | null;
+  new_handle: string | null;
+  new_display_name: string | null;
+  new_public_key: string | null;
+  new_fingerprint: string | null;
+  requester_payload: string;
+  requester_signature: string;
+  status: Generated<'pending' | 'approved' | 'rejected' | 'cancelled'>;
+  decided_by: string | null;
+  decided_at: Date | null;
+  decision_note: string | null;
+  decision_payload: string | null;
+  decision_signature: string | null;
+  reset_id: string | null;
 }
 
 export interface AuditLogTable {
@@ -325,6 +383,8 @@ export interface DB {
   audit_log: AuditLogTable;
   registration_invite: RegistrationInviteTable;
   operator_audit: OperatorAuditTable;
+  operator_account: OperatorAccountTable;
+  operator_request: OperatorRequestTable;
   purchase_order: PurchaseOrderTable;
   sync_conflict: SyncConflictTable;
   mutation_receipt: MutationReceiptTable;

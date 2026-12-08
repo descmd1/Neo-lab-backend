@@ -33,6 +33,11 @@ Source of truth in code: `src/modules/auth/rbac/permissions.ts`. A unit test (`p
 
 Notes:
 
-- Only the staff routes exist so far. The other permissions are defined and unit-tested, and will be enforced and tested end to end when their routes are built.
+- Catalogue routes (Prompt 4): reads (`GET /products`, `/products/:id`, `/units`, `/convert`, `/photo`, `/catalogue`, `/categories`) need only a signed-in user, so attendants can sell; `catalogue.write` covers bulk add, photo upload and removal, category create and rename; `record.archive` covers restoring a product and deleting a category. Every route x role is in `rbac.test.ts`.
+- Only the staff routes were first enforced end to end. The other permissions are defined and unit-tested, and will be enforced and tested end to end when their routes are built.
 - Attendants never receive cost, margin or value fields: a response interceptor removes them for any role without `cost.view`, as a safety net on top of the handlers.
 - Registration, invitations and recovery are not role permissions: registration needs an operator-issued code, staff invites follow the staff rules above, and an Owner's password is recovered only through the operator command (see `OPERATOR_RUNBOOK.md`).
+
+## Operators are not an application role
+
+The roles above are inside a business. **Operators** run the platform and are separate: they act through the operator commands (`OPERATOR_RUNBOOK.md`), never through the API, and hold no role in any business. The application's runtime database role has **no privilege** on `operator_account`, `operator_request` or `operator_audit`, and only column-level read and mark-used rights on `registration_invite`. An Owner's password can be recovered only with the signed approval of two different operators; no application permission, including the Owner's, can do or prevent it.

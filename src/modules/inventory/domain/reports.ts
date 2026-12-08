@@ -4,7 +4,7 @@ import {
   baseUnit,
   costOfAllocations,
   onHand,
-  round4,
+  round6,
   stockLevels,
   type ProjectionState,
 } from './projection.js';
@@ -45,7 +45,7 @@ export function buildReport(args: {
       costOfSales += costOfAllocations(state.allocations.get(e.id));
       daily.set(d, (daily.get(d) ?? 0) + e.payload.totalMinor);
       const pp = perProduct.get(e.productId) ?? { qty: 0, sales: 0 };
-      pp.qty = round4(pp.qty + e.payload.qtyBase);
+      pp.qty = round6(pp.qty + e.payload.qtyBase);
       pp.sales += e.payload.totalMinor;
       perProduct.set(e.productId, pp);
     }

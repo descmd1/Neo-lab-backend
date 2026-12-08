@@ -238,6 +238,9 @@ export async function grantRuntimeRole(client: ClientBase, role: string): Promis
     // not reachable from the application at all
     ['registration_invite', 'ALL'],
     ['operator_audit', 'ALL'],
+    // operator identity (0006): accounts and two-person requests are never reachable from the application
+    ['operator_account', 'ALL'],
+    ['operator_request', 'ALL'],
   ];
   for (const [table, privileges] of revokes) {
     // stock_event does not exist yet when only the earliest migrations are applied

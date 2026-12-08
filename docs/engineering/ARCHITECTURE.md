@@ -78,6 +78,8 @@ One transaction per request batch (max N events, size-limited): lock the busines
 
 Tables derived solely from events in `seq` order: `batch_balance` (per batch remaining base qty), `stock_level` (per product), `batch_allocation` (sale/spoilage event line -> batch, qty, cost minor). A `sale` event states product, unit, quantity, price; the **server** allocates to batches earliest-expiry first (null expiry last, then oldest received, then batch id as final tie-break), so allocation is deterministic and reproducible. Replay job truncates and rebuilds the three derived tables in one transaction from `stock_event` and must produce byte-identical results (tested, and runnable as a nightly consistency check in staging). Quantity beyond available batches creates an `unbatched` allocation (cost unknown -> flagged) rather than failing.
 
+**As built (D-060, D-061):** nothing is stored. Stock, batches, FEFO allocations and count variance are recomputed from the event log on read, in `(occurred_at, id)` order. `GET /stock/:productId/movements` and `GET /stock/counts/:sessionId/variance` expose each event's server-computed effect. Projection arithmetic rounds half-up at six places (D-062).
+
 ### 4.4 Units, quantity, money (D-004, D-005)
 
 Units are **per product**: a `unit` row is `(product_id, label, factor)`. There is no global unit table and no cross-product or weight-volume conversion; "cup" of one product has no relation to "cup" of another. Units referenced by events are never edited in place (a change is a new unit row, the old one is deactivated). Quantities: Postgres `numeric(20,6)` in the product **base unit**; API transports quantities and factors as decimal **strings**, never JSON floats. Server computes `base_qty = qty x factor` at ingest, rounds half-up to 6 dp, and **stores the converted base quantity and the factor used on the event**, so later unit edits never change history and replay needs no unit table. Money: `bigint` minor units + the business currency (all five supported currencies are 2-decimal; a currency table with exponent keeps this explicit). Batch cost is stored as total minor units paid for the received base quantity; consumed cost = `round_half_up(total_cost x consumed_qty / received_qty)` computed in SQL `numeric`, and the draw that empties a batch takes the exact remainder so a batch's costs always sum to its total. No floats anywhere in money paths (lint rule + tests).
@@ -187,11 +189,13 @@ Many independent businesses; each has exactly one Owner (unique index, created i
 
 ### Registration is invite-only (D-039, D-042)
 
-`POST /auth/register` needs a `registrationCode` issued by an operator. `RegistrationInviteService.check` runs first (before password hashing and before the "email already exists" answer); `consume` spends the code with one atomic UPDATE inside the sign-up transaction, so racing sign-ups cannot both win and a failed sign-up leaves the code unspent. The table `registration_invite` is global (it exists before any business) and holds hashes only; the runtime role has column-level grants to read a code's state and mark it used, and nothing else. To allow public registration later, replace this one class (check becomes "email verified", consume a no-op); the rest of sign-up does not care how permission was granted.
+`POST /auth/register` needs a `registrationCode` issued by an operator. `RegistrationInviteService.check` runs first (before password hashing and before the "email already exists" answer); `consume` spends the code with one atomic UPDATE inside the sign-up transaction, so racing sign-ups cannot both win and a failed sign-up leaves the code unspent. The table `registration_invite` is global (it exists before any business) and holds hashes only; the runtime role has column-level grants to read a code's state and mark it used, and nothing else. The code is always bound to one email address (CLI, service, sign-up check and a database constraint). To allow public registration later, replace this one class (check becomes "email verified", consume a no-op); the rest of sign-up does not care how permission was granted.
 
-### Operator commands (D-043)
+### Operator commands and identity (D-043, D-045)
 
-`src/operator/commands.ts` (logic, tested with a fake clock) and `scripts/operator.ts` (CLI): create, list and revoke registration codes, and issue an Owner recovery code. They run with the schema-owner credential, each in one transaction with its audit row (`operator_audit`, append-only, global, no runtime privilege), require a reason, and print only the one-time code to stdout. Owner recovery uses the normal `/auth/reset-password` flow (`password_reset.issued_by_operator`, no creating user), so the operator never sees the password. Procedure: `OPERATOR_RUNBOOK.md`.
+`src/operator/commands.ts` (logic, tested with a fake clock), `src/operator/keys.ts` (Ed25519 keys, encrypted key files, signing, canonical JSON) and `scripts/operator.ts` (CLI). Operators are **individuals with their own signing keys**; the database stores public keys only (`operator_account`). The shared schema-owner credential gives a connection and no identity. Every command is authenticated (proof of possession of the registered key), runs in one transaction with its audit rows, needs a reason, and stores a signed copy of the action in the append-only `operator_audit`.
+
+Owner recovery is two commands by two different operators: `request` (records who, which Owner, which verification channel; issues nothing) and `approve` (a different operator; re-checks everything, then issues the one-time code). The database enforces the rule: a CHECK and trigger refuse an approval by the requester or by an inactive operator, requests cannot change after signing, and a trigger on `password_reset` refuses an operator-issued code without an approved request. The Owner then uses the normal `/auth/reset-password` flow, so no operator sees the password. `operator audit-verify` re-checks every signature. Procedure and limits: `OPERATOR_RUNBOOK.md`.
 
 ### Sign-in throttling (D-030, D-044)
 
@@ -200,3 +204,30 @@ Many independent businesses; each has exactly one Owner (unique index, created i
 ### Migration 0004
 
 Adds `registration_invite`, `operator_audit` (append-only trigger, RLS on with no policy, runtime privileges revoked) and makes `password_reset.created_by` optional with an `issued_by_operator` flag (a check keeps the two consistent). The down migration reverses it.
+
+### Migration 0006
+
+Adds `operator_account` (public keys; never edited, deleted or re-enabled), `operator_request` (two-person requests with their signatures and decision), identity and signature columns on `operator_audit`, `password_reset.operator_request_id` with the approval trigger, and makes `registration_invite.bound_email` and the issuing operator mandatory (constraints `NOT VALID` so legacy history stays; open unbound codes and single-operator reset codes are withdrawn). The down migration reverses it.
+
+## 8. Product catalogue (Prompt 4, D-047 to D-053)
+
+**Module `catalogue`** (`src/modules/catalogue`) depends on `inventory` (it reuses `InventoryService.insertProduct` so bulk add and single create share one code path) and on the platform. It adds reads, categories, bulk add, conversion and photos; product writes and unit replacement remain in `inventory` because the PWA contract lives there.
+
+- **Tenant path:** every query runs inside `Database.withBusiness`, so RLS scopes it; there is no `business_id` taken from a request. A product id from another business is "not found". Storage keys begin with the business id and are built by the server from the authenticated context.
+- **Search:** `lower(...) LIKE` over name, SKU and barcode with escaped wildcards; keyset paging on (rank, lower(name), id) with an opaque, validated cursor.
+- **Conversion:** `domain/convert.ts`, integers scaled by 10^6, half-up, no floats (D-004).
+- **Photos:** `ObjectStorage` port (`storage/object-storage.ts`), `LocalDiskStorage` (keys restricted to a safe pattern, resolved path must stay under the root, write-then-rename), `MemoryStorage`, `DisabledStorage` (503). A Fastify content-type parser for `image/jpeg|png|webp` has its own limit (`MEDIA_MAX_BYTES`); the bytes are checked against the declared type before anything is stored; the row stores only the key.
+- **Response filter:** binary bodies pass through the attendant cost-redaction interceptor unchanged.
+
+### 8.0 Sync, projection and conflicts (Prompt 5, D-057 to D-060)
+
+- **Ingest** (`InventoryService.pushEvents`): locks the business's `sync_state` row, allocates `seq`, stores each valid event once. Same id and content is a duplicate; same id, different content is `idempotency_conflict` (original kept, audited). Suspect events are stored unchanged and flagged.
+- **Projection**: computed on read by replaying the log (`domain/projection.ts`) in `(occurred_at, id)` order, with a void ordered after its sale (D-057); arrival-order independent; negative-stock flags clear automatically when stock is received. `seq` is not used for replay; it is the ingestion order and cursor.
+- **Pull**: `change_seq` triggers (migration 0008) feed `GET /sync/pull?since=`; `changeCursor` is read first so nothing is skipped.
+- **Late events**: an event dated before an already-stored count of the same product is applied and flagged `out_of_order`. Known limitation: no past-dated clock check (deferred, D-057).
+
+### 8.1 Units and quantities (D-054, D-055, D-056)
+
+- **Used units are frozen.** `InventoryService.replaceUnits` first checks whether a changed unit is named by any stock event and refuses with 409 (`unit_in_use`); migration `0007_unit_immutability` adds the backstop trigger and an index on `stock_event ((payload->>'unitId'))`. A different factor is a new unit row.
+- **Two quantity formats, on purpose.** The sync API and the PWA product routes keep JSON numbers. Everything new (catalogue reads, conversion, bulk add) uses decimal strings parsed with scaled integers (`domain/convert.ts`). `decimalString` in `catalogue.schemas.ts` is the single validator for new request fields.
+- **Storage.** Only `local` and `none` are valid `MEDIA_STORAGE` values. A new adapter must implement `ObjectStorage` and pass the adapter contract test (`catalogue.test.ts`).

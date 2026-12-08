@@ -6,7 +6,7 @@ NestJS (Fastify) + PostgreSQL + Kysely with hand-written SQL migrations. Plannin
 
 Requires Node >= 24.7 (`crypto.argon2`; `.nvmrc` pins 24), pnpm 9 and Docker.
 
-Business registration is invite-only during the pilot, and an Owner who loses their password is recovered by an operator. Both use `pnpm operator ...` (after `pnpm build`); see `docs/engineering/OPERATOR_RUNBOOK.md`. The permission model is in `docs/engineering/PERMISSIONS_MATRIX.md`.
+Business registration is invite-only during the pilot (a code bound to one email address), and an Owner who loses their password is recovered by **two different, individually authenticated operators**. Both use `pnpm operator ...` (after `pnpm build`); each operator has their own signing key; see `docs/engineering/OPERATOR_RUNBOOK.md`. The permission model is in `docs/engineering/PERMISSIONS_MATRIX.md`.
 
 ```bash
 pnpm install

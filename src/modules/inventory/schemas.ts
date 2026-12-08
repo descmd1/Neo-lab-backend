@@ -18,8 +18,16 @@ const isoDateTime = z
   .refine((s) => !Number.isNaN(Date.parse(s)), 'must be an ISO-8601 date-time')
   .transform((s) => new Date(s).toISOString());
 const isoDate = z.string().refine(isIsoDate, 'must be a date YYYY-MM-DD');
-const qty = z.number().min(0).max(MAX_QTY);
-const positiveQty = z.number().gt(0).max(MAX_QTY);
+/**
+ * D-004: at most 6 decimal places. A JSON number can carry binary noise (3 x 0.1 is
+ * 0.30000000000000004), so a value counts as "more than 6 places" only when it is further than 1e-9
+ * from its 6-place rounding. Clients that multiply a quantity by a factor stay accepted.
+ */
+export const hasAtMostSixDecimals = (n: number): boolean =>
+  Math.abs(n - Math.round(n * 1e6) / 1e6) < 1e-9;
+const SIX_DP = 'must have at most 6 decimal places';
+const qty = z.number().min(0).max(MAX_QTY).refine(hasAtMostSixDecimals, SIX_DP);
+const positiveQty = z.number().gt(0).max(MAX_QTY).refine(hasAtMostSixDecimals, SIX_DP);
 const minor = z.number().int().min(0).max(MAX_MINOR);
 const note = z.string().max(500).optional();
 
@@ -74,21 +82,37 @@ export const stockEventSchema = z.discriminatedUnion('type', [
       qtyBase: positiveQty,
       reason: z.enum(['expired', 'spoiled', 'damaged', 'pests', 'theft', 'other']),
       note,
+      // optional: the batch the loss was taken from (D-062); without it the loss follows FEFO
+      batchId: uuid.optional(),
     }),
   }),
   z.object({
     ...base,
     type: z.literal('adjustment'),
-    payload: z.object({
-      qtyBaseDelta: z
-        .number()
-
-        .min(-MAX_QTY)
-        .max(MAX_QTY)
-        .refine((n) => n !== 0, 'must not be 0'),
-      reason: z.enum(['found', 'correction', 'returned', 'other']),
-      note,
-    }),
+    payload: z
+      .object({
+        qtyBaseDelta: z
+          .number()
+          .min(-MAX_QTY)
+          .max(MAX_QTY)
+          .refine((n) => n !== 0, 'must not be 0')
+          .refine(hasAtMostSixDecimals, SIX_DP),
+        reason: z.enum(['found', 'correction', 'returned', 'other']),
+        note,
+        // optional unit snapshot (D-062): the unit the quantity was entered in and the signed
+        // quantity in that unit; the server checks it against the unit's factor (unit_mismatch flag)
+        unitId: uuid.optional(),
+        qtyDelta: z
+          .number()
+          .min(-MAX_QTY)
+          .max(MAX_QTY)
+          .refine(hasAtMostSixDecimals, SIX_DP)
+          .optional(),
+      })
+      .refine((p) => p.reason !== 'other' || (p.note ?? '').trim().length >= 3, {
+        path: ['note'],
+        error: 'a note of at least 3 characters is required when the reason is "other"',
+      }),
   }),
   z.object({
     ...base,
@@ -103,6 +127,20 @@ export const stockEventSchema = z.discriminatedUnion('type', [
   }),
 ]);
 export type ParsedStockEvent = z.infer<typeof stockEventSchema>;
+
+/** GET /sync/pull: the change cursor of an earlier pull, a non-negative integer string. */
+export const pullQuerySchema = z
+  .object({
+    since: z
+      .string()
+      .regex(/^\d{1,18}$/)
+      .optional(),
+  })
+  .strict();
+
+export const conflictListQuerySchema = z
+  .object({ status: z.enum(['open', 'resolved']).optional() })
+  .strict();
 
 export const pushEventsSchema = z.object({
   deviceId: z.string().max(100).optional(),
@@ -142,6 +180,7 @@ const productFields = {
   name: z.string().trim().min(1).max(200),
   category: z.string().trim().max(100),
   sku: z.string().trim().max(64).optional().nullable(),
+  barcode: z.string().trim().max(64).optional().nullable(),
   reorderLevelBase: qty,
   isFavourite: z.boolean(),
   photoUrl: z.string().max(400_000).optional().nullable(),

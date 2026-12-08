@@ -3,9 +3,13 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import type { LightMyRequestResponse } from 'fastify';
 import { createApp } from '../../src/bootstrap.js';
 import { createRegistrationInvite } from '../../src/operator/commands.js';
+import { insertOperator, newOperator } from './operators.js';
 import type { Clock } from '../../src/platform/clock.js';
 import { parseConfig, type AppConfig } from '../../src/platform/config/env.schema.js';
 import { createTestDatabase, type TestDatabase } from './test-db.js';
+
+/** The operator the harness issues registration codes as (a separate key per test process). */
+const harnessOperator = newOperator('harness');
 
 /** A clock tests can move, to exercise expiry without waiting. */
 export class FakeClock implements Clock {
@@ -56,7 +60,7 @@ export interface Api {
     options?: { body?: unknown; token?: string; ip?: string; headers?: Record<string, string> },
   ): Promise<LightMyRequestResponse>;
   /** Issues a registration code the way an operator does (through the audited command). */
-  registrationCode(options?: { email?: string; days?: number }): Promise<string>;
+  registrationCode(options: { email: string; days?: number }): Promise<string>;
   /** Registers a business; issues a registration code first unless `registrationCode` is given. */
   register(overrides?: Record<string, unknown>): Promise<Tenant>;
   /** Owner (or manager) creates an invite and the invitee accepts it; returns the new session. */
@@ -123,16 +127,17 @@ export async function startApi(options: StartOptions = {}): Promise<Api> {
     clock,
     config,
     call,
-    async registrationCode(options = {}) {
+    async registrationCode(options) {
       const client = await db.ownerClient();
       try {
+        await insertOperator(client, harnessOperator, clock.now());
         const created = await createRegistrationInvite(
-          { client, operator: 'test-operator@test-host', now: () => clock.now() },
+          { client, origin: 'test-host', now: () => clock.now(), key: harnessOperator.key },
           {
             note: 'integration test',
             reason: 'test fixture',
             days: options.days ?? 14,
-            ...(options.email === undefined ? {} : { email: options.email }),
+            email: options.email,
           },
         );
         return created.code;
@@ -143,7 +148,9 @@ export async function startApi(options: StartOptions = {}): Promise<Api> {
     async register(overrides = {}) {
       const email = (overrides.email as string | undefined) ?? uniqueEmail('owner');
       const registrationCode =
-        'registrationCode' in overrides ? overrides.registrationCode : await api.registrationCode();
+        'registrationCode' in overrides
+          ? overrides.registrationCode
+          : await api.registrationCode({ email });
       const res = await call('POST', '/auth/register', {
         body: {
           businessName: 'Mama Put Foods',

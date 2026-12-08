@@ -461,6 +461,79 @@
         ],
         "type": "object"
       },
+      "RefreshResponseDto": {
+        "properties": {
+          "accessToken": {
+            "description": "Short-lived JWT; send as `Authorization: Bearer <token>`.",
+            "type": "string"
+          },
+          "accessTokenExpiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "deviceId": {
+            "description": "Identifies this device. Store it and send it on the next sign-in.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "permissions": {
+            "description": "What the current role may do (same list as GET /me).",
+            "items": {
+              "enum": [
+                "sale.record",
+                "stock.in",
+                "stock.spoilage",
+                "stock.adjust",
+                "count.enter",
+                "count.submit",
+                "cost.view",
+                "catalogue.write",
+                "record.archive",
+                "report.view",
+                "data.export",
+                "staff.manage_attendants",
+                "staff.manage_managers",
+                "business.settings"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "refreshToken": {
+            "description": "Single-use. Exchange it at POST /auth/refresh for a new pair; using it twice ends the session.",
+            "type": "string"
+          },
+          "refreshTokenExpiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "tokenType": {
+            "enum": [
+              "Bearer"
+            ],
+            "type": "string"
+          },
+          "user": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/SessionUserDto"
+              }
+            ],
+            "description": "Who the person is now (role read at refresh)."
+          }
+        },
+        "required": [
+          "tokenType",
+          "accessToken",
+          "accessTokenExpiresAt",
+          "refreshToken",
+          "refreshTokenExpiresAt",
+          "deviceId",
+          "user",
+          "permissions"
+        ],
+        "type": "object"
+      },
       "RegisterDto": {
         "properties": {
           "businessName": {
@@ -731,46 +804,6 @@
           "status",
           "createdAt",
           "deactivatedAt"
-        ],
-        "type": "object"
-      },
-      "TokensDto": {
-        "properties": {
-          "accessToken": {
-            "description": "Short-lived JWT; send as `Authorization: Bearer <token>`.",
-            "type": "string"
-          },
-          "accessTokenExpiresAt": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "deviceId": {
-            "description": "Identifies this device. Store it and send it on the next sign-in.",
-            "format": "uuid",
-            "type": "string"
-          },
-          "refreshToken": {
-            "description": "Single-use. Exchange it at POST /auth/refresh for a new pair; using it twice ends the session.",
-            "type": "string"
-          },
-          "refreshTokenExpiresAt": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "tokenType": {
-            "enum": [
-              "Bearer"
-            ],
-            "type": "string"
-          }
-        },
-        "required": [
-          "tokenType",
-          "accessToken",
-          "accessTokenExpiresAt",
-          "refreshToken",
-          "refreshTokenExpiresAt",
-          "deviceId"
         ],
         "type": "object"
       },
@@ -1101,7 +1134,7 @@
     },
     "/auth/refresh": {
       "post": {
-        "description": "Refresh tokens are single use and rotate. Presenting one that was already used ends the whole session (treated as theft); the client must sign in again.",
+        "description": "Refresh tokens are single use and rotate. Presenting one that was already used ends the whole session (treated as theft); the client must sign in again. The response also carries the person’s current user (role read now) and permissions, so a role change made since sign-in applies at the next renewal.",
         "operationId": "AuthController_refresh",
         "parameters": [],
         "requestBody": {
@@ -1119,7 +1152,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/TokensDto"
+                  "$ref": "#/components/schemas/RefreshResponseDto"
                 }
               }
             },
@@ -1301,6 +1334,46 @@
         ]
       }
     },
+    "/catalogue": {
+      "get": {
+        "operationId": "SeedCatalogueController_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "CatalogueTemplate[] with alreadyAdded"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "The seeded afro-food catalogue, searchable, marking what the business already has",
+        "tags": [
+          "catalogue"
+        ]
+      }
+    },
     "/catalogue/templates": {
       "get": {
         "operationId": "CatalogueController_templates",
@@ -1326,6 +1399,272 @@
           }
         ],
         "summary": "Preloaded afro-food products with their usual units",
+        "tags": [
+          "catalogue"
+        ]
+      }
+    },
+    "/categories": {
+      "get": {
+        "operationId": "CategoriesController_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "Category[]"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Product categories with the number of active products in each",
+        "tags": [
+          "catalogue"
+        ]
+      },
+      "post": {
+        "operationId": "CategoriesController_create",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Category"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Signed in, but the role does not allow this."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Conflicts with existing data."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Create a category (or get the one that already has this name)",
+        "tags": [
+          "catalogue"
+        ]
+      }
+    },
+    "/categories/{id}": {
+      "delete": {
+        "operationId": "CategoriesController_remove",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Signed in, but the role does not allow this."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not found (also returned for records that belong to another business)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Conflicts with existing data."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Delete a category that no product uses",
+        "tags": [
+          "catalogue"
+        ]
+      },
+      "patch": {
+        "operationId": "CategoriesController_rename",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Category"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Signed in, but the role does not allow this."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not found (also returned for records that belong to another business)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Conflicts with existing data."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Rename a category",
         "tags": [
           "catalogue"
         ]
@@ -1390,6 +1729,45 @@
       }
     },
     "/products": {
+      "get": {
+        "description": "Ordered by name (exact matches first when `q` is given). `q` matches name, SKU and barcode, ignoring letter case. Archived products are hidden unless `archived` is `include` or `only`. Page with `cursor` from the previous response. Quantities and factors (`reorderLevelBase`, `units[].factor`) are exact decimal strings, e.g. \"0.25\"; prices are integers in minor units. (The sync API keeps its older numeric contract.)",
+        "operationId": "ProductCatalogueController_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "{ items: Product[], nextCursor: string | null }"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "List and search products",
+        "tags": [
+          "catalogue"
+        ]
+      },
       "post": {
         "operationId": "ProductsController_create",
         "parameters": [
@@ -1480,6 +1858,78 @@
         ]
       }
     },
+    "/products/from-catalogue": {
+      "post": {
+        "description": "All or nothing. Each item carries a client-generated product `id`, so repeating the request changes nothing (`status: exists`). A product whose name is already in use is skipped with `status: duplicate_name`. `reorderLevelBase` is an exact decimal string (a JSON number is refused).",
+        "operationId": "ProductCatalogueController_fromCatalogue",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "{ results: { templateKey, id, status, unitIds }[] }"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Signed in, but the role does not allow this."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Conflicts with existing data."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Add several products from the seeded catalogue in one request",
+        "tags": [
+          "catalogue"
+        ]
+      }
+    },
     "/products/{id}": {
       "delete": {
         "operationId": "ProductsController_remove",
@@ -1553,6 +2003,63 @@
           }
         ],
         "summary": "Delete (archive) a product; its history is kept",
+        "tags": [
+          "catalogue"
+        ]
+      },
+      "get": {
+        "operationId": "ProductCatalogueController_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Product with units"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not found (also returned for records that belong to another business)."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "One product with its units (archived products stay readable)",
         "tags": [
           "catalogue"
         ]
@@ -1655,7 +2162,500 @@
         ]
       }
     },
+    "/products/{id}/convert": {
+      "get": {
+        "description": "Exact decimal arithmetic (6 places, half-up). `from` and `to` are unit ids or names. Factors belong to the product: there is no conversion between different products.",
+        "operationId": "ProductCatalogueController_convert",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Conversion"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not found (also returned for records that belong to another business)."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Convert a quantity between two units of one product",
+        "tags": [
+          "catalogue"
+        ]
+      }
+    },
+    "/products/{id}/photo": {
+      "delete": {
+        "operationId": "ProductCatalogueController_removePhoto",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed (or there was none)."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Signed in, but the role does not allow this."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not found (also returned for records that belong to another business)."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Remove the product photo",
+        "tags": [
+          "catalogue"
+        ]
+      },
+      "get": {
+        "operationId": "ProductCatalogueController_getPhoto",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The image bytes"
+          },
+          "400": {
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "404": {
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not found (also returned for records that belong to another business)."
+          },
+          "503": {
+            "content": {
+              "image/jpeg": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              },
+              "image/png": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "The product photo (needs the same bearer token as the API)",
+        "tags": [
+          "catalogue"
+        ]
+      },
+      "put": {
+        "description": "JPEG, PNG or WebP, up to MEDIA_MAX_BYTES. The file content must match its type.",
+        "operationId": "ProductCatalogueController_putPhoto",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "image/jpeg": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            },
+            "image/png": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            },
+            "image/webp": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "{ path, bytes, contentType }"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Signed in, but the role does not allow this."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not found (also returned for records that belong to another business)."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Error."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Upload the product photo (the image itself as the request body)",
+        "tags": [
+          "catalogue"
+        ]
+      }
+    },
+    "/products/{id}/restore": {
+      "post": {
+        "operationId": "ProductCatalogueController_restore",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Restored (or was not archived)."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Signed in, but the role does not allow this."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not found (also returned for records that belong to another business)."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Bring an archived product back",
+        "tags": [
+          "catalogue"
+        ]
+      }
+    },
     "/products/{id}/units": {
+      "get": {
+        "operationId": "ProductCatalogueController_units",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Unit[] (factor is an exact decimal string)"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not found (also returned for records that belong to another business)."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "The active units of a product, smallest factor first",
+        "tags": [
+          "catalogue"
+        ]
+      },
       "put": {
         "operationId": "ProductsController_units",
         "parameters": [
@@ -2406,6 +3406,215 @@
         ]
       }
     },
+    "/stock": {
+      "get": {
+        "operationId": "StockController_list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "StockLevel[] (value and cost removed for roles without cost.view)"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Stock of every product, replayed from the events",
+        "tags": [
+          "inventory"
+        ]
+      }
+    },
+    "/stock/counts/{sessionId}/variance": {
+      "get": {
+        "description": "For each count in the session: what the server replayed as on hand at that count's replay position (occurredAt, id), the counted quantity and the variance. Quantities are exact decimal strings in base units. `reportedExpectedBase` is what the device said; it is recorded, never used.",
+        "operationId": "StockController_countVariance",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sessionId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "CountVarianceLine[]"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not found (also returned for records that belong to another business)."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Variance of a stock-count session",
+        "tags": [
+          "inventory"
+        ]
+      }
+    },
+    "/stock/{productId}/batches": {
+      "get": {
+        "operationId": "StockController_batches",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "productId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Batch[] (cost removed for roles without cost.view)"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not found (also returned for records that belong to another business)."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "The batches of one product, first expiry first",
+        "tags": [
+          "inventory"
+        ]
+      }
+    },
+    "/stock/{productId}/movements": {
+      "get": {
+        "description": "Deliveries, sales, voids, spoilage, adjustments and counts with the server-computed change, the FEFO batch allocations of each removal, and for a count the expected stock and variance at its replay position. Quantities are exact decimal strings in base units. Cost fields are removed for roles without cost.view.",
+        "operationId": "StockController_movements",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "productId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "StockMovement[]"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not found (also returned for records that belong to another business)."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Every stock movement of one product, in replay order",
+        "tags": [
+          "inventory"
+        ]
+      }
+    },
     "/suppliers/cost-history": {
       "get": {
         "operationId": "SuppliersController_costHistory",
@@ -2525,6 +3734,59 @@
         ]
       }
     },
+    "/sync/conflicts": {
+      "get": {
+        "operationId": "SyncController_conflicts",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "enum": [
+                "open",
+                "resolved"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Conflict[]"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "The flags raised by sync, newest first",
+        "tags": [
+          "sync"
+        ]
+      }
+    },
     "/sync/conflicts/{id}/resolve": {
       "post": {
         "operationId": "SyncController_resolve",
@@ -2617,7 +3879,7 @@
     },
     "/sync/events": {
       "post": {
-        "description": "Idempotent by event id: an id seen before is returned in `duplicates`, never an error. Each event is checked on its own; an invalid or forbidden one is returned in `rejected` and the rest are still stored. The user, device and business come from the session.",
+        "description": "Idempotent by event id: the same event again is returned in `duplicates`, never an error. The same id with different content is refused as `idempotency_conflict` (the original is kept and the attempt is audited). Each event is checked on its own; an invalid or forbidden one is returned in `rejected` and the rest are still stored. The user, device and business come from the session. The server assigns each stored event a per-business `seq` (ingestion order, used by cursors). Stock is replayed in business-time order `(occurredAt, id)`, not `seq`; a `sale_void` is replayed after the sale it reverses even if its own time is earlier. An event dated before a count of the same product that was stored earlier is applied and flagged `out_of_order`. Events are never changed.",
         "operationId": "SyncController_push",
         "parameters": [],
         "requestBody": {
@@ -2669,12 +3931,30 @@
     },
     "/sync/pull": {
       "get": {
-        "description": "Cost fields are removed for roles without cost.view.",
+        "description": "Without `since` the response is the full snapshot (`full: true`). Send the `changeCursor` of an earlier response as `since` to get only products (with units), suppliers, purchase orders and flags that changed after it (`full: false`); stock, batches and users are always complete. Archived products arrive with `deletedAt`. Cost fields are removed for roles without cost.view.",
         "operationId": "SyncController_pull",
-        "parameters": [],
+        "parameters": [
+          {
+            "description": "changeCursor of an earlier pull",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {}
+          }
+        ],
         "responses": {
           "200": {
             "description": "PullResponse"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
           },
           "401": {
             "content": {
@@ -2692,7 +3972,7 @@
             "bearer": []
           }
         ],
-        "summary": "Snapshot of products, stock, batches, conflicts, suppliers and users",
+        "summary": "Snapshot, or only what changed since an earlier pull, of products, stock, batches, conflicts, suppliers and users",
         "tags": [
           "sync"
         ]

@@ -155,20 +155,11 @@ describe('authentication settings', () => {
     ).toBe(5);
   });
 
-  it('allows a demo registration code only outside staging and production', () => {
-    expect(parseConfig(DEV).auth.demoRegistrationCode).toBeUndefined();
-    expect(
-      parseConfig({ ...DEV, AUTH_DEMO_REGISTRATION_CODE: '' }).auth.demoRegistrationCode,
-    ).toBeUndefined();
-    expect(
-      parseConfig({ ...DEV, AUTH_DEMO_REGISTRATION_CODE: ' 123456 ' }).auth.demoRegistrationCode,
-    ).toBe('123456');
-    expect(problems({ ...PROD, AUTH_DEMO_REGISTRATION_CODE: '123456' })).toEqual([
-      expect.stringContaining('AUTH_DEMO_REGISTRATION_CODE: not allowed'),
-    ]);
-    expect(
-      problems({ ...PROD, APP_ENV: 'staging', AUTH_DEMO_REGISTRATION_CODE: '123456' }),
-    ).toHaveLength(1);
+  it('has no fixed or demo registration code: the setting is not part of the configuration', () => {
+    const config = parseConfig({ ...DEV, AUTH_DEMO_REGISTRATION_CODE: '123456' });
+    expect(Object.keys(config.auth).join(' ')).not.toMatch(/demo/i);
+    expect(JSON.stringify(config)).not.toContain('123456');
+    expect(problems({ ...PROD, AUTH_DEMO_REGISTRATION_CODE: '123456' })).toEqual([]);
   });
 
   it('bounds the registration code lifetime to 1..90 days', () => {
@@ -239,5 +230,34 @@ describe('authentication settings', () => {
     expect(
       problems({ ...DEV, AUTH_REFRESH_TOKEN_TTL_DAYS: '60', AUTH_SESSION_MAX_DAYS: '30' }),
     ).toEqual([expect.stringContaining('AUTH_SESSION_MAX_DAYS')]);
+  });
+
+  it('stores product photos on local disk in development and turns them off in production by default', () => {
+    expect(parseConfig(DEV).media).toEqual({
+      storage: 'local',
+      localDir: './var/media',
+      maxBytes: 2 * 1024 * 1024,
+    });
+    expect(parseConfig(PROD).media).toEqual({
+      storage: 'none',
+      localDir: undefined,
+      maxBytes: 2 * 1024 * 1024,
+    });
+  });
+
+  it('needs an explicit directory for local photo storage in production, and bounds the photo size', () => {
+    expect(problems({ ...PROD, MEDIA_STORAGE: 'local' })).toEqual([
+      expect.stringContaining('MEDIA_LOCAL_DIR'),
+    ]);
+    expect(
+      parseConfig({ ...PROD, MEDIA_STORAGE: 'local', MEDIA_LOCAL_DIR: '/data/media' }).media,
+    ).toMatchObject({ storage: 'local', localDir: '/data/media' });
+    expect(problems({ ...DEV, MEDIA_STORAGE: 's3' })).toEqual([
+      expect.stringContaining('MEDIA_STORAGE'),
+    ]);
+    for (const bytes of ['10', String(6 * 1024 * 1024), 'lots'])
+      expect(problems({ ...DEV, MEDIA_MAX_BYTES: bytes })).toEqual([
+        expect.stringContaining('MEDIA_MAX_BYTES'),
+      ]);
   });
 });

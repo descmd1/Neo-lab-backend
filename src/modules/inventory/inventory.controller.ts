@@ -16,6 +16,7 @@ import {
 import {
   ApiBody,
   ApiHeader,
+  ApiQuery,
   ApiNoContentResponse,
   ApiOkResponse,
   ApiOperation,
@@ -23,21 +24,28 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { ApiErrors } from '../../platform/http/api-errors.js';
+import { ApiException } from '../../platform/http/errors.js';
 import { Authenticated, CurrentAuth, RequirePermission } from '../auth/access.decorators.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import type {
   Alert,
+  Batch,
   CatalogueTemplate,
   Conflict,
   CostHistoryPoint,
+  CountVarianceLine,
   PullResponse,
   PushEventsResponse,
   ReportSummary,
+  StockLevel,
+  StockMovement,
 } from './domain/contract.js';
 import { catalogueTemplates } from './domain/templates.js';
 import { InventoryService } from './inventory.service.js';
 import {
+  conflictListQuerySchema,
   conflictResolutionSchema,
+  pullQuerySchema,
   costHistoryQuerySchema,
   csvQuerySchema,
   parseOrThrow,
@@ -69,9 +77,14 @@ export class SyncController {
   @ApiOperation({
     summary: 'Push stock events recorded on a device',
     description:
-      'Idempotent by event id: an id seen before is returned in `duplicates`, never an error. ' +
+      'Idempotent by event id: the same event again is returned in `duplicates`, never an error. ' +
+      'The same id with different content is refused as `idempotency_conflict` (the original is kept and the attempt is audited). ' +
       'Each event is checked on its own; an invalid or forbidden one is returned in `rejected` ' +
-      'and the rest are still stored. The user, device and business come from the session.',
+      'and the rest are still stored. The user, device and business come from the session. ' +
+      'The server assigns each stored event a per-business `seq` (ingestion order, used by cursors). ' +
+      'Stock is replayed in business-time order `(occurredAt, id)`, not `seq`; a `sale_void` is replayed ' +
+      'after the sale it reverses even if its own time is earlier. An event dated before a count of the same ' +
+      'product that was stored earlier is applied and flagged `out_of_order`. Events are never changed.',
   })
   @ApiBody(OBJECT_BODY)
   @ApiOkResponse({ description: '{ accepted, duplicates, rejected }' })
@@ -84,12 +97,30 @@ export class SyncController {
   @Get('pull')
   @Authenticated()
   @ApiOperation({
-    summary: 'Snapshot of products, stock, batches, conflicts, suppliers and users',
-    description: 'Cost fields are removed for roles without cost.view.',
+    summary:
+      'Snapshot, or only what changed since an earlier pull, of products, stock, batches, conflicts, suppliers and users',
+    description:
+      'Without `since` the response is the full snapshot (`full: true`). Send the `changeCursor` of an ' +
+      'earlier response as `since` to get only products (with units), suppliers, purchase orders and flags ' +
+      'that changed after it (`full: false`); stock, batches and users are always complete. Archived ' +
+      'products arrive with `deletedAt`. Cost fields are removed for roles without cost.view.',
   })
+  @ApiQuery({ name: 'since', required: false, description: 'changeCursor of an earlier pull' })
   @ApiOkResponse({ description: 'PullResponse' })
-  pull(@CurrentAuth() auth: AuthContext): Promise<PullResponse> {
-    return this.inventory.pull(auth);
+  @ApiErrors(400)
+  pull(@CurrentAuth() auth: AuthContext, @Query() query: unknown): Promise<PullResponse> {
+    const { since } = parseOrThrow(pullQuerySchema, query);
+    return this.inventory.pull(auth, since === undefined ? undefined : BigInt(since));
+  }
+
+  @Get('conflicts')
+  @Authenticated()
+  @ApiOperation({ summary: 'The flags raised by sync, newest first' })
+  @ApiQuery({ name: 'status', required: false, enum: ['open', 'resolved'] })
+  @ApiOkResponse({ description: 'Conflict[]' })
+  @ApiErrors(400)
+  conflicts(@CurrentAuth() auth: AuthContext, @Query() query: unknown): Promise<Conflict[]> {
+    return this.inventory.listConflicts(auth, parseOrThrow(conflictListQuerySchema, query).status);
   }
 
   @Post('conflicts/:id/resolve')
@@ -180,6 +211,72 @@ export class ProductsController {
     @Body() body: unknown,
   ): Promise<void> {
     await this.inventory.replaceProductUnits(auth, key, id, parseOrThrow(unitsSchema, body));
+  }
+}
+
+@ApiTags('inventory')
+@Controller('stock')
+export class StockController {
+  constructor(private readonly inventory: InventoryService) {}
+
+  @Get()
+  @Authenticated()
+  @ApiOperation({ summary: 'Stock of every product, replayed from the events' })
+  @ApiOkResponse({
+    description: 'StockLevel[] (value and cost removed for roles without cost.view)',
+  })
+  list(@CurrentAuth() auth: AuthContext): Promise<StockLevel[]> {
+    return this.inventory.stock(auth);
+  }
+
+  @Get('counts/:sessionId/variance')
+  @Authenticated()
+  @ApiOperation({
+    summary: 'Variance of a stock-count session',
+    description:
+      "For each count in the session: what the server replayed as on hand at that count's replay position " +
+      '(occurredAt, id), the counted quantity and the variance. Quantities are exact decimal strings in base units. ' +
+      '`reportedExpectedBase` is what the device said; it is recorded, never used.',
+  })
+  @ApiOkResponse({ description: 'CountVarianceLine[]' })
+  @ApiErrors(400, 404)
+  countVariance(
+    @CurrentAuth() auth: AuthContext,
+    @Param('sessionId') sessionId: string,
+  ): Promise<CountVarianceLine[]> {
+    if (sessionId.length === 0 || sessionId.length > 100)
+      throw new ApiException('bad_request', 'sessionId must be 1 to 100 characters.');
+    return this.inventory.countVariance(auth, sessionId);
+  }
+
+  @Get(':productId/movements')
+  @Authenticated()
+  @ApiOperation({
+    summary: 'Every stock movement of one product, in replay order',
+    description:
+      'Deliveries, sales, voids, spoilage, adjustments and counts with the server-computed change, the FEFO batch ' +
+      'allocations of each removal, and for a count the expected stock and variance at its replay position. ' +
+      'Quantities are exact decimal strings in base units. Cost fields are removed for roles without cost.view.',
+  })
+  @ApiOkResponse({ description: 'StockMovement[]' })
+  @ApiErrors(400, 404)
+  movements(
+    @CurrentAuth() auth: AuthContext,
+    @Param('productId', new ParseUUIDPipe()) productId: string,
+  ): Promise<StockMovement[]> {
+    return this.inventory.stockMovements(auth, productId);
+  }
+
+  @Get(':productId/batches')
+  @Authenticated()
+  @ApiOperation({ summary: 'The batches of one product, first expiry first' })
+  @ApiOkResponse({ description: 'Batch[] (cost removed for roles without cost.view)' })
+  @ApiErrors(400, 404)
+  batches(
+    @CurrentAuth() auth: AuthContext,
+    @Param('productId', new ParseUUIDPipe()) productId: string,
+  ): Promise<Batch[]> {
+    return this.inventory.stockBatches(auth, productId);
   }
 }
 

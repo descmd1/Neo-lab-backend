@@ -32,7 +32,7 @@ describe('POST /auth/register', () => {
     const email = uniqueEmail('reg');
     const res = await api.call('POST', '/auth/register', {
       body: {
-        registrationCode: await api.registrationCode(),
+        registrationCode: await api.registrationCode({ email }),
         businessName: '  Mama Put Foods ',
         currency: 'GHS',
         timezone: 'Africa/Accra',
@@ -122,7 +122,7 @@ describe('POST /auth/register', () => {
     const before = await ownerQuery<{ n: string }>('SELECT count(*)::text AS n FROM business');
     const res = await api.call('POST', '/auth/register', {
       body: {
-        registrationCode: await api.registrationCode(),
+        registrationCode: await api.registrationCode({ email: first.email }),
         businessName: 'Other',
         currency: 'NGN',
         timezone: 'Africa/Lagos',
@@ -153,14 +153,15 @@ describe('POST /auth/register', () => {
     ['short password', { password: 'short1' }, 'password'],
     ['numeric password', { password: 1234567890123 }, 'password'],
   ])('is a validation error: %s', async (_label, override, field) => {
+    const email = uniqueEmail();
     const res = await api.call('POST', '/auth/register', {
       body: {
-        registrationCode: await api.registrationCode(),
+        registrationCode: await api.registrationCode({ email }),
         businessName: 'Mama Put',
         currency: 'NGN',
         timezone: 'Africa/Lagos',
         ownerName: 'Ada',
-        email: uniqueEmail(),
+        email,
         password: STRONG_PASSWORD,
         ...override,
       },
@@ -176,14 +177,15 @@ describe('POST /auth/register', () => {
     ['a very common password', 'password1234'],
     ['one repeated character', 'aaaaaaaaaaaa'],
   ])('rejects %s with the passwordCommon rule', async (_label, password) => {
+    const email = uniqueEmail();
     const res = await api.call('POST', '/auth/register', {
       body: {
-        registrationCode: await api.registrationCode(),
+        registrationCode: await api.registrationCode({ email }),
         businessName: 'Mama Put',
         currency: 'NGN',
         timezone: 'Africa/Lagos',
         ownerName: 'Ada',
-        email: uniqueEmail(),
+        email,
         password,
       },
     });
@@ -197,7 +199,7 @@ describe('POST /auth/register', () => {
     const email = uniqueEmail('similar');
     const res = await api.call('POST', '/auth/register', {
       body: {
-        registrationCode: await api.registrationCode(),
+        registrationCode: await api.registrationCode({ email }),
         businessName: 'Mama Put',
         currency: 'NGN',
         timezone: 'Africa/Lagos',
@@ -416,14 +418,15 @@ describe('brute-force protection', () => {
     try {
       await limited.register();
       await limited.register();
+      const email = uniqueEmail();
       const res = await limited.call('POST', '/auth/register', {
         body: {
-          registrationCode: await limited.registrationCode(),
+          registrationCode: await limited.registrationCode({ email }),
           businessName: 'x',
           currency: 'NGN',
           timezone: 'Africa/Lagos',
           ownerName: 'x',
-          email: uniqueEmail(),
+          email,
           password: STRONG_PASSWORD,
         },
       });

@@ -51,11 +51,18 @@ describe('OpenAPI document and generated client', () => {
       '/auth/refresh',
       '/auth/register',
       '/auth/reset-password',
+      '/catalogue',
       '/catalogue/templates',
+      '/categories',
+      '/categories/{id}',
       '/health',
       '/me',
       '/products',
+      '/products/from-catalogue',
       '/products/{id}',
+      '/products/{id}/convert',
+      '/products/{id}/photo',
+      '/products/{id}/restore',
       '/products/{id}/units',
       '/purchase-orders/{id}',
       '/ready',
@@ -66,8 +73,13 @@ describe('OpenAPI document and generated client', () => {
       '/staff/invites/{id}',
       '/staff/{id}',
       '/staff/{id}/reset-code',
+      '/stock',
+      '/stock/counts/{sessionId}/variance',
+      '/stock/{productId}/batches',
+      '/stock/{productId}/movements',
       '/suppliers/cost-history',
       '/suppliers/{id}',
+      '/sync/conflicts',
       '/sync/conflicts/{id}/resolve',
       '/sync/events',
       '/sync/pull',
@@ -99,25 +111,44 @@ describe('OpenAPI document and generated client', () => {
       }
     }
     expect(secured.sort()).toEqual([
+      'DELETE /categories/{id}',
       'DELETE /products/{id}',
+      'DELETE /products/{id}/photo',
       'DELETE /staff/invites/{id}',
       'GET /alerts',
+      'GET /catalogue',
       'GET /catalogue/templates',
+      'GET /categories',
       'GET /me',
+      'GET /products',
+      'GET /products/{id}',
+      'GET /products/{id}/convert',
+      'GET /products/{id}/photo',
+      'GET /products/{id}/units',
       'GET /reports/export.csv',
       'GET /reports/summary',
       'GET /staff',
       'GET /staff/invites',
+      'GET /stock',
+      'GET /stock/counts/{sessionId}/variance',
+      'GET /stock/{productId}/batches',
+      'GET /stock/{productId}/movements',
       'GET /suppliers/cost-history',
+      'GET /sync/conflicts',
       'GET /sync/pull',
+      'PATCH /categories/{id}',
       'PATCH /products/{id}',
       'PATCH /staff/{id}',
       'POST /auth/change-password',
+      'POST /categories',
       'POST /products',
+      'POST /products/from-catalogue',
+      'POST /products/{id}/restore',
       'POST /staff/invites',
       'POST /staff/{id}/reset-code',
       'POST /sync/conflicts/{id}/resolve',
       'POST /sync/events',
+      'PUT /products/{id}/photo',
       'PUT /products/{id}/units',
       'PUT /purchase-orders/{id}',
       'PUT /suppliers/{id}',
@@ -178,6 +209,7 @@ describe('OpenAPI document and generated client', () => {
     }
   });
 
+  // starts a second Node process: more than the 5 s default when the machine is busy
   it('keeps clients/typescript/schema.d.ts in sync with the spec', () => {
     const result = spawnSync(process.execPath, ['scripts/generate-client.mjs', '--check'], {
       cwd: root,
@@ -185,7 +217,7 @@ describe('OpenAPI document and generated client', () => {
     });
     expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
-  });
+  }, 30_000);
 
   it('the generated client calls the documented path and parses the typed response', async () => {
     const calls: string[] = [];

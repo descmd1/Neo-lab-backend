@@ -39,6 +39,10 @@ const baseSchema = z.object({
     .transform((v) => v === 'true'),
   ENABLE_API_DOCS: z.enum(['true', 'false']).optional(),
   MIGRATIONS_DIR: z.string().min(1).optional(),
+  // product photos (D-016): 'local' = files under MEDIA_LOCAL_DIR, 'none' = photo endpoints answer 503
+  MEDIA_STORAGE: z.enum(['local', 'none']).optional(),
+  MEDIA_LOCAL_DIR: z.string().min(1).optional(),
+  MEDIA_MAX_BYTES: intFromString(1024, 5 * 1024 * 1024).default(2 * 1024 * 1024),
   // --- authentication (D-011 / D-030) ---
   AUTH_JWT_SECRET: z.string().optional(),
   AUTH_ACCESS_TOKEN_TTL_SECONDS: intFromString(30, 3600).default(900),
@@ -50,8 +54,6 @@ const baseSchema = z.object({
   AUTH_MAX_FAILED_LOGINS_PER_ACCOUNT: intFromString(1, 10_000).default(50),
   AUTH_MAX_ATTEMPTS_PER_IP: intFromString(1, 10_000).default(30),
   AUTH_REGISTRATION_INVITE_TTL_DAYS: intFromString(1, 90).default(14),
-  // demo/development only: a fixed, reusable registration code (refused in staging/production)
-  AUTH_DEMO_REGISTRATION_CODE: z.string().max(100).optional(),
   AUTH_ATTEMPT_WINDOW_SECONDS: intFromString(1, 86_400).default(900),
   AUTH_ARGON2_MEMORY_KIB: intFromString(8, 1_048_576).default(19_456),
   AUTH_ARGON2_PASSES: intFromString(1, 20).default(2),
@@ -77,7 +79,15 @@ export interface AppConfig {
   trustProxy: boolean;
   apiDocsEnabled: boolean;
   migrationsDir: string | undefined;
+  media: MediaConfig;
   auth: AuthConfig;
+}
+
+export interface MediaConfig {
+  storage: 'local' | 'none';
+  /** directory for the local adapter (set when storage is 'local') */
+  localDir: string | undefined;
+  maxBytes: number;
 }
 
 export interface AuthConfig {
@@ -95,8 +105,6 @@ export interface AuthConfig {
   maxAttemptsPerIp: number;
   /** default life of a registration code an operator issues */
   registrationInviteTtlDays: number;
-  /** demo only: a fixed code that registers any number of businesses; never set in staging/production */
-  demoRegistrationCode: string | undefined;
   attemptWindowSeconds: number;
   argon2: { memoryKiB: number; passes: number; parallelism: number };
 }
@@ -180,10 +188,6 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
   ) {
     problems.push(`AUTH_JWT_SECRET: at least ${JWT_SECRET_MIN_LENGTH} characters when set`);
   }
-  const demoCode = e.AUTH_DEMO_REGISTRATION_CODE?.trim() ?? '';
-  if (demoCode !== '' && productionLike) {
-    problems.push('AUTH_DEMO_REGISTRATION_CODE: not allowed in staging and production');
-  }
   if (e.AUTH_SESSION_MAX_DAYS < e.AUTH_REFRESH_TOKEN_TTL_DAYS) {
     problems.push('AUTH_SESSION_MAX_DAYS: must not be shorter than AUTH_REFRESH_TOKEN_TTL_DAYS');
   }
@@ -191,6 +195,10 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
     problems.push(
       'AUTH_MAX_FAILED_LOGINS_PER_ACCOUNT: must not be lower than AUTH_MAX_FAILED_LOGINS',
     );
+  }
+  const mediaStorage = e.MEDIA_STORAGE ?? (productionLike ? 'none' : 'local');
+  if (mediaStorage === 'local' && productionLike && e.MEDIA_LOCAL_DIR === undefined) {
+    problems.push('MEDIA_LOCAL_DIR: required in staging and production when MEDIA_STORAGE=local');
   }
   if (problems.length > 0) throw new ConfigError(problems);
 
@@ -214,6 +222,11 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
     apiDocsEnabled:
       e.ENABLE_API_DOCS === undefined ? !productionLike : e.ENABLE_API_DOCS === 'true',
     migrationsDir: e.MIGRATIONS_DIR,
+    media: {
+      storage: mediaStorage,
+      localDir: mediaStorage === 'local' ? (e.MEDIA_LOCAL_DIR ?? './var/media') : undefined,
+      maxBytes: e.MEDIA_MAX_BYTES,
+    },
     auth: {
       jwtSecret:
         e.AUTH_JWT_SECRET !== undefined && e.AUTH_JWT_SECRET.length > 0
@@ -228,7 +241,6 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
       maxFailedLoginsPerAccount: e.AUTH_MAX_FAILED_LOGINS_PER_ACCOUNT,
       maxAttemptsPerIp: e.AUTH_MAX_ATTEMPTS_PER_IP,
       registrationInviteTtlDays: e.AUTH_REGISTRATION_INVITE_TTL_DAYS,
-      demoRegistrationCode: demoCode === '' ? undefined : demoCode,
       attemptWindowSeconds: e.AUTH_ATTEMPT_WINDOW_SECONDS,
       argon2: {
         memoryKiB: e.AUTH_ARGON2_MEMORY_KIB,
