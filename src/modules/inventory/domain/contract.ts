@@ -152,6 +152,11 @@ interface EventBase<T extends string, P> {
   deviceId: string;
   userId: string;
   occurredAt: ISODateTime;
+  /**
+   * Server-assigned when the event was stored. Filled only when the server replays stored events;
+   * a client cannot set it (D-064).
+   */
+  receivedAt?: ISODateTime;
   payload: P;
 }
 

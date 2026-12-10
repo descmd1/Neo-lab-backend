@@ -281,7 +281,9 @@ export class StockController {
       'Until a Manager or Owner approves it, a sale is never allocated from a batch whose expiry date has passed ' +
       "(in the business's time zone); the sale is still recorded and flagged `expired_stock`. The approval is " +
       'stored with the approving user and the quantity left, and writes an audit entry. It does not change the ' +
-      'expiry date or any event. Repeating it returns the existing approval. Spoilage, adjustments and counts ' +
+      'expiry date or any event. A sale dated more than 24 hours before the server received it is judged on the ' +
+      'day it was received, so it cannot use a batch that had expired by then without this approval. ' +
+      'Repeating it returns the existing approval. Spoilage, adjustments and counts ' +
       'can still remove expired stock without approval.',
   })
   @ApiBody(OBJECT_BODY)

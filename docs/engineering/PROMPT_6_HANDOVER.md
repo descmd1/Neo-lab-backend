@@ -4,6 +4,8 @@ Written 2026-12-07 from the repository, Git history, `DECISION_LOG.md`, `HANDOFF
 
 **One-line status:** Prompts 0 to 5 are complete (Prompt 5 explicitly approved by the user). Prompt 6 (stock control) was implemented in `885353b`; the user's review decisions of 2026-12-07 are now implemented in a follow-up commit on `staging` (see the corrections box below and `git log`), which is **awaiting the user's review and approval**. Prompt 7 has **not** been authorised or started.
 
+> **Final correction of 2026-12-10 (D-064).** An independent review showed a sale with a backdated `occurredAt` could take an expired batch unapproved. Events dated more than 24 h before the server received them are now flagged `clock_suspect` (never rejected), and a backdated sale is judged for expiry at the server's receipt time, so it cannot consume a batch that had expired by then without an Owner or Manager approval (D-063). Limitation: a genuine offline sale synced after more than 24 h is indistinguishable and arrives flagged for review. No migration.
+>
 > **Corrections of 2026-12-07 (supersede any older statement below).**
 >
 > - **Expired stock (D-063, Option C):** a sale never takes an expired batch without Owner or Manager approval (`POST /stock/:productId/batches/:batchId/approve-expired`, permission `stock.adjust`). The sale is still ingested and flagged `expired_stock`. Approval is a server-written append-only row in `expired_stock_approval` (**migration 0009**), audited as `stock.expired_allocation_approved`; it never changes the expiry date; it cannot be forged from an event payload. Applies to sales only (spoilage of expired stock stays allowed); approval is per batch.

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { stockEventSchema, hasAtMostSixDecimals } from '../schemas.js';
 import type { Batch, StockEvent } from './contract.js';
 import { quantityString } from './decimal.js';
-import { fefoOrder, onHand, project, round6, sortEvents } from './projection.js';
+import { expiryJudgedAt, fefoOrder, onHand, project, round6, sortEvents } from './projection.js';
 
 const P = 'product-1';
 const U = 'unit-1';
@@ -405,5 +405,102 @@ describe('expired stock needs approval (D-063)', () => {
     const s = project(events);
     expect(onHand(s.products.get(P))).toBe(0);
     expect(s.issues.some((i) => i.eventId === uuid(10))).toBe(false);
+  });
+});
+
+describe('backdated sales and expired stock (D-064)', () => {
+  const E = '2030-01-01'; // the batch is good through 2030-01-01 and expired from 2030-01-02
+  const batch = stockIn(1, 0, 5, { expiryDate: E });
+  const saleAt = (occurredAt: string, receivedAt?: string, n = 10): StockEvent => ({
+    ...sale(n, 0, 2),
+    occurredAt,
+    ...(receivedAt === undefined ? {} : { receivedAt }),
+  });
+  const issuesOf = (e: StockEvent) =>
+    project([{ ...batch, occurredAt: '2029-12-01T00:00:00.000Z' }, e]).issues.filter(
+      (i) => i.eventId === e.id,
+    );
+  const allocOf = (e: StockEvent) =>
+    (
+      project([{ ...batch, occurredAt: '2029-12-01T00:00:00.000Z' }, e]).allocations.get(e.id) ?? []
+    ).map((a) => a.batchId);
+
+  it('judges a sale received within 24 h at its own time, even when it arrives after the expiry', () => {
+    // sold on the last good day, received 22 h later (already expired): a genuine prompt sync
+    const e = saleAt('2030-01-01T10:00:00.000Z', '2030-01-02T08:00:00.000Z');
+    expect(allocOf(e)).toEqual(['batch-1']);
+    expect(issuesOf(e)).toEqual([]);
+  });
+
+  it('treats exactly 24 h as not backdated and anything more as backdated', () => {
+    const exact = saleAt('2030-01-01T12:00:00.000Z', '2030-01-02T12:00:00.000Z');
+    expect(expiryJudgedAt(exact)).toBe(exact.occurredAt);
+    expect(allocOf(exact)).toEqual(['batch-1']);
+    const over = saleAt('2030-01-01T12:00:00.000Z', '2030-01-02T12:00:00.001Z');
+    expect(expiryJudgedAt(over)).toBe(over.receivedAt);
+    expect(allocOf(over)).toEqual([null]);
+  });
+
+  it('does not let a backdated sale consume a batch that was expired when it was received', () => {
+    // dated before the expiry, received three days after it
+    const e = saleAt('2029-12-30T10:00:00.000Z', '2030-01-04T10:00:00.000Z');
+    expect(allocOf(e)).toEqual([null]);
+    const i = issuesOf(e);
+    expect(i.map((x) => x.kind)).toEqual(['expired_stock']);
+    expect(i[0]?.backdated).toBe(true);
+  });
+
+  it('lets an approved batch be used by that backdated sale, without changing any date', () => {
+    const e = saleAt('2029-12-30T10:00:00.000Z', '2030-01-04T10:00:00.000Z');
+    const s = project([{ ...batch, occurredAt: '2029-12-01T00:00:00.000Z' }, e], {
+      approvedExpiredBatchIds: new Set(['batch-1']),
+    });
+    const a = s.allocations.get(e.id) ?? [];
+    expect(a.map((x) => x.batchId)).toEqual(['batch-1']);
+    expect(a[0]?.viaExpiredApproval).toBe(true);
+    expect(s.products.get(P)?.batches[0]?.expiryDate).toBe(E);
+    expect(e.occurredAt).toBe('2029-12-30T10:00:00.000Z');
+  });
+
+  it('allocates a backdated sale normally when the batch was still good when it was received', () => {
+    const e = saleAt('2029-12-20T10:00:00.000Z', '2029-12-28T10:00:00.000Z');
+    expect(allocOf(e)).toEqual(['batch-1']);
+    expect(issuesOf(e)).toEqual([]);
+  });
+
+  it('judges a sale after the expiry as expired whatever the receipt time', () => {
+    const e = saleAt('2030-01-05T10:00:00.000Z', '2030-01-05T11:00:00.000Z');
+    expect(allocOf(e)).toEqual([null]);
+    expect(issuesOf(e)[0]?.backdated).toBeUndefined();
+  });
+
+  it('uses the device time when no receipt time is known, and a future-dated sale at its own time', () => {
+    expect(expiryJudgedAt({ occurredAt: '2030-01-01T00:00:00.000Z' })).toBe(
+      '2030-01-01T00:00:00.000Z',
+    );
+    // received before it "happened": not backdated, judged at the (future) device time
+    const future = saleAt('2030-01-05T10:00:00.000Z', '2030-01-01T10:00:00.000Z');
+    expect(expiryJudgedAt(future)).toBe(future.occurredAt);
+    expect(allocOf(future)).toEqual([null]);
+  });
+
+  it('reports a plain shortfall, not expired stock, when nothing at all could cover the sale', () => {
+    const e = saleAt('2029-12-30T10:00:00.000Z', '2030-01-04T10:00:00.000Z');
+    const s = project([e]);
+    expect(s.issues.map((i) => i.kind)).toEqual(['negative_stock']);
+  });
+
+  it('is the same for every arrival order of the same events', () => {
+    const events = [
+      { ...batch, occurredAt: '2029-12-01T00:00:00.000Z' },
+      saleAt('2029-12-30T10:00:00.000Z', '2030-01-04T10:00:00.000Z', 10),
+      saleAt('2030-01-01T10:00:00.000Z', '2030-01-01T11:00:00.000Z', 11),
+    ];
+    const seen = new Set(
+      permutations(events).map((order) =>
+        JSON.stringify([...project(order).allocations].sort(([a], [b]) => (a < b ? -1 : 1))),
+      ),
+    );
+    expect(seen.size).toBe(1);
   });
 });

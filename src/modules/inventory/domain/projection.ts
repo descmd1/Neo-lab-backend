@@ -55,6 +55,8 @@ export interface StockIssue {
   shortByBase: number;
   /** expired_stock: the unapproved expired batches the sale could not use */
   batchIds?: string[];
+  /** expired_stock: the sale was judged at the server's receipt time because it was backdated (D-064) */
+  backdated?: true;
 }
 
 /** What one event did to stock, in base units, at its replay position (D-057). */
@@ -85,6 +87,25 @@ export function emptyState(options: ProjectionOptions = {}): ProjectionState {
     movements: new Map(),
     options,
   };
+}
+
+/**
+ * D-064: an event whose device time is more than this long before the server stored it is
+ * "suspiciously backdated". The same 24 h as the future-clock tolerance.
+ */
+export const BACKDATE_TOLERANCE_MS = 24 * 3_600_000;
+
+/**
+ * The instant at which a sale is judged for expiry (D-063, D-064). Normally the device's own
+ * `occurredAt`, so a genuine offline sale is judged when it happened. When the device time is more
+ * than 24 h before the server received the event, the device time cannot be trusted to place the
+ * sale before the expiry date, so the server's receipt time is used instead.
+ */
+export function expiryJudgedAt(e: { occurredAt: string; receivedAt?: string }): string {
+  if (e.receivedAt === undefined) return e.occurredAt;
+  return Date.parse(e.receivedAt) - Date.parse(e.occurredAt) > BACKDATE_TOLERANCE_MS
+    ? e.receivedAt
+    : e.occurredAt;
 }
 
 /** True when the batch has an expiry date and `at` falls on a later local day (D-063). */
@@ -122,6 +143,7 @@ function deduct(
   preferBatchId?: string,
   /** sales only: skip expired batches unless approved, and flag what could not be covered */
   saleAt?: string,
+  backdated = false,
 ): Allocation[] {
   const allocs: Allocation[] = [];
   let need = round6(qtyBase);
@@ -169,6 +191,7 @@ function deduct(
           eventId,
           shortByBase: expiredPart,
           batchIds: skipped.map((b) => b.id),
+          ...(backdated ? { backdated: true as const } : {}),
         });
       }
       const rest = round6(shortBy - expiredPart);
@@ -217,7 +240,17 @@ export function applyEvent(s: ProjectionState, e: StockEvent): void {
     case 'sale':
       s.allocations.set(
         e.id,
-        deduct(s, p, e.productId, e.id, e.payload.qtyBase, true, undefined, e.occurredAt),
+        deduct(
+          s,
+          p,
+          e.productId,
+          e.id,
+          e.payload.qtyBase,
+          true,
+          undefined,
+          expiryJudgedAt(e),
+          expiryJudgedAt(e) !== e.occurredAt,
+        ),
       );
       s.movements.set(e.id, { deltaBase: -e.payload.qtyBase });
       break;

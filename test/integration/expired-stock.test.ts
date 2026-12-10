@@ -455,3 +455,172 @@ describe('D-015 products with stock history are archived, never deleted', () => 
     expect(rows[0]?.n).toBe('1');
   });
 });
+
+describe('D-064 backdated events and expired stock', () => {
+  const ago = (hours: number): string => new Date(Date.now() - hours * 3_600_000).toISOString();
+  const day = (offset: number): string =>
+    new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+  const delivery = (p: Prod, qty: number, hoursAgo: number, expiryDate?: string) => ({
+    id: randomUUID(),
+    type: 'stock_in',
+    productId: p.id,
+    occurredAt: ago(hoursAgo),
+    payload: {
+      batchId: randomUUID(),
+      unitId: p.kg,
+      qty,
+      qtyBase: qty,
+      totalCostMinor: qty * 100,
+      ...(expiryDate === undefined ? {} : { expiryDate }),
+    },
+  });
+  const sold = (p: Prod, qty: number, hoursAgo: number, extra: Record<string, unknown> = {}) => ({
+    id: randomUUID(),
+    type: 'sale',
+    productId: p.id,
+    occurredAt: ago(hoursAgo),
+    payload: { unitId: p.kg, qty, qtyBase: qty, unitPriceMinor: 500, totalMinor: qty * 500 },
+    ...extra,
+  });
+  const kindsFor = async (token: string, eventId: string): Promise<string[]> =>
+    (await flags(token))
+      .filter((f) => f.eventId === eventId)
+      .map((f) => f.kind)
+      .sort();
+  const allocOf = async (token: string, p: Prod, eventId: string) =>
+    alloc((await moves(token, p)).find((m) => m.eventId === eventId));
+
+  it('A sale made before expiry and synchronised within 24 hours is allocated normally, with no flag', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const d = delivery(p, 5, 30, day(5));
+    await push(s.owner, [d]);
+    const sl = sold(p, 2, 2);
+    expect((await push(s.attendant, [sl])).accepted).toEqual([sl.id]);
+    expect(await allocOf(s.owner, p, sl.id)).toEqual([`${batchOf(d)}:2`]);
+    expect(await kindsFor(s.owner, sl.id)).toEqual([]);
+  });
+
+  it('A genuine offline sale made before expiry but synchronised after 24 hours is accepted and flagged; an expired batch is not consumed until approved', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const d = delivery(p, 5, 240, day(-2)); // expired two days ago
+    await push(s.owner, [d]);
+    const sl = sold(p, 2, 96); // made four days ago, before the expiry
+    expect((await push(s.attendant, [sl])).accepted).toEqual([sl.id]); // never rejected
+    expect(await allocOf(s.owner, p, sl.id)).toEqual(['none:2']);
+    expect(await kindsFor(s.owner, sl.id)).toEqual(['clock_suspect', 'expired_stock']);
+    // a Manager reviews and approves through the audited mechanism
+    expect((await approve(s.manager, p, batchOf(d))).statusCode).toBe(200);
+    expect(await allocOf(s.owner, p, sl.id)).toEqual([`${batchOf(d)}:2`]);
+    expect(await kindsFor(s.owner, sl.id)).toEqual(['clock_suspect']); // expiry settled; the clock note stays
+  });
+
+  it('A backdated sale of a batch that is still good when received is allocated normally and only noted', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const d = delivery(p, 5, 240, day(5));
+    await push(s.owner, [d]);
+    const sl = sold(p, 2, 72);
+    await push(s.attendant, [sl]);
+    expect(await allocOf(s.owner, p, sl.id)).toEqual([`${batchOf(d)}:2`]);
+    expect(await kindsFor(s.owner, sl.id)).toEqual(['clock_suspect']);
+  });
+
+  it('A sale made after expiry is not allocated to the expired batch, whatever the timestamps say', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const d = delivery(p, 5, 240, day(-3));
+    await push(s.owner, [d]);
+    const sl = sold(p, 2, 1);
+    expect((await push(s.attendant, [sl])).accepted).toEqual([sl.id]);
+    expect(await allocOf(s.owner, p, sl.id)).toEqual(['none:2']);
+    expect(await kindsFor(s.owner, sl.id)).toEqual(['expired_stock']); // not backdated, so no clock note
+  });
+
+  it('A maliciously backdated sale cannot consume expired stock, an Attendant cannot approve, and a claimed receipt time is ignored', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const d = delivery(p, 5, 240, day(-2));
+    await push(s.owner, [d]);
+    // dated before the expiry date, and claiming (falsely) in the event that it was just received
+    const forged = sold(p, 2, 96, { receivedAt: ago(0), approvedBy: s.ownerId });
+    await push(s.attendant, [forged]);
+    expect(await allocOf(s.owner, p, forged.id)).toEqual(['none:2']);
+    expect(await kindsFor(s.owner, forged.id)).toEqual(['clock_suspect', 'expired_stock']);
+    expect((await approve(s.attendant, p, batchOf(d))).statusCode).toBe(403);
+    const left = (await req('GET', `/stock/${p.id}/batches`, s.owner)).json<
+      { id: string; qtyRemainingBase: number }[]
+    >();
+    expect(left.find((b) => b.id === batchOf(d))?.qtyRemainingBase).toBe(5);
+  });
+
+  it('A future-dated event is flagged as before, never rejected, and is judged at its own (later) time', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const d = delivery(p, 5, 20, day(1)); // good until tomorrow
+    await push(s.owner, [d]);
+    const sl = sold(p, 2, -72); // dated three days ahead, so after the batch expires
+    expect((await push(s.attendant, [sl])).accepted).toEqual([sl.id]);
+    expect(await kindsFor(s.owner, sl.id)).toEqual(['clock_suspect', 'expired_stock']);
+    expect(await allocOf(s.owner, p, sl.id)).toEqual(['none:2']);
+  });
+
+  it('A sale with insufficient stock is a plain negative-stock flag, not an expired-stock one', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const sl = sold(p, 2, 96);
+    expect((await push(s.attendant, [sl])).accepted).toEqual([sl.id]);
+    expect(await kindsFor(s.owner, sl.id)).toEqual(['clock_suspect', 'negative_stock']);
+  });
+
+  it('keeps the device time and the server receipt time, unchanged, in the stored event and the movement history', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    await push(s.owner, [delivery(p, 5, 240, day(5))]);
+    const sl = sold(p, 1, 96);
+    await push(s.attendant, [sl]);
+    const row = await ownerQuery<{ occurred_at: Date; received_at: Date }>(
+      'SELECT occurred_at, received_at FROM stock_event WHERE id = $1',
+      [sl.id],
+    );
+    expect(row[0]?.occurred_at.toISOString()).toBe(sl.occurredAt);
+    const gap = (row[0]?.received_at.getTime() ?? 0) - (row[0]?.occurred_at.getTime() ?? 0);
+    expect(gap).toBeGreaterThan(95 * 3_600_000);
+    const m = (await req('GET', `/stock/${p.id}/movements`, s.owner))
+      .json<{ eventId: string; occurredAt: string; receivedAt: string }[]>()
+      .find((x) => x.eventId === sl.id);
+    expect(m?.occurredAt).toBe(sl.occurredAt);
+    expect(m?.receivedAt).toBe(row[0]?.received_at.toISOString());
+  });
+
+  it('is deterministic: reading twice, resending, and concurrent backdated sales never consume the expired batch', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const d = delivery(p, 6, 240, day(-2));
+    await push(s.owner, [d]);
+    const sales = Array.from({ length: 6 }, (_, i) => sold(p, 1, 96 - i));
+    await Promise.all(sales.map((x) => push(s.attendant, [x])));
+    const first = JSON.stringify(await moves(s.owner, p));
+    expect(JSON.stringify(await moves(s.owner, p))).toBe(first);
+    for (const x of sales) expect(await allocOf(s.owner, p, x.id)).toEqual(['none:1']);
+    // a resend changes nothing and raises no new flag
+    const before = (await flags(s.owner)).length;
+    expect((await push(s.attendant, [sales[0]])).duplicates).toEqual([sales[0]?.id]);
+    expect((await flags(s.owner)).length).toBe(before);
+    expect(JSON.stringify(await moves(s.owner, p))).toBe(first);
+  });
+
+  it('keeps normal FEFO unchanged for backdated sales: the earliest good batch goes first', async () => {
+    const s = await shop();
+    const p = await product(s.owner);
+    const a = delivery(p, 2, 240, day(3));
+    const b = delivery(p, 5, 239, day(30));
+    const old = delivery(p, 5, 241, day(-1));
+    await push(s.owner, [b, a, old]);
+    const sl = sold(p, 4, 96);
+    await push(s.attendant, [sl]);
+    expect(await allocOf(s.owner, p, sl.id)).toEqual([`${batchOf(a)}:2`, `${batchOf(b)}:2`]);
+    expect(await kindsFor(s.owner, sl.id)).toEqual(['clock_suspect']);
+  });
+});

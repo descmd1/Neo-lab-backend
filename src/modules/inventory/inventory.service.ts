@@ -33,6 +33,7 @@ import { quantityString } from './domain/decimal.js';
 import { daysBetween, localDate } from './domain/dates.js';
 import {
   allBatches,
+  BACKDATE_TOLERANCE_MS,
   baseUnit,
   fromBase,
   isExpiredAt,
@@ -198,6 +199,7 @@ export class InventoryService {
         'device_id',
         'user_id',
         'occurred_at',
+        'received_at',
         'payload',
       ])
       .where('type', 'in', PWA_EVENT_TYPES)
@@ -214,6 +216,7 @@ export class InventoryService {
           deviceId: r.device_id,
           userId: r.user_id,
           occurredAt: r.occurred_at.toISOString(),
+          receivedAt: r.received_at.toISOString(),
           payload: r.payload,
         }) as StockEvent,
     );
@@ -431,6 +434,7 @@ export class InventoryService {
             deviceId: r.device_id,
             userId: r.user_id,
             occurredAt: r.occurred_at.toISOString(),
+            receivedAt: r.received_at.toISOString(),
             payload: r.payload,
           }) as StockEvent,
       ),
@@ -785,6 +789,9 @@ export class InventoryService {
       if (fresh.length === 0) return res;
 
       const seqOf = new Map<string, bigint>();
+      // one server clock reading for the whole push: the stored receipt time and the backdating
+      // flag below agree exactly (D-064)
+      const receivedAt = this.clock.now();
       await trx
         .insertInto('stock_event')
         .values(
@@ -801,6 +808,7 @@ export class InventoryService {
               product_id: e.productId,
               payload: JSON.stringify(e.payload),
               occurred_at: e.occurredAt,
+              received_at: receivedAt,
               seq: seq.toString(),
               reverses_event_id: e.type === 'sale_void' ? e.payload.saleEventId : null,
             };
@@ -824,7 +832,7 @@ export class InventoryService {
           });
         }
       }
-      await this.flagSuspectEvents(trx, auth.businessId, fresh, products);
+      await this.flagSuspectEvents(trx, auth.businessId, fresh, products, receivedAt);
       await this.flagLateEvents(trx, auth.businessId, fresh, seqOf, products);
       await this.reconcileStockConflicts(trx, await this.snapshot(trx, auth.businessId));
       return res;
@@ -884,8 +892,10 @@ export class InventoryService {
     businessId: string,
     events: ParsedStockEvent[],
     products: Map<string, { name: string }>,
+    receivedAt: Date,
   ): Promise<void> {
-    const horizon = this.clock.now().getTime() + 24 * 3_600_000;
+    const horizon = receivedAt.getTime() + BACKDATE_TOLERANCE_MS;
+    const earliest = receivedAt.getTime() - BACKDATE_TOLERANCE_MS;
     const withUnit = events.filter((e) => unitIdOf(e) !== undefined);
     const units =
       withUnit.length === 0
@@ -903,6 +913,15 @@ export class InventoryService {
           productId: e.productId,
           eventId: e.id,
           message: `A ${e.type.replace('_', ' ')} for ${name} is dated more than a day ahead. The phone's clock may be wrong.`,
+        });
+      } else if (Date.parse(e.occurredAt) < earliest) {
+        // D-064: kept as sent, never rejected. A genuine long offline spell looks the same as a
+        // wrong clock, so this is for review only; an expired batch is still never taken unapproved.
+        await this.addConflict(trx, businessId, {
+          kind: 'clock_suspect',
+          productId: e.productId,
+          eventId: e.id,
+          message: `A ${e.type.replace('_', ' ')} for ${name} is dated more than a day before it reached the server. It was recorded as sent; the phone may have been offline for a long time, or its clock may be wrong.`,
         });
       }
       const unitId = unitIdOf(e);
@@ -1056,6 +1075,9 @@ export class InventoryService {
         message:
           i.kind === 'expired_stock'
             ? `A sale of ${p?.name ?? 'Item'} could only be covered by expired stock (${short} ${unit?.name ?? ''}) that no manager has approved for sale. ` +
+              (i.backdated === true
+                ? 'The sale is dated more than a day before it reached the server, so it was judged on the day the server received it. '
+                : '') +
               'The sale was recorded as sent. Approve the expired batch, or record it as spoilage.'
             : `${p?.name ?? 'Item'} was sold when stock showed none left (short by ${short} ${unit?.name ?? ''}). ` +
               'Two phones may have sold the last stock, or a delivery was not recorded.',
