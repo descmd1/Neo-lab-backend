@@ -231,6 +231,14 @@ export async function grantRuntimeRole(client: ClientBase, role: string): Promis
     ['stock_event', 'UPDATE, DELETE, TRUNCATE'],
     // expired stock approvals (0009): written once by the approval route, never changed or deleted
     ['expired_stock_approval', 'UPDATE, DELETE, TRUNCATE'],
+    // alerts and push (0010): alert history and the delivery record are never deleted; the
+    // delivery attempt history is also never changed
+    ['alert', 'DELETE, TRUNCATE'],
+    ['alert_user_state', 'DELETE, TRUNCATE'],
+    ['push_notice', 'UPDATE, DELETE, TRUNCATE'],
+    ['push_delivery', 'DELETE, TRUNCATE'],
+    ['push_delivery_attempt', 'UPDATE, DELETE, TRUNCATE'],
+    ['push_subscription', 'DELETE, TRUNCATE'],
     // identity (0003): the audit trail is append-only; login_identity is reachable only through
     // the SECURITY DEFINER function auth_resolve_login, never directly
     ['audit_log', 'UPDATE, DELETE, TRUNCATE'],
@@ -267,5 +275,11 @@ export async function grantRuntimeRole(client: ClientBase, role: string): Promis
   );
   if (resolver.rows[0]?.f !== null && resolver.rows[0] !== undefined) {
     await client.query(`GRANT EXECUTE ON FUNCTION auth_resolve_login(text) TO ${r}`);
+  }
+  const lister = await client.query<{ f: string | null }>(
+    `SELECT to_regprocedure('public.alerts_list_businesses()') AS f`,
+  );
+  if (lister.rows[0]?.f !== null && lister.rows[0] !== undefined) {
+    await client.query(`GRANT EXECUTE ON FUNCTION alerts_list_businesses() TO ${r}`);
   }
 }

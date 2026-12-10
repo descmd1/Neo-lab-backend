@@ -1,4 +1,6 @@
 import { Global, Module, type DynamicModule } from '@nestjs/common';
+import { AlertsModule } from './modules/alerts/alerts.module.js';
+import { DisabledPush, PUSH_PORT, type PushPort } from './modules/alerts/push/push.port.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { CatalogueModule } from './modules/catalogue/catalogue.module.js';
 import { InventoryModule } from './modules/inventory/inventory.module.js';
@@ -12,15 +14,20 @@ import { ReadinessService } from './platform/health/readiness.service.js';
 @Global()
 @Module({})
 class PlatformModule {
-  static forRoot(config: AppConfig, clock: Clock): DynamicModule {
+  static forRoot(
+    config: AppConfig,
+    clock: Clock,
+    push: PushPort = new DisabledPush(),
+  ): DynamicModule {
     return {
       module: PlatformModule,
       providers: [
         { provide: APP_CONFIG, useValue: Object.freeze({ ...config }) },
         { provide: CLOCK, useValue: clock },
+        { provide: PUSH_PORT, useValue: push },
         Database,
       ],
-      exports: [APP_CONFIG, CLOCK, Database],
+      exports: [APP_CONFIG, CLOCK, PUSH_PORT, Database],
     };
   }
 }
@@ -34,17 +41,29 @@ class HealthModule {}
  */
 @Module({})
 export class AppModule {
-  static forRoot(config: AppConfig, clock: Clock = systemClock): DynamicModule {
+  static forRoot(config: AppConfig, clock: Clock = systemClock, push?: PushPort): DynamicModule {
     return {
       module: AppModule,
       imports: [
-        PlatformModule.forRoot(config, clock),
+        PlatformModule.forRoot(config, clock, push),
         HealthModule,
         AuthModule,
         TenancyModule,
         InventoryModule,
         CatalogueModule,
+        AlertsModule,
       ],
+    };
+  }
+}
+
+/** Root module of the worker process: no HTTP, only what the scheduled alerts job needs. */
+@Module({})
+export class WorkerModule {
+  static forRoot(config: AppConfig, clock: Clock = systemClock, push?: PushPort): DynamicModule {
+    return {
+      module: WorkerModule,
+      imports: [PlatformModule.forRoot(config, clock, push), AlertsModule],
     };
   }
 }

@@ -17,7 +17,11 @@ export type AuditAction =
   | 'session.refresh_reuse_detected'
   | 'sync.idempotency_conflict'
   | 'sync.conflict_resolved'
-  | 'stock.expired_allocation_approved';
+  | 'stock.expired_allocation_approved'
+  | 'alert.read'
+  | 'alert.dismissed'
+  | 'push.subscription_registered'
+  | 'push.subscription_revoked';
 
 /** Ids, role names and flags only. Never a password, token, code, email or phone number. */
 export type AuditMetadata = Record<string, string | number | boolean | null>;

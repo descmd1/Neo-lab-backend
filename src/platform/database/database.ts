@@ -81,6 +81,18 @@ export class Database implements OnApplicationShutdown {
     return row === undefined ? undefined : { businessId: row.business_id, userId: row.user_id };
   }
 
+  /**
+   * Every business id, for the scheduled worker (and nothing else). Like resolveLogin this is a
+   * deliberate, narrow exception: the SECURITY DEFINER function alerts_list_businesses (migration
+   * 0010) returns ids only. All work on a business then runs through withBusiness.
+   */
+  async listBusinessIds(): Promise<string[]> {
+    const res = await sql<{
+      business_id: string;
+    }>`select business_id from alerts_list_businesses()`.execute(this.kysely);
+    return res.rows.map((r) => r.business_id);
+  }
+
   /** Liveness of the database connection, bounded by `timeoutMs`. */
   async ping(timeoutMs: number): Promise<void> {
     const query = sql`select 1`.execute(this.kysely);

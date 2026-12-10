@@ -28,7 +28,6 @@ import { ApiException } from '../../platform/http/errors.js';
 import { Authenticated, CurrentAuth, RequirePermission } from '../auth/access.decorators.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import type {
-  Alert,
   Batch,
   CatalogueTemplate,
   Conflict,
@@ -382,14 +381,6 @@ export class CatalogueController {
 @Controller()
 export class ReportsController {
   constructor(private readonly inventory: InventoryService) {}
-
-  @Get('alerts')
-  @Authenticated()
-  @ApiOperation({ summary: 'Low-stock and near-expiry alerts' })
-  @ApiOkResponse({ description: 'Alert[]' })
-  alerts(@CurrentAuth() auth: AuthContext): Promise<Alert[]> {
-    return this.inventory.alerts(auth);
-  }
 
   @Get('reports/summary')
   @RequirePermission('report.view')

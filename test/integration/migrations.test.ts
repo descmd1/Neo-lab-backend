@@ -64,9 +64,12 @@ const ALL_MIGRATIONS = [
   '0007_unit_immutability',
   '0008_sync_changes',
   '0009_expired_stock_approval',
+  '0010_alerts_push',
 ];
 
 const EXPECTED_TABLES = [
+  'alert',
+  'alert_user_state',
   'app_user',
   'audit_log',
   'auth_session',
@@ -87,6 +90,10 @@ const EXPECTED_TABLES = [
   'password_reset',
   'product',
   'purchase_order',
+  'push_delivery',
+  'push_delivery_attempt',
+  'push_notice',
+  'push_subscription',
   'refresh_token',
   'registration_invite',
   'schema_migrations',
@@ -149,7 +156,7 @@ describe('migrations from an empty database', () => {
             'operator_account', 'operator_request'
           )
         ORDER BY 1`);
-      expect(r.rows.length).toBe(21);
+      expect(r.rows.length).toBe(27);
       for (const row of r.rows) {
         expect(row.relrowsecurity, row.relname).toBe(true);
         expect(row.relforcerowsecurity, row.relname).toBe(true);
@@ -231,6 +238,8 @@ describe('rollback', () => {
     const db = await freshDb(true);
     const c = await db.ownerClient();
     try {
+      expect(await migrateDown(c, dir, 1)).toEqual(['0010_alerts_push']);
+      expect((await tableNames(c)).includes('alert')).toBe(false);
       expect(await migrateDown(c, dir, 1)).toEqual(['0009_expired_stock_approval']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0008_sync_changes']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0007_unit_immutability']);
@@ -302,6 +311,7 @@ describe('migration 0006 on a database that already holds 0004 data', () => {
         '0007_unit_immutability',
         '0008_sync_changes',
         '0009_expired_stock_approval',
+        '0010_alerts_push',
       ]);
 
       const state = await c.query<{ token_hash: string; revoked: boolean; used: boolean }>(
@@ -454,6 +464,7 @@ describe('migration 0006 on a database that already holds main 0005_sync_api dat
         '0007_unit_immutability',
         '0008_sync_changes',
         '0009_expired_stock_approval',
+        '0010_alerts_push',
       ]);
 
       await c.query('BEGIN');
@@ -525,17 +536,19 @@ describe('migration 0006 on a database that already holds main 0005_sync_api dat
         ),
       ).rejects.toMatchObject({ code: '23514', constraint: 'registration_invite_email_required' });
       const status = await migrationStatus(c, dir);
-      expect(status.applied.slice(-5)).toEqual([
+      expect(status.applied.slice(-6)).toEqual([
         '0005_sync_api',
         '0006_operator_identity',
         '0007_unit_immutability',
         '0008_sync_changes',
         '0009_expired_stock_approval',
+        '0010_alerts_push',
       ]);
       expect(status.pending).toEqual([]);
 
-      // reverting 0009, 0008, 0007 and 0006 leaves main's 0005 schema and its data in place
-      expect(await migrateDown(c, dir, 4)).toEqual([
+      // reverting 0010, 0009, 0008, 0007 and 0006 leaves main's 0005 schema and its data in place
+      expect(await migrateDown(c, dir, 5)).toEqual([
+        '0010_alerts_push',
         '0009_expired_stock_approval',
         '0008_sync_changes',
         '0007_unit_immutability',
@@ -593,6 +606,7 @@ describe('migration from the immediately previous schema version', () => {
         '0007_unit_immutability',
         '0008_sync_changes',
         '0009_expired_stock_approval',
+        '0010_alerts_push',
       ]);
 
       // the user created before identity existed can still be found by the login lookup
@@ -678,7 +692,11 @@ describe('migration 0008 (sync changes)', () => {
         [businessId, oldProduct],
       );
 
-      expect(await migrateUp(c, dir)).toEqual(['0008_sync_changes', '0009_expired_stock_approval']);
+      expect(await migrateUp(c, dir)).toEqual([
+        '0008_sync_changes',
+        '0009_expired_stock_approval',
+        '0010_alerts_push',
+      ]);
       const before = await c.query<{ change_seq: string }>(
         'SELECT change_seq FROM product WHERE id = $1',
         [oldProduct],
@@ -716,7 +734,8 @@ describe('migration 0008 (sync changes)', () => {
         ),
       ).rejects.toMatchObject({ code: '23514' });
 
-      expect(await migrateDown(c, dir, 2)).toEqual([
+      expect(await migrateDown(c, dir, 3)).toEqual([
+        '0010_alerts_push',
         '0009_expired_stock_approval',
         '0008_sync_changes',
       ]);

@@ -6,7 +6,10 @@ export interface paths {
       readonly path?: never;
       readonly cookie?: never;
     };
-    /** Low-stock and near-expiry alerts */
+    /**
+     * Low-stock and near-expiry alerts
+     * @description The alerts that hold right now for the business, worked out from the current stock and batches (never from a figure the client sends), each with the caller's own status: open, read or dismissed. Low stock: quantity on hand at or below the product's reorder level. Near expiry: a batch with stock that expires within 3 days counted in the business's time zone (day 3 is included, day 4 is not; a batch past its date stays listed as expired while it holds stock). Alerts dismissed by the caller are left out unless includeDismissed=true. Carries no cost, margin or value, for any role.
+     */
     readonly get: operations['ReportsController_alerts'];
     readonly put?: never;
     readonly post?: never;
@@ -14,6 +17,26 @@ export interface paths {
     readonly options?: never;
     readonly head?: never;
     readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/alerts/{id}': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    /**
+     * Mark an alert read or dismissed (for the caller only)
+     * @description Changes only the caller's own status of the alert; other users still see it as it was. Repeating a request is accepted and changes nothing. A dismissed alert cannot be marked read (409). Alerts are never deleted; an alert whose condition has cleared stops being listed and its history is kept.
+     */
+    readonly patch: operations['AlertsController_patch'];
     readonly trace?: never;
   };
   readonly '/auth/accept-invite': {
@@ -405,6 +428,46 @@ export interface paths {
     readonly put: operations['SuppliersController_purchaseOrder'];
     readonly post?: never;
     readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/push/subscriptions': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * Register this browser's web push subscription
+     * @description Send the browser's PushSubscription (endpoint and keys). Registering the same endpoint again updates it and re-activates it; it never creates a duplicate. The subscription belongs to the signed-in user. The endpoint and keys are never returned. Whether pushes are actually delivered depends on the server having a push provider set up; registration works either way.
+     */
+    readonly post: operations['PushSubscriptionsController_register'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/push/subscriptions/{id}': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    readonly post?: never;
+    /**
+     * Revoke one of your own push subscriptions
+     * @description Stops pushes to that browser. Another user's or another business's subscription is a 404. Repeating it is accepted.
+     */
+    readonly delete: operations['PushSubscriptionsController_revoke'];
     readonly options?: never;
     readonly head?: never;
     readonly patch?: never;
@@ -1122,8 +1185,79 @@ export interface operations {
         };
         content?: never;
       };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
       /** @description Missing, invalid or expired access token, or the session was ended. */
       readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly AlertsController_patch: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path: {
+        readonly id: string;
+      };
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': {
+          readonly [key: string]: unknown;
+        };
+      };
+    };
+    readonly responses: {
+      /** @description Alert */
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not found (also returned for records that belong to another business). */
+      readonly 404: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Conflicts with existing data. */
+      readonly 409: {
         headers: {
           readonly [name: string]: unknown;
         };
@@ -2698,6 +2832,95 @@ export interface operations {
       };
       /** @description Refers to something that does not exist, or breaks a rule. */
       readonly 422: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly PushSubscriptionsController_register: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': {
+          readonly [key: string]: unknown;
+        };
+      };
+    };
+    readonly responses: {
+      /** @description PushSubscriptionView (id, status, timestamps) */
+      readonly 201: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly PushSubscriptionsController_revoke: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path: {
+        readonly id: string;
+      };
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      /** @description Revoked */
+      readonly 204: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not found (also returned for records that belong to another business). */
+      readonly 404: {
         headers: {
           readonly [name: string]: unknown;
         };

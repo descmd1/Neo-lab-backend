@@ -297,6 +297,13 @@ export interface PullResponse {
   users: { id: string; name: string; role: Role }[];
 }
 
+export type AlertStatus = 'open' | 'read' | 'dismissed';
+
+/**
+ * An alert for the signed-in user (D-065). `id` is stable for as long as the condition lasts, so
+ * `PATCH /alerts/:id` can name it; `status` is that user's own state. `createdAt` is when the
+ * condition was first seen.
+ */
 export interface Alert {
   id: string;
   kind: 'low_stock' | 'near_expiry';
@@ -304,6 +311,7 @@ export interface Alert {
   batchId?: string;
   message: string;
   createdAt: ISODateTime;
+  status: AlertStatus;
 }
 
 export interface ProductFigure {

@@ -87,3 +87,15 @@ T-01 CI/build · T-02 migrations/schema · T-03 contract · T-04 auth/onboarding
 5. **Success-metric instrumentation** (MET-*) is absent.
 6. **Free tier (100 products)** appears only in PRD risks; no enforcement planned in P0 (configurable limit, off by default).
 7. **Business timezone** is needed for daily dedupe, weekly summary and near-expiry (D-014).
+
+## Added for Prompt 7: BE-18 alerts engine and web push (2026-12-10)
+
+| Requirement                                  | Status                                                                                                                                                           | Where                           |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
+| BE-18 `GET /alerts`                          | Built (existing route kept, now persisted, with per-user `status`)                                                                                               | `modules/alerts`, D-065         |
+| BE-18 `PATCH /alerts/:id`                    | Built (read, dismiss; per user; audited)                                                                                                                         | D-065                           |
+| BE-18 `POST /push/subscriptions`             | Built (plus `DELETE /push/subscriptions/:id`)                                                                                                                    | D-065                           |
+| FR-ALERT-1 low stock + 3-day expiry, deduped | Alerts built and tested; push deduplicated per product per local day; **push delivery built against a port with no real provider, so no real push is delivered** | D-065, D-017                    |
+| T-18 alerts test group                       | Written (unit and integration, see TEST_STRATEGY)                                                                                                                | `alerts.test.ts` and unit files |
+
+Not built (other phases): WhatsApp digest (P1), reports and CSV (Prompt 8), PWA notification code. Open: D-005, D-013, D-018; D-014 Proposed; D-017 Assumed.

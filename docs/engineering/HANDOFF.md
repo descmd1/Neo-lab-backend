@@ -1,6 +1,20 @@
 # Handoff
 
-Last updated: 2026-12-06 · Phase: **Prompt 5 implemented (D-057 to D-060), awaiting review** · State: see the sections below
+Last updated: 2026-12-10 · Phase: **Prompt 7 implemented (D-065), awaiting review** (Prompt 6 approved) · State: see the sections below
+
+## Prompt 7 status (2026-12-10): alerts engine, scheduled job, web push (D-065) — awaiting review
+
+**Delivered.** Persisted low-stock and near-expiry alerts (`GET /alerts` kept and extended, new `PATCH /alerts/:id`), push subscriptions (`POST /push/subscriptions`, `DELETE /push/subscriptions/:id`), a provider-independent `PushPort`, a PostgreSQL-only scheduled job and worker (`node dist/src/worker.js`), durable one-push-per-product-per-local-day deduplication, retry with backoff, dead-letter and attempt history. Migration `0010_alerts_push`. Full rules, the 3-day boundary and every decision I made are in DECISION_LOG D-065.
+
+**NOT delivered / NOT true:** **no real push provider exists.** D-017 is still only Assumed, no VAPID keys or Firebase project exist, so the application runs with `DisabledPush`: alerts are stored and listed, **no push is planned or sent, and no external push has ever been delivered or verified.** To go live: choose the provider (D-017), create and store its keys (D-018 is open), add the adapter, set `PUSH_PROVIDER`, test on a real device, and run the worker as a second process or container (the image CMD still starts only the API). No Redis or queue server was added (a new infrastructure provider).
+
+**Decisions for you.** (1) Low stock is **at or below** the reorder level (the shipped behaviour); the brief says "falls below". Strictly-below is a one-word change. (2) Read/dismissed state is **per user**, so no new permission was needed. (3) The item for deduplication is the **product** (several reasons give one push). (4) `GET /alerts` now writes idempotently; the alert `id` is a stable uuid, no longer `low:<product>:<day>`.
+
+**PWA work outstanding (not done here).** Treat the alert `id` as opaque and show `status`; call `PATCH /alerts/:id`; register the browser with `POST /push/subscriptions` and call `DELETE` on sign-out; the service-worker `push` handler and the notification permission prompt; plus the earlier items (six-decimal quantities, D-064 `clock_suspect` notes, `expired_stock` flag and approve action, variance 403, restricted movements).
+
+**Verification run on the final tree (exact commands):** `pnpm format:check`, `pnpm lint`, `pnpm typecheck`, `pnpm build` clean; `pnpm openapi:check` and `pnpm client:check` up to date; `pnpm test:unit` 27 files, 529 passed, 0 failed; `pnpm test:integration` (PostgreSQL) 20 files, 750 passed, 0 failed (rbac, migrations, schema-drift, isolation and alerts files alone: 296 passed); `docker build` succeeded and `node dist/src/worker.js` loads in the image (it stops on missing configuration as designed); gitleaks on the working tree and on the Git history found no leaks (after replacing literal example push keys in the tests with generated ones). Mutation checks (window 3 to 4 days, `<=` to `<`, dedupe removed) each made tests fail, then were restored. Skipped counts are not printed by the runner; none are configured.
+
+**Carried forward, unresolved and not touched:** D-005 (money policy), D-013 (retention and deletion), D-018 (hosting and infrastructure); D-014 Proposed, D-017 Assumed. The `1e-9` six-decimal tolerance; product archiving is not audit-logged; stock projection replay on read is still unmeasured (alerts replay once per business per pass and per `GET /alerts`, so the cost grows with event history); approval of expired stock is sales-only; a genuine offline sale synced after more than 24 h is flagged (D-064); in-memory sign-in throttling is single-instance (D-030).
 
 ## Prompt 5 status (2026-12-06): event ingestion, idempotency, projection, pull sync, conflicts
 

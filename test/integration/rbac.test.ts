@@ -160,6 +160,9 @@ const EXPECTED_ACCESS: Record<string, AccessRequirement> = {
   'PATCH /categories/:id': { kind: 'permission', permission: 'catalogue.write' },
   'DELETE /categories/:id': { kind: 'permission', permission: 'record.archive' },
   'GET /alerts': { kind: 'authenticated' },
+  'PATCH /alerts/:id': { kind: 'authenticated' },
+  'POST /push/subscriptions': { kind: 'authenticated' },
+  'DELETE /push/subscriptions/:id': { kind: 'authenticated' },
   'GET /reports/summary': { kind: 'permission', permission: 'report.view' },
   'GET /reports/export.csv': { kind: 'permission', permission: 'data.export' },
 };
@@ -215,6 +218,9 @@ const REQUESTS: Record<string, { url: string; body?: unknown }> = {
   'PATCH /categories/:id': { url: `/categories/${sampleId}`, body: {} },
   'DELETE /categories/:id': { url: `/categories/${sampleId}` },
   'GET /alerts': { url: '/alerts' },
+  'PATCH /alerts/:id': { url: `/alerts/${sampleId}`, body: { status: 'read' } },
+  'POST /push/subscriptions': { url: '/push/subscriptions', body: {} },
+  'DELETE /push/subscriptions/:id': { url: `/push/subscriptions/${sampleId}` },
   'GET /reports/summary': { url: '/reports/summary?from=2026-12-01&to=2026-12-06' },
   'GET /reports/export.csv': {
     url: '/reports/export.csv?kind=stock&from=2026-12-01&to=2026-12-06',

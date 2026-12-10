@@ -9,7 +9,6 @@ import type { AuthContext } from '../auth/auth-context.js';
 import { AuditService } from '../auth/audit.service.js';
 import { can, type Permission } from '../auth/rbac/permissions.js';
 import type {
-  Alert,
   Batch,
   Conflict,
   ConflictResolution,
@@ -30,7 +29,8 @@ import type {
   Unit,
 } from './domain/contract.js';
 import { quantityString } from './domain/decimal.js';
-import { daysBetween, localDate } from './domain/dates.js';
+import { computeAlertConditions, type AlertCondition } from './domain/alert-conditions.js';
+import { localDate } from './domain/dates.js';
 import {
   allBatches,
   BACKDATE_TOLERANCE_MS,
@@ -1507,44 +1507,23 @@ export class InventoryService {
   // alerts, reports, exports
   // -------------------------------------------------------------------------------------------
 
-  async alerts(auth: AuthContext): Promise<Alert[]> {
-    const snap = await this.db.withBusiness(auth.businessId, (trx) =>
-      this.snapshot(trx, auth.businessId),
-    );
-    const now = this.clock.now();
+  /**
+   * The alert conditions that hold right now, from the replayed stock log (the authoritative
+   * state). Runs inside the caller's transaction so the alerts service can evaluate and store under
+   * one lock. Writes nothing.
+   */
+  async alertConditions(
+    trx: Tx,
+    businessId: string,
+    now: Date = this.clock.now(),
+  ): Promise<{ timezone: string; today: string; conditions: AlertCondition[] }> {
+    const snap = await this.snapshot(trx, businessId);
     const today = localDate(now, snap.business.timezone);
-    const out: Alert[] = [];
-    const levels = new Map(stockLevels(snap.state).map((l) => [l.productId, l]));
-    const live = snap.products.filter((p) => p.deletedAt === undefined);
-    for (const p of live) {
-      const onHand = levels.get(p.id)?.qtyOnHandBase ?? 0;
-      if (p.reorderLevelBase > 0 && onHand <= p.reorderLevelBase) {
-        out.push({
-          id: `low:${p.id}:${today}`,
-          kind: 'low_stock',
-          productId: p.id,
-          message: `${p.name} is low: ${onHand} ${baseUnit(p.units)?.name ?? ''} left`.trim(),
-          createdAt: now.toISOString(),
-        });
-      }
-    }
-    const byId = new Map(live.map((p) => [p.id, p]));
-    for (const b of allBatches(snap.state)) {
-      const p = byId.get(b.productId);
-      if (b.expiryDate === undefined || b.qtyRemainingBase <= 0 || p === undefined) continue;
-      const d = daysBetween(today, b.expiryDate);
-      if (d > 3) continue;
-      const when = d < 0 ? 'expired' : d === 0 ? 'expires today' : `expire in ${d} d`;
-      out.push({
-        id: `exp:${b.id}:${today}`,
-        kind: 'near_expiry',
-        productId: b.productId,
-        batchId: b.id,
-        message: `${p.name}: ${b.qtyRemainingBase} ${baseUnit(p.units)?.name ?? ''} ${when}`,
-        createdAt: now.toISOString(),
-      });
-    }
-    return out;
+    return {
+      timezone: snap.business.timezone,
+      today,
+      conditions: computeAlertConditions({ products: snap.products, state: snap.state, today }),
+    };
   }
 
   async report(auth: AuthContext, from: string, to: string): Promise<ReportSummary> {
