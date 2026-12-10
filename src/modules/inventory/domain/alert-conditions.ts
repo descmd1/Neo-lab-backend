@@ -8,8 +8,9 @@ import type { ProductWithUnits } from './contract.js';
  * event, changes an expiry date or allocates stock.
  *
  *  - low_stock: a live (not archived) product with a reorder level above zero whose quantity on
- *    hand is AT OR BELOW that level. "At" is included because the alert contract that shipped with
- *    the sync API did so; a product exactly on its reorder level is due for reordering.
+ *    hand is STRICTLY BELOW that level (approved requirement, D-066: 11 kg or exactly 10 kg
+ *    against a 10 kg level gives no alert; 9 kg does). This replaces the "at or below" of the first
+ *    Prompt 7 build.
  *  - near_expiry: a batch that still has stock, has an expiry date, and expires in at most
  *    NEAR_EXPIRY_DAYS local calendar days. The expiry date is a date, not an instant: it is
  *    compared with today's date in the business timezone, so day 0 is "expires today", day 3 is
@@ -44,7 +45,7 @@ export function isNearExpiry(today: string, expiryDate: string): boolean {
 }
 
 export function isLowStock(onHandBase: number, reorderLevelBase: number): boolean {
-  return reorderLevelBase > 0 && onHandBase <= reorderLevelBase;
+  return reorderLevelBase > 0 && onHandBase < reorderLevelBase;
 }
 
 export function computeAlertConditions(args: {

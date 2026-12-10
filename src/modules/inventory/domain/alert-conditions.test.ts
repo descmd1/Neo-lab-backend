@@ -49,9 +49,12 @@ const conditions = (events: StockEvent[], today: string, products = [product()])
   computeAlertConditions({ products, state: project(events), today });
 
 describe('low-stock rule', () => {
-  it('is on at and below the reorder level and off above it', () => {
+  it('is on only strictly below the reorder level (11 and exactly 10 against 10: no; 9: yes)', () => {
+    expect(isLowStock(11, 10)).toBe(false);
+    expect(isLowStock(10, 10)).toBe(false);
+    expect(isLowStock(9, 10)).toBe(true);
     expect(isLowStock(5.000001, 5)).toBe(false);
-    expect(isLowStock(5, 5)).toBe(true);
+    expect(isLowStock(5, 5)).toBe(false);
     expect(isLowStock(4.999999, 5)).toBe(true);
     expect(isLowStock(0, 5)).toBe(true);
   });
@@ -62,14 +65,15 @@ describe('low-stock rule', () => {
   });
 
   it('uses the replayed quantity on hand and six-decimal quantities', () => {
-    const events = [stockIn(1, 10), sale(2, 4.999999)];
     // 10 - 4.999999 = 5.000001, just above the level of 5: no alert
-    expect(conditions(events, '2030-01-01')).toEqual([]);
-    const lower = [stockIn(1, 10), sale(2, 5)];
-    const out = conditions(lower, '2030-01-01');
+    expect(conditions([stockIn(1, 10), sale(2, 4.999999)], '2030-01-01')).toEqual([]);
+    // exactly on the level: no alert
+    expect(conditions([stockIn(1, 10), sale(2, 5)], '2030-01-01')).toEqual([]);
+    // 10 - 5.000001 = 4.999999, just below: alert
+    const out = conditions([stockIn(1, 10), sale(2, 5.000001)], '2030-01-01');
     expect(out).toHaveLength(1);
     expect(out[0]).toMatchObject({ key: lowStockKey(P), kind: 'low_stock', productId: P });
-    expect(out[0]?.message).toBe('Milk is low: 5 kg left');
+    expect(out[0]?.message).toBe('Milk is low: 4.999999 kg left');
   });
 
   it('reports a product with no stock events at all (nothing on hand) as low', () => {

@@ -46,13 +46,6 @@ export class AlertsService {
     @Inject(CLOCK) private readonly clock: Clock,
   ) {}
 
-  /** Waits for the business's alert lock (held until the transaction ends). */
-  private async lock(trx: Tx, businessId: string): Promise<void> {
-    await sql`select pg_advisory_xact_lock(hashtextextended(${lockKey(businessId)}, 0))`.execute(
-      trx,
-    );
-  }
-
   /** Takes the lock only if nobody else holds it; false means another worker is already on it. */
   async tryLock(trx: Tx, businessId: string): Promise<boolean> {
     const r = await sql<{
@@ -159,12 +152,13 @@ export class AlertsService {
     };
   }
 
-  /** GET /alerts: the alerts that hold now, with the caller's own state. */
+  /**
+   * GET /alerts: the stored alerts, with the caller's own status. Read-only: it creates and changes
+   * nothing. Alerts are generated and resolved by the scheduled worker (AlertsJob), so the list is
+   * as fresh as the last pass (ALERTS_INTERVAL_SECONDS).
+   */
   async list(auth: AuthContext, includeDismissed: boolean): Promise<Alert[]> {
-    const now = this.clock.now();
     return this.db.withBusiness(auth.businessId, async (trx) => {
-      await this.lock(trx, auth.businessId);
-      await this.apply(trx, auth.businessId, now);
       const rows = await trx
         .selectFrom('alert as a')
         .leftJoin('alert_user_state as s', (j) =>

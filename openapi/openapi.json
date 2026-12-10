@@ -819,7 +819,7 @@
   "paths": {
     "/alerts": {
       "get": {
-        "description": "The alerts that hold right now for the business, worked out from the current stock and batches (never from a figure the client sends), each with the caller's own status: open, read or dismissed. Low stock: quantity on hand at or below the product's reorder level. Near expiry: a batch with stock that expires within 3 days counted in the business's time zone (day 3 is included, day 4 is not; a batch past its date stays listed as expired while it holds stock). Alerts dismissed by the caller are left out unless includeDismissed=true. Carries no cost, margin or value, for any role.",
+        "description": "The alerts stored for the business, each with the caller's own status: open, read or dismissed. This call only reads: the scheduled worker works the alerts out from the current stock and batches (never from a figure the client sends), so the list is as fresh as the last worker pass (ALERTS_INTERVAL_SECONDS, default 5 minutes). Low stock: quantity on hand strictly below the product's reorder level (exactly at it is not an alert). Near expiry: a batch with stock that expires within 3 days counted in the business's time zone (day 3 is included, day 4 is not; a batch past its date stays listed as expired while it holds stock). Alerts dismissed by the caller are left out unless includeDismissed=true. Carries no cost, margin or value, for any role.",
         "operationId": "ReportsController_alerts",
         "parameters": [],
         "responses": {
