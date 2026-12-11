@@ -157,6 +157,8 @@
               "unauthenticated",
               "invalid_credentials",
               "forbidden",
+              "user_mismatch",
+              "wrong_business",
               "account_deactivated",
               "not_found",
               "method_not_allowed",
@@ -164,6 +166,8 @@
               "code_expired",
               "code_used",
               "conflict",
+              "idempotency_conflict",
+              "stale_count_unacknowledged",
               "immutable_record",
               "payload_too_large",
               "unsupported_media_type",
@@ -337,6 +341,7 @@
                 "stock.spoilage",
                 "stock.adjust",
                 "count.enter",
+                "count.request_review",
                 "count.submit",
                 "cost.view",
                 "catalogue.write",
@@ -485,6 +490,7 @@
                 "stock.spoilage",
                 "stock.adjust",
                 "count.enter",
+                "count.request_review",
                 "count.submit",
                 "cost.view",
                 "catalogue.write",
@@ -3436,14 +3442,159 @@
         ]
       }
     },
-    "/stock/counts/{sessionId}/variance": {
+    "/stock/counts": {
       "get": {
-        "description": "For each count in the session: what the server replayed as on hand at that count's replay position (occurredAt, id), the counted quantity and the variance. Quantities are exact decimal strings in base units. `reportedExpectedBase` is what the device said; it is recorded, never used.",
-        "operationId": "StockController_countVariance",
+        "description": "Owners and Managers: the business's counts. Attendants: their own only. A count awaiting confirmation carries `stale`, `staleReasons` and each line's `changesSinceCount`, computed now by the server; `staleThresholdHours` is the server's central setting (24 hours).",
+        "operationId": "StockController_listCounts",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "enum": [
+                "awaiting_confirmation",
+                "confirmed",
+                "returned"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "CountReview[]"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Counts sent for review",
+        "tags": [
+          "inventory"
+        ]
+      },
+      "post": {
+        "description": "The counter is the signed-in person: a `countedByUserId` naming anyone else is refused (403 `user_mismatch`), and a `businessId` other than the session's (403 `wrong_business`). Quantities are exact decimal strings (at most 6 decimal places). At most 1,000 lines (counted products) per count. Idempotent by count id: the same count again returns the stored review; the same id with different content is refused (409 `idempotency_conflict`) and the original kept. Stock is not changed.",
+        "operationId": "StockController_submitCount",
+        "parameters": [
+          {
+            "description": "Client-generated id of this change. Sending it again does nothing.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "CountReview"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not allowed.\n\nSigned in, but the role does not allow this."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Conflicts with existing data."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Refers to something that does not exist, or breaks a rule."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Send a finished count for an Owner or Manager to confirm",
+        "tags": [
+          "inventory"
+        ]
+      }
+    },
+    "/stock/counts/{id}": {
+      "get": {
+        "description": "Visible to the person who counted it and to Owners and Managers of the business. Anyone else gets 404.",
+        "operationId": "StockController_getCount",
         "parameters": [
           {
             "in": "path",
-            "name": "sessionId",
+            "name": "id",
             "required": true,
             "schema": {
               "type": "string"
@@ -3452,7 +3603,7 @@
         ],
         "responses": {
           "200": {
-            "description": "CountVarianceLine[]"
+            "description": "CountReview"
           },
           "400": {
             "content": {
@@ -3490,7 +3641,268 @@
             "bearer": []
           }
         ],
-        "summary": "Variance of a stock-count session",
+        "summary": "One count sent for review",
+        "tags": [
+          "inventory"
+        ]
+      }
+    },
+    "/stock/counts/{id}/confirm": {
+      "post": {
+        "description": "Posts one count event per line (author = the confirmer, `countedByUserId` = the counter, time = when the line was counted) with deterministic ids, so confirming again changes nothing and returns the review. A returned count cannot be confirmed (409). A stale count is refused with 409 `stale_count_unacknowledged` unless `acknowledgeChangesSinceCount` is true.",
+        "operationId": "StockController_confirmCount",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Client-generated id of this change. Sending it again does nothing.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "CountReview"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Signed in, but the role does not allow this."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not found (also returned for records that belong to another business)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Conflicts with existing data."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Confirm a count: set stock to what was counted",
+        "tags": [
+          "inventory"
+        ]
+      }
+    },
+    "/stock/counts/{id}/return": {
+      "post": {
+        "description": "Stock is not changed. A confirmed count cannot be returned (409).",
+        "operationId": "StockController_returnCount",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "CountReview"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Signed in, but the role does not allow this."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not found (also returned for records that belong to another business)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Conflicts with existing data."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Send a count back to the person who made it, with a reason",
+        "tags": [
+          "inventory"
+        ]
+      }
+    },
+    "/stock/counts/{sessionId}/variance": {
+      "get": {
+        "description": "For each count in the session: what the server replayed as on hand at that count's replay position (occurredAt, id), the counted quantity and the variance. Quantities are exact decimal strings in base units. `reportedExpectedBase` is what the device said; it is recorded, never used. Expected stock and variance are not shown to Attendants (403).",
+        "operationId": "StockController_countVariance",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sessionId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "CountVarianceLine[]"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not allowed.\n\nSigned in, but the role does not allow this."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not found (also returned for records that belong to another business)."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Variance of a stock-count session (Owners and Managers)",
         "tags": [
           "inventory"
         ]

@@ -176,6 +176,10 @@ export type CountEvent = EventBase<
   'count',
   {
     countSessionId: string;
+    /** DEF-028: who counted, when the event's author (userId) is the Owner or Manager who confirmed */
+    countedByUserId?: string;
+    /** DEF-028: set by the server only, on the events a confirmed count review posts */
+    countReviewId?: string;
     expectedBase: number;
     countedBase: number;
     unitId: string;
@@ -312,3 +316,55 @@ export interface CostHistoryPoint {
 }
 
 export type CsvExportKind = 'summary' | 'stock' | 'sales';
+
+// ---------- STOCK COUNT REVIEW (DEF-028, D-067) ----------
+// Quantities are exact decimal strings (D-055, at most 6 places). The counter is always the
+// signed-in person who sent the count; the confirmer is the Owner or Manager who confirmed it.
+
+/** A quantity as an exact decimal string, e.g. "2", "12.5", "0.125". */
+export type DecimalString = string;
+
+export type CountReviewStatus = 'awaiting_confirmation' | 'confirmed' | 'returned';
+export type CountStaleReason = 'age_threshold_exceeded' | 'stock_movement_detected';
+
+export interface CountReviewLine {
+  productId: string;
+  unitId: string;
+  countedQty: DecimalString;
+  countedBase: DecimalString;
+  /** what the counter's phone expected; informational */
+  expectedBase: DecimalString;
+  /** when this product was counted (the confirmation events keep this time) */
+  countedAt: ISODateTime;
+  /** awaiting reviews only: what happened to this product after countedAt */
+  changesSinceCount?: {
+    salesBase: DecimalString;
+    otherMovementsBase: DecimalString;
+    movementCount: number;
+    lastMovementAt?: ISODateTime;
+  };
+}
+
+export interface CountReview {
+  id: string;
+  businessId: string;
+  status: CountReviewStatus;
+  countedBy: { id: string; name: string };
+  deviceId: string;
+  scope: 'full' | 'partial';
+  label?: string;
+  startedAt: ISODateTime;
+  submittedAt: ISODateTime;
+  lines: CountReviewLine[];
+  confirmedBy?: { id: string; name: string };
+  confirmedAt?: ISODateTime;
+  eventIds?: string[];
+  returnedBy?: { id: string; name: string };
+  returnedAt?: ISODateTime;
+  returnReason?: string;
+  /** awaiting reviews only: the server's staleness verdict (the phone never computes it) */
+  stale?: boolean;
+  staleReasons?: CountStaleReason[];
+  /** the server's single central setting, returned so the phone can explain the warning */
+  staleThresholdHours: number;
+}

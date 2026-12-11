@@ -9,6 +9,7 @@ import type { FastifyRequest } from 'fastify';
 import { ACCESS_METADATA, type AccessRequirement } from '../../platform/http/access.js';
 import { ErrorResponseDto } from '../../platform/http/error-response.dto.js';
 import { ApiException } from '../../platform/http/errors.js';
+import type { AuditAction } from './audit.service.js';
 import type { AuthContext } from './auth-context.js';
 import type { Permission } from './rbac/permissions.js';
 
@@ -47,6 +48,24 @@ export const RequirePermission = (permission: Permission) =>
     unauthenticated,
     forbidden,
   );
+
+export const AUDIT_DENIED_METADATA = 'afro:audit-denied';
+
+export interface AuditDeniedRule {
+  /** the audit action written when the permission check refuses this route */
+  action: AuditAction;
+  /** what the route acts on, e.g. "count_review" */
+  resourceType: string;
+  /** the route parameter holding the resource id (recorded only if it is a UUID) */
+  resourceParam?: string;
+}
+
+/**
+ * On a `RequirePermission` route: when the caller's role lacks the permission, the guard writes this
+ * audit record (actor, business, action, resource; never the request body) before answering 403.
+ * Recording never grants access: if it fails, the request is still refused.
+ */
+export const AuditDenied = (rule: AuditDeniedRule) => SetMetadata(AUDIT_DENIED_METADATA, rule);
 
 /**
  * The authenticated caller. The business id here is the only tenant identifier any handler may

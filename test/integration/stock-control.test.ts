@@ -838,9 +838,13 @@ describe('E. physical counts and variance at the replay position', () => {
     const c = count(p, 7, 20, 'perm');
     expect((await push(s.attendant, [c])).rejected.map((x) => x.code)).toEqual(['forbidden']);
     expect((await push(s.manager, [c])).accepted).toEqual([c.id]);
+    // DEF-028 (D-067): expected stock and variance are for Owners and Managers only
     const res = await req('GET', '/stock/counts/perm/variance', s.attendant);
-    expect(res.statusCode).toBe(200);
-    expect(res.body).not.toMatch(/Minor/);
+    expect(res.statusCode).toBe(403);
+    expect(res.body).not.toMatch(/expectedBase|varianceBase|Minor/);
+    const mgr = await req('GET', '/stock/counts/perm/variance', s.manager);
+    expect(mgr.statusCode).toBe(200);
+    expect(mgr.json<Variance[]>()[0]).toMatchObject({ countedBase: '7' });
     const mv = await req('GET', `/stock/${p.id}/movements`, s.attendant);
     expect(mv.body).not.toMatch(/costPerBaseMinor|totalCostMinor|valueMinor/);
   });

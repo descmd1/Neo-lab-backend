@@ -14,22 +14,23 @@ Source of truth in code: `src/modules/auth/rbac/permissions.ts`. A unit test (`p
 
 `yes` means allowed. Rows marked **pilot** are the Attendant restrictions you chose to retain for now (decision 6); they are my earlier proposal, not stated in the Task Plan, and remain open to change later (D-012 note 1).
 
-| Permission                | Owner | Manager | Attendant | Meaning                                                        |
-| ------------------------- | ----- | ------- | --------- | -------------------------------------------------------------- |
-| `sale.record`             | yes   | yes     | yes       | Record a sale                                                  |
-| `stock.in`                | yes   | yes     | no        | Receive a delivery (stock-in). **Pilot restriction**           |
-| `stock.spoilage`          | yes   | yes     | yes       | Record spoilage or damage (reason required, value hidden)      |
-| `stock.adjust`            | yes   | yes     | no        | Adjust stock. **Pilot restriction**                            |
-| `count.enter`             | yes   | yes     | yes       | Enter counted quantities in a stock count                      |
-| `count.submit`            | yes   | yes     | no        | Submit a count and post its adjustments. **Pilot restriction** |
-| `cost.view`               | yes   | yes     | no        | See cost, margin, stock value, count variance value            |
-| `catalogue.write`         | yes   | yes     | no        | Create and edit products, units, suppliers                     |
-| `record.archive`          | yes   | yes     | no        | Archive or delete records                                      |
-| `report.view`             | yes   | yes     | no        | Reports                                                        |
-| `data.export`             | yes   | yes     | no        | CSV and data export                                            |
-| `staff.manage_attendants` | yes   | yes     | no        | Invite, edit, deactivate and reset Attendants                  |
-| `staff.manage_managers`   | yes   | no      | no        | Invite, edit, promote, demote, deactivate, reset Managers      |
-| `business.settings`       | yes   | yes     | no        | Business name and time zone                                    |
+| Permission                | Owner | Manager | Attendant | Meaning                                                                                                                        |
+| ------------------------- | ----- | ------- | --------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `sale.record`             | yes   | yes     | yes       | Record a sale                                                                                                                  |
+| `stock.in`                | yes   | yes     | no        | Receive a delivery (stock-in). **Pilot restriction**                                                                           |
+| `stock.spoilage`          | yes   | yes     | yes       | Record spoilage or damage (reason required, value hidden)                                                                      |
+| `stock.adjust`            | yes   | yes     | no        | Adjust stock. **Pilot restriction**                                                                                            |
+| `count.enter`             | yes   | yes     | yes       | Enter counted quantities in a stock count                                                                                      |
+| `count.request_review`    | yes   | yes     | yes       | Send your own finished count for an Owner or Manager to confirm (D-067)                                                        |
+| `count.submit`            | yes   | yes     | no        | Submit a count and post its adjustments: confirm or return a count sent for review, read count variance. **Pilot restriction** |
+| `cost.view`               | yes   | yes     | no        | See cost, margin, stock value, count variance value                                                                            |
+| `catalogue.write`         | yes   | yes     | no        | Create and edit products, units, suppliers                                                                                     |
+| `record.archive`          | yes   | yes     | no        | Archive or delete records                                                                                                      |
+| `report.view`             | yes   | yes     | no        | Reports                                                                                                                        |
+| `data.export`             | yes   | yes     | no        | CSV and data export                                                                                                            |
+| `staff.manage_attendants` | yes   | yes     | no        | Invite, edit, deactivate and reset Attendants                                                                                  |
+| `staff.manage_managers`   | yes   | no      | no        | Invite, edit, promote, demote, deactivate, reset Managers                                                                      |
+| `business.settings`       | yes   | yes     | no        | Business name and time zone                                                                                                    |
 
 Notes:
 

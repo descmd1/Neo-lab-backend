@@ -14,6 +14,11 @@ export const ERROR_CODES = {
     message: 'The email, phone number or password is not correct.',
   },
   forbidden: { status: 403, message: 'You do not have permission to do this.' },
+  user_mismatch: {
+    status: 403,
+    message: 'This was made by someone else and can only be sent when they are signed in.',
+  },
+  wrong_business: { status: 403, message: 'This belongs to a different business.' },
   account_deactivated: { status: 403, message: 'This account has been deactivated.' },
   not_found: { status: 404, message: 'We could not find what you asked for.' },
   method_not_allowed: { status: 405, message: 'That action is not supported here.' },
@@ -21,6 +26,16 @@ export const ERROR_CODES = {
   code_expired: { status: 410, message: 'This code has expired. Ask for a new one.' },
   code_used: { status: 410, message: 'This code has already been used.' },
   conflict: { status: 409, message: 'That conflicts with something that already exists.' },
+  idempotency_conflict: {
+    status: 409,
+    message:
+      'Something with this id was already sent with different content. The original was kept.',
+  },
+  stale_count_unacknowledged: {
+    status: 409,
+    message:
+      'Stock changed since this count was made, or it is old. Check the changes, then confirm again.',
+  },
   immutable_record: { status: 409, message: 'This record cannot be changed or removed.' },
   payload_too_large: { status: 413, message: 'The request is too large.' },
   unsupported_media_type: { status: 415, message: 'That content type is not supported.' },

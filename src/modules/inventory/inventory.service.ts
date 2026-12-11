@@ -14,6 +14,9 @@ import type {
   Conflict,
   ConflictResolution,
   CostHistoryPoint,
+  CountReview,
+  CountReviewLine,
+  CountReviewStatus,
   CountVarianceLine,
   CsvExportKind,
   ProductWithUnits,
@@ -29,6 +32,14 @@ import type {
   Unit,
 } from './domain/contract.js';
 import { quantityString } from './domain/decimal.js';
+import {
+  changesSince,
+  confirmationEventId,
+  COUNT_REVIEW_STALE_AFTER_HOURS,
+  isServerReservedEventId,
+  staleReasons,
+  trimDecimal,
+} from './domain/count-review.js';
 import { daysBetween, localDate } from './domain/dates.js';
 import {
   allBatches,
@@ -42,6 +53,7 @@ import {
 import { buildReport, toCsv } from './domain/reports.js';
 import {
   stockEventSchema,
+  type CountReviewRequestInput,
   type ParsedStockEvent,
   type ProductCreateInput,
   type ProductPatchInput,
@@ -408,16 +420,20 @@ export class InventoryService {
       ),
     );
     const state = project(ordered);
-    const flags = await trx
-      .selectFrom('sync_conflict')
-      .select('event_id')
-      .where('kind', '=', 'out_of_order')
-      .where(
-        'event_id',
-        'in',
-        rows.map((r) => r.id),
-      )
-      .execute();
+    // a product with no events yet (e.g. a count review of a new product): nothing can be flagged
+    const flags =
+      rows.length === 0
+        ? []
+        : await trx
+            .selectFrom('sync_conflict')
+            .select('event_id')
+            .where('kind', '=', 'out_of_order')
+            .where(
+              'event_id',
+              'in',
+              rows.map((r) => r.id),
+            )
+            .execute();
     return { ordered, meta, state, late: new Set(flags.map((f) => f.event_id)) };
   }
 
@@ -534,7 +550,28 @@ export class InventoryService {
       const res: PushEventsResponse = { accepted: [], duplicates: [], rejected: [] };
       const parsed: ParsedStockEvent[] = [];
       for (const raw of rawEvents) {
+        if (carriesCountReviewId(raw)) {
+          // DEF-028: only the server writes countReviewId (on the events a confirmed review posts)
+          res.rejected.push({
+            id:
+              (raw as { id?: unknown }).id === undefined
+                ? ''
+                : String((raw as { id?: unknown }).id),
+            code: 'bad_payload',
+            message: 'A count event cannot name a count review; confirm the review instead.',
+          });
+          continue;
+        }
         const r = stockEventSchema.safeParse(raw);
+        if (r.success && isServerReservedEventId(r.data.id)) {
+          res.rejected.push({
+            id: r.data.id,
+            code: 'bad_payload',
+            message:
+              'This event id is reserved for events the server writes. Use a random (version 4) id.',
+          });
+          continue;
+        }
         if (r.success) {
           parsed.push(r.data);
           continue;
@@ -836,6 +873,15 @@ export class InventoryService {
       return { code: 'unknown_product', message: 'Product does not exist on the server.' };
     if (!can(auth.role, EVENT_PERMISSION[e.type]))
       return { code: 'forbidden', message: forbiddenMessage(e.type) };
+    if (
+      e.type === 'count' &&
+      e.payload.countedByUserId !== undefined &&
+      e.payload.countedByUserId.toLowerCase() !== auth.userId
+    )
+      return {
+        code: 'user_mismatch',
+        message: 'A count can only name the signed-in person as its counter.',
+      };
     if (e.type === 'stock_in') {
       // D-062: every reference must be one of this business's own rows (RLS makes the lookups
       // tenant-scoped, so another business's id looks like "does not exist")
@@ -1030,6 +1076,442 @@ export class InventoryService {
         .where('id', '=', id)
         .executeTakeFirstOrThrow();
       return toConflict(out);
+    });
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // stock count review (DEF-028, D-067): /stock/counts
+  // -------------------------------------------------------------------------------------------
+
+  /**
+   * POST /stock/counts. The counter is the signed-in person; a request naming anyone else (or another
+   * business) is refused and audited. Idempotent by review id: the same count again returns the stored
+   * review; the same id with different content is refused (409) and the original kept. Stock is not
+   * changed.
+   */
+  async submitCountReview(auth: AuthContext, input: CountReviewRequestInput): Promise<CountReview> {
+    if (
+      input.countedByUserId !== undefined &&
+      input.countedByUserId.toLowerCase() !== auth.userId
+    ) {
+      await this.denyCountReview(auth, input.id, 'user_mismatch');
+      throw new ApiException(
+        'user_mismatch',
+        'A count can only be sent for review by the person who made it, while they are signed in.',
+      );
+    }
+    if (input.businessId !== undefined && input.businessId.toLowerCase() !== auth.businessId) {
+      await this.denyCountReview(auth, input.id, 'wrong_business');
+      throw new ApiException('wrong_business', 'This count belongs to a different business.');
+    }
+    const outcome = await this.db.withBusiness(auth.businessId, async (trx) => {
+      const [stored] = await this.loadReviews(trx, { id: input.id });
+      if (stored !== undefined) {
+        if (sameReview(stored, input, auth.userId))
+          return { review: (await this.withStaleness(trx, [stored]))[0] };
+        return { clash: true as const };
+      }
+      const units = await trx
+        .selectFrom('unit')
+        .select(['id', 'product_id', 'factor'])
+        .where(
+          'id',
+          'in',
+          input.lines.map((l) => l.unitId.toLowerCase()),
+        )
+        .execute();
+      for (const [i, l] of input.lines.entries()) {
+        const unit = units.find((u) => u.id === l.unitId.toLowerCase());
+        if (unit === undefined || unit.product_id !== l.productId.toLowerCase())
+          throw new ApiException('invalid_reference', undefined, [
+            {
+              field: `lines.${i}.unitId`,
+              rule: 'exists',
+              message: 'must be a unit of this product in this business',
+            },
+          ]);
+        if (Math.abs(Number(l.countedBase) - Number(l.countedQty) * Number(unit.factor)) > 1e-6)
+          throw new ApiException('constraint_violation', undefined, [
+            {
+              field: `lines.${i}.countedBase`,
+              rule: 'matchesFactor',
+              message: "must equal countedQty times the unit's conversion factor",
+            },
+          ]);
+      }
+      // a retry racing the first send waits here for it, then finds the stored review below
+      const inserted = await trx
+        .insertInto('count_review')
+        .values({
+          id: input.id.toLowerCase(),
+          business_id: auth.businessId,
+          counted_by_user_id: auth.userId,
+          device_id: auth.deviceId,
+          scope: input.scope,
+          label:
+            input.label === undefined || input.label === null || input.label.trim() === ''
+              ? null
+              : input.label,
+          started_at: input.startedAt,
+          submitted_at: input.submittedAt,
+        })
+        .onConflict((oc) => oc.columns(['business_id', 'id']).doNothing())
+        .returning('id')
+        .executeTakeFirst();
+      if (inserted === undefined) {
+        const [raced] = await this.loadReviews(trx, { id: input.id });
+        if (raced !== undefined && sameReview(raced, input, auth.userId))
+          return { review: (await this.withStaleness(trx, [raced]))[0] };
+        return { clash: true as const };
+      }
+      await trx
+        .insertInto('count_review_line')
+        .values(
+          input.lines.map((l) => ({
+            business_id: auth.businessId,
+            count_review_id: input.id.toLowerCase(),
+            product_id: l.productId.toLowerCase(),
+            unit_id: l.unitId.toLowerCase(),
+            counted_qty: l.countedQty,
+            counted_base: l.countedBase,
+            expected_base: l.expectedBase,
+            counted_at: l.countedAt,
+          })),
+        )
+        .execute();
+      await this.audit.record(trx, {
+        businessId: auth.businessId,
+        actorUserId: auth.userId,
+        action: 'count.review_submitted',
+        outcome: 'success',
+        metadata: {
+          reviewId: input.id.toLowerCase(),
+          lines: input.lines.length,
+          deviceId: auth.deviceId,
+        },
+      });
+      const [created] = await this.loadReviews(trx, { id: input.id });
+      return { review: (await this.withStaleness(trx, created === undefined ? [] : [created]))[0] };
+    });
+    if ('clash' in outcome) {
+      await this.audit.recordStandalone({
+        businessId: auth.businessId,
+        actorUserId: auth.userId,
+        action: 'count.review_idempotency_conflict',
+        outcome: 'denied',
+        metadata: { reviewId: input.id.toLowerCase(), deviceId: auth.deviceId },
+      });
+      throw new ApiException(
+        'idempotency_conflict',
+        'A count with this id was already sent with different content. The original was kept.',
+      );
+    }
+    if (outcome.review === undefined) throw new ApiException('internal_error');
+    return outcome.review;
+  }
+
+  private async denyCountReview(
+    auth: AuthContext,
+    reviewId: string,
+    reason: string,
+  ): Promise<void> {
+    await this.audit.recordStandalone({
+      businessId: auth.businessId,
+      actorUserId: auth.userId,
+      action: 'count.review_identity_denied',
+      outcome: 'denied',
+      metadata: { reviewId: reviewId.toLowerCase(), reason, deviceId: auth.deviceId },
+    });
+  }
+
+  /** GET /stock/counts. With count.submit: the business's reviews; otherwise the caller's own only. */
+  async listCountReviews(auth: AuthContext, status?: CountReviewStatus): Promise<CountReview[]> {
+    return this.db.withBusiness(auth.businessId, async (trx) => {
+      const reviews = await this.loadReviews(trx, {
+        status,
+        countedBy: can(auth.role, 'count.submit') ? undefined : auth.userId,
+      });
+      return this.withStaleness(trx, reviews);
+    });
+  }
+
+  /**
+   * GET /stock/counts/:id. Visible to its counter and to Owners and Managers of the business only
+   * (decision 12); anyone else, and other businesses (RLS), get 404, never 403.
+   */
+  async getCountReview(auth: AuthContext, id: string): Promise<CountReview> {
+    return this.db.withBusiness(auth.businessId, async (trx) => {
+      const [r] = await this.loadReviews(trx, { id });
+      if (r === undefined || (!can(auth.role, 'count.submit') && r.countedBy.id !== auth.userId))
+        throw new ApiException('not_found', 'Count not found.');
+      const [shown] = await this.withStaleness(trx, [r]);
+      if (shown === undefined) throw new ApiException('not_found', 'Count not found.');
+      return shown;
+    });
+  }
+
+  /**
+   * POST /stock/counts/:id/confirm (count.submit). Posts one `count` event per line: author = the
+   * confirmer, countedByUserId = the counter, occurredAt = when the line was counted, with
+   * deterministic ids. Confirming again returns the review unchanged; a returned review is 409; a
+   * stale review needs `acknowledgeChangesSinceCount: true` (else 409 stale_count_unacknowledged).
+   */
+  async confirmCountReview(
+    auth: AuthContext,
+    id: string,
+    req: { acknowledgeChangesSinceCount?: boolean },
+  ): Promise<CountReview> {
+    if (!can(auth.role, 'count.submit')) throw new ApiException('forbidden');
+    return this.db.withBusiness(auth.businessId, async (trx) => {
+      const locked = await trx
+        .selectFrom('count_review')
+        .select(['id', 'status'])
+        .where('id', '=', id)
+        .forUpdate()
+        .executeTakeFirst();
+      if (locked === undefined) throw new ApiException('not_found', 'Count not found.');
+      const [review] = await this.loadReviews(trx, { id });
+      if (review === undefined) throw new ApiException('not_found', 'Count not found.');
+      if (locked.status === 'confirmed') return this.presentOne(trx, review);
+      if (locked.status === 'returned')
+        throw new ApiException('conflict', 'This count was sent back, so it cannot be confirmed.');
+
+      const shown = await this.presentOne(trx, review);
+      const acknowledged = req.acknowledgeChangesSinceCount === true;
+      if (shown.stale === true && !acknowledged)
+        throw new ApiException('stale_count_unacknowledged');
+
+      const state = await trx
+        .updateTable('sync_state')
+        .set({ last_seq: sql`last_seq` })
+        .where('business_id', '=', auth.businessId)
+        .returning('last_seq')
+        .executeTakeFirst();
+      let seq = BigInt(state?.last_seq ?? '0');
+      const eventIds = review.lines.map((l) =>
+        confirmationEventId(auth.businessId, review.id, l.productId),
+      );
+      await trx
+        .insertInto('stock_event')
+        .values(
+          review.lines.map((l, i) => {
+            seq += 1n;
+            const eventId = eventIds[i] ?? '';
+            return {
+              id: eventId,
+              business_id: auth.businessId,
+              client_event_id: eventId,
+              device_id: auth.deviceId,
+              user_id: auth.userId,
+              type: 'count' as const,
+              product_id: l.productId,
+              payload: JSON.stringify({
+                countSessionId: review.id,
+                countReviewId: review.id,
+                countedByUserId: review.countedBy.id,
+                expectedBase: Number(l.expectedBase),
+                countedBase: Number(l.countedBase),
+                unitId: l.unitId,
+                countedQty: Number(l.countedQty),
+              }),
+              occurred_at: l.countedAt,
+              seq: seq.toString(),
+              reverses_event_id: null,
+            };
+          }),
+        )
+        .execute();
+      await trx
+        .updateTable('sync_state')
+        .set({ last_seq: seq.toString() })
+        .where('business_id', '=', auth.businessId)
+        .execute();
+      await trx
+        .updateTable('count_review')
+        .set({
+          status: 'confirmed',
+          confirmed_by_user_id: auth.userId,
+          confirmed_at: this.clock.now(),
+          event_ids: eventIds,
+        })
+        .where('id', '=', id)
+        .execute();
+
+      const archived = await trx
+        .selectFrom('product')
+        .select(['id', 'name'])
+        .where(
+          'id',
+          'in',
+          review.lines.map((l) => l.productId),
+        )
+        .where('archived_at', 'is not', null)
+        .execute();
+      for (const p of archived) {
+        await this.addConflict(trx, auth.businessId, {
+          kind: 'product_deleted',
+          productId: p.id,
+          eventId: eventIds[review.lines.findIndex((l) => l.productId === p.id)] ?? '',
+          message: `${p.name} was deleted, but a count of it was confirmed.`,
+        });
+      }
+      await this.reconcileStockConflicts(trx, await this.snapshot(trx, auth.businessId));
+      await this.audit.record(trx, {
+        businessId: auth.businessId,
+        actorUserId: auth.userId,
+        action: 'count.review_confirmed',
+        outcome: 'success',
+        targetUserId: review.countedBy.id,
+        metadata: {
+          reviewId: review.id,
+          events: eventIds.length,
+          stale: shown.stale === true,
+          staleReasons: (shown.staleReasons ?? []).join(','),
+          acknowledged,
+        },
+      });
+      const [after] = await this.loadReviews(trx, { id });
+      if (after === undefined) throw new ApiException('internal_error');
+      return this.presentOne(trx, after);
+    });
+  }
+
+  /** POST /stock/counts/:id/return (count.submit). A reason is required; stock is not changed. */
+  async returnCountReview(auth: AuthContext, id: string, reason: string): Promise<CountReview> {
+    if (!can(auth.role, 'count.submit')) throw new ApiException('forbidden');
+    return this.db.withBusiness(auth.businessId, async (trx) => {
+      const locked = await trx
+        .selectFrom('count_review')
+        .select(['id', 'status'])
+        .where('id', '=', id)
+        .forUpdate()
+        .executeTakeFirst();
+      if (locked === undefined) throw new ApiException('not_found', 'Count not found.');
+      if (locked.status === 'confirmed')
+        throw new ApiException('conflict', 'This count was already confirmed.');
+      if (locked.status === 'awaiting_confirmation') {
+        await trx
+          .updateTable('count_review')
+          .set({
+            status: 'returned',
+            returned_by_user_id: auth.userId,
+            returned_at: this.clock.now(),
+            return_reason: reason,
+          })
+          .where('id', '=', id)
+          .execute();
+        const [r] = await this.loadReviews(trx, { id });
+        await this.audit.record(trx, {
+          businessId: auth.businessId,
+          actorUserId: auth.userId,
+          action: 'count.review_returned',
+          outcome: 'success',
+          targetUserId: r?.countedBy.id ?? null,
+          metadata: { reviewId: id.toLowerCase() },
+        });
+      }
+      const [after] = await this.loadReviews(trx, { id });
+      if (after === undefined) throw new ApiException('internal_error');
+      return this.presentOne(trx, after);
+    });
+  }
+
+  /** Reviews with their lines and the names of the people involved (RLS: this business only). */
+  private async loadReviews(
+    trx: Tx,
+    where: { id?: string; status?: CountReviewStatus; countedBy?: string },
+  ): Promise<CountReview[]> {
+    let q = trx.selectFrom('count_review').selectAll();
+    if (where.id !== undefined) q = q.where('id', '=', where.id.toLowerCase());
+    if (where.status !== undefined) q = q.where('status', '=', where.status);
+    if (where.countedBy !== undefined) q = q.where('counted_by_user_id', '=', where.countedBy);
+    const rows = await q.orderBy('submitted_at', 'desc').orderBy('id').execute();
+    if (rows.length === 0) return [];
+    const ids = rows.map((r) => r.id);
+    const lines = await trx
+      .selectFrom('count_review_line')
+      .selectAll()
+      .where('count_review_id', 'in', ids)
+      .orderBy('product_id')
+      .execute();
+    const people = new Set<string>();
+    for (const r of rows) {
+      people.add(r.counted_by_user_id);
+      if (r.confirmed_by_user_id !== null) people.add(r.confirmed_by_user_id);
+      if (r.returned_by_user_id !== null) people.add(r.returned_by_user_id);
+    }
+    const names = new Map(
+      (
+        await trx
+          .selectFrom('app_user')
+          .select(['id', 'display_name'])
+          .where('id', 'in', [...people])
+          .execute()
+      ).map((u) => [u.id, u.display_name]),
+    );
+    const person = (uid: string) => ({ id: uid, name: names.get(uid) ?? '' });
+    return rows.map((r): CountReview => {
+      const out: CountReview = {
+        id: r.id,
+        businessId: r.business_id,
+        status: r.status,
+        countedBy: person(r.counted_by_user_id),
+        deviceId: r.device_id,
+        scope: r.scope,
+        startedAt: r.started_at.toISOString(),
+        submittedAt: r.submitted_at.toISOString(),
+        lines: lines
+          .filter((l) => l.count_review_id === r.id)
+          .map((l): CountReviewLine => ({
+            productId: l.product_id,
+            unitId: l.unit_id,
+            countedQty: trimDecimal(l.counted_qty),
+            countedBase: trimDecimal(l.counted_base),
+            expectedBase: trimDecimal(l.expected_base),
+            countedAt: l.counted_at.toISOString(),
+          })),
+        staleThresholdHours: COUNT_REVIEW_STALE_AFTER_HOURS,
+      };
+      if (r.label !== null) out.label = r.label;
+      if (r.confirmed_by_user_id !== null) out.confirmedBy = person(r.confirmed_by_user_id);
+      if (r.confirmed_at !== null) out.confirmedAt = r.confirmed_at.toISOString();
+      if (r.event_ids !== null) out.eventIds = r.event_ids;
+      if (r.returned_by_user_id !== null) out.returnedBy = person(r.returned_by_user_id);
+      if (r.returned_at !== null) out.returnedAt = r.returned_at.toISOString();
+      if (r.return_reason !== null) out.returnReason = r.return_reason;
+      return out;
+    });
+  }
+
+  private async presentOne(trx: Tx, review: CountReview): Promise<CountReview> {
+    const [shown] = await this.withStaleness(trx, [review]);
+    return shown ?? review;
+  }
+
+  /**
+   * Decisions 11 and 13, computed now: for each review awaiting confirmation, the changes to each
+   * counted product after it was counted, and whether the review is stale (and why).
+   */
+  private async withStaleness(trx: Tx, reviews: CountReview[]): Promise<CountReview[]> {
+    const awaiting = reviews.filter((r) => r.status === 'awaiting_confirmation');
+    if (awaiting.length === 0) return reviews;
+    const productIds = [...new Set(awaiting.flatMap((r) => r.lines.map((l) => l.productId)))];
+    const { ordered, state } = await this.replayProducts(trx, productIds);
+    const deltas = new Map<string, number>();
+    for (const [eventId, mv] of state.movements) deltas.set(eventId, mv.deltaBase);
+    const now = this.clock.now();
+    return reviews.map((r) => {
+      if (r.status !== 'awaiting_confirmation') return r;
+      const lines = r.lines.map((l) => ({
+        ...l,
+        changesSinceCount: changesSince(ordered, deltas, l.productId, l.countedAt),
+      }));
+      const reasons = staleReasons(
+        lines.map((l) => l.countedAt),
+        lines.map((l) => l.changesSinceCount.movementCount),
+        now,
+      );
+      return { ...r, lines, stale: reasons.length > 0, staleReasons: reasons };
     });
   }
 
@@ -1640,4 +2122,51 @@ export function stripPull(r: PullResponse): PullResponse {
       }),
     })),
   };
+}
+
+/** DEF-028: a raw pushed event of type count whose payload names a count review. */
+function carriesCountReviewId(raw: unknown): boolean {
+  if (raw === null || typeof raw !== 'object') return false;
+  const r = raw as { type?: unknown; payload?: unknown };
+  return (
+    r.type === 'count' &&
+    r.payload !== null &&
+    typeof r.payload === 'object' &&
+    'countReviewId' in r.payload
+  );
+}
+
+const canonicalDecimal = (s: string): string => trimDecimal(s.replace(/^(-?)0+(?=\d)/, '$1'));
+
+/** Is a re-sent count review the same as the stored one (a retry), or different content (a clash)? */
+function sameReview(stored: CountReview, input: CountReviewRequestInput, userId: string): boolean {
+  if (stored.countedBy.id !== userId) return false;
+  if (stored.scope !== input.scope) return false;
+  const label =
+    input.label === undefined || input.label === null || input.label.trim() === ''
+      ? undefined
+      : input.label;
+  if (stored.label !== label) return false;
+  if (stored.startedAt !== input.startedAt || stored.submittedAt !== input.submittedAt)
+    return false;
+  if (stored.lines.length !== input.lines.length) return false;
+  const key = (l: {
+    productId: string;
+    unitId: string;
+    countedQty: string;
+    countedBase: string;
+    expectedBase: string;
+    countedAt: string;
+  }) =>
+    [
+      l.productId.toLowerCase(),
+      l.unitId.toLowerCase(),
+      canonicalDecimal(l.countedQty),
+      canonicalDecimal(l.countedBase),
+      canonicalDecimal(l.expectedBase),
+      new Date(l.countedAt).toISOString(),
+    ].join('|');
+  const a = stored.lines.map(key).sort();
+  const b = input.lines.map(key).sort();
+  return a.every((x, i) => x === b[i]);
 }

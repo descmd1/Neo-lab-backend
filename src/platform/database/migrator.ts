@@ -241,6 +241,10 @@ export async function grantRuntimeRole(client: ClientBase, role: string): Promis
     // operator identity (0006): accounts and two-person requests are never reachable from the application
     ['operator_account', 'ALL'],
     ['operator_request', 'ALL'],
+    // count review (0009, DEF-028): a review is only ever decided (one UPDATE), never deleted; its
+    // lines are written once and never changed
+    ['count_review', 'DELETE, TRUNCATE'],
+    ['count_review_line', 'UPDATE, DELETE, TRUNCATE'],
   ];
   for (const [table, privileges] of revokes) {
     // stock_event does not exist yet when only the earliest migrations are applied

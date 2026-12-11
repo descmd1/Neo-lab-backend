@@ -63,6 +63,7 @@ const ALL_MIGRATIONS = [
   '0006_operator_identity',
   '0007_unit_immutability',
   '0008_sync_changes',
+  '0009_count_review',
 ];
 
 const EXPECTED_TABLES = [
@@ -73,6 +74,8 @@ const EXPECTED_TABLES = [
   'business',
   'category',
   'count_line',
+  'count_review',
+  'count_review_line',
   'count_session',
   'currency',
   'device',
@@ -147,7 +150,8 @@ describe('migrations from an empty database', () => {
             'operator_account', 'operator_request'
           )
         ORDER BY 1`);
-      expect(r.rows.length).toBe(20);
+      // 22 since 0009 added count_review and count_review_line (DEF-028)
+      expect(r.rows.length).toBe(22);
       for (const row of r.rows) {
         expect(row.relrowsecurity, row.relname).toBe(true);
         expect(row.relforcerowsecurity, row.relname).toBe(true);
@@ -229,6 +233,9 @@ describe('rollback', () => {
     const db = await freshDb(true);
     const c = await db.ownerClient();
     try {
+      expect(await migrateDown(c, dir, 1)).toEqual(['0009_count_review']);
+      expect((await tableNames(c)).includes('count_review')).toBe(false);
+      expect((await tableNames(c)).includes('count_session')).toBe(true);
       expect(await migrateDown(c, dir, 1)).toEqual(['0008_sync_changes']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0007_unit_immutability']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0006_operator_identity']);
@@ -293,7 +300,7 @@ describe('migration 0006 on a database that already holds 0004 data', () => {
       );
       await c.query('COMMIT');
 
-      expect(await migrateUp(c, dir)).toEqual([
+      expect(await migrateUp(c, dir, { upTo: '0008_sync_changes' })).toEqual([
         '0005_sync_api',
         '0006_operator_identity',
         '0007_unit_immutability',
@@ -445,7 +452,7 @@ describe('migration 0006 on a database that already holds main 0005_sync_api dat
         [hash],
       );
 
-      expect(await migrateUp(c, dir)).toEqual([
+      expect(await migrateUp(c, dir, { upTo: '0008_sync_changes' })).toEqual([
         '0006_operator_identity',
         '0007_unit_immutability',
         '0008_sync_changes',
@@ -526,7 +533,7 @@ describe('migration 0006 on a database that already holds main 0005_sync_api dat
         '0007_unit_immutability',
         '0008_sync_changes',
       ]);
-      expect(status.pending).toEqual([]);
+      expect(status.pending).toEqual(['0009_count_review']); // pinned at 0008 above
 
       // reverting 0008, 0007 and 0006 leaves main's 0005 schema and its data in place
       expect(await migrateDown(c, dir, 3)).toEqual([
@@ -577,7 +584,7 @@ describe('migration from the immediately previous schema version', () => {
       );
 
       // upgrade to the latest version
-      expect(await migrateUp(c, dir)).toEqual([
+      expect(await migrateUp(c, dir, { upTo: '0008_sync_changes' })).toEqual([
         '0002_catalogue_inventory',
         '0003_identity_access',
         '0004_operator_access',
@@ -670,7 +677,7 @@ describe('migration 0008 (sync changes)', () => {
         [businessId, oldProduct],
       );
 
-      expect(await migrateUp(c, dir)).toEqual(['0008_sync_changes']);
+      expect(await migrateUp(c, dir, { upTo: '0008_sync_changes' })).toEqual(['0008_sync_changes']);
       const before = await c.query<{ change_seq: string }>(
         'SELECT change_seq FROM product WHERE id = $1',
         [oldProduct],
@@ -717,6 +724,103 @@ describe('migration 0008 (sync changes)', () => {
       expect(cols.rowCount).toBe(0);
       const products = await c.query('SELECT 1 FROM product WHERE business_id = $1', [businessId]);
       expect(products.rowCount).toBe(2);
+    } finally {
+      await c.end();
+    }
+  });
+});
+
+describe('migration 0009 (count review, DEF-028)', () => {
+  it('keeps every 0008 row, adds the review tables with their guards, and reverts leaving stock events', async () => {
+    const db = await freshDb('0008_sync_changes');
+    const c = await db.ownerClient();
+    try {
+      const businessId = randomUUID();
+      const userId = randomUUID();
+      const deviceId = randomUUID();
+      const productId = randomUUID();
+      const unitId = randomUUID();
+      const eventId = randomUUID();
+      await c.query('BEGIN');
+      await c.query(`SELECT set_config('app.business_id', $1, true)`, [businessId]);
+      await c.query(
+        `INSERT INTO business (id, name, currency, timezone) VALUES ($1, 'Mama Put', 'NGN', 'Africa/Lagos')`,
+        [businessId],
+      );
+      await c.query(
+        `INSERT INTO app_user (id, business_id, role, display_name, email, password_hash)
+         VALUES ($1, $2, 'owner', 'Ada', $3, $4)`,
+        [userId, businessId, `ada-${businessId}@example.com`, 'x'.repeat(40)],
+      );
+      await c.query(`INSERT INTO device (id, business_id, user_id) VALUES ($1, $2, $3)`, [
+        deviceId,
+        businessId,
+        userId,
+      ]);
+      await c.query(`INSERT INTO product (id, business_id, name) VALUES ($1, $2, 'Garri')`, [
+        productId,
+        businessId,
+      ]);
+      await c.query(
+        `INSERT INTO unit (id, business_id, product_id, label, factor, is_base) VALUES ($1, $2, $3, 'kg', 1, true)`,
+        [unitId, businessId, productId],
+      );
+      await c.query(
+        `INSERT INTO stock_event (id, business_id, client_event_id, device_id, user_id, type, product_id, payload, occurred_at, seq)
+         VALUES ($1, $2, $1, $3, $4, 'count', $5, $6, now(), 1)`,
+        [
+          eventId,
+          businessId,
+          deviceId,
+          userId,
+          productId,
+          JSON.stringify({
+            countSessionId: 'old',
+            expectedBase: 0,
+            countedBase: 5,
+            unitId,
+            countedQty: 5,
+          }),
+        ],
+      );
+      await c.query('COMMIT');
+
+      expect(await migrateUp(c, dir)).toEqual(['0009_count_review']);
+
+      await c.query('BEGIN');
+      await c.query(`SELECT set_config('app.business_id', $1, true)`, [businessId]);
+      const kept = await c.query('SELECT 1 FROM stock_event WHERE id = $1', [eventId]);
+      expect(kept.rowCount).toBe(1);
+      const reviewId = randomUUID();
+      await c.query(
+        `INSERT INTO count_review (id, business_id, counted_by_user_id, device_id, scope, started_at, submitted_at)
+         VALUES ($1, $2, $3, $4, 'partial', now() - interval '1 hour', now())`,
+        [reviewId, businessId, userId, deviceId],
+      );
+      await c.query(
+        `INSERT INTO count_review_line (business_id, count_review_id, product_id, unit_id, counted_qty, counted_base, expected_base, counted_at)
+         VALUES ($1, $2, $3, $4, '0.125', '0.125', '-1', now())`,
+        [businessId, reviewId, productId, unitId],
+      );
+      const line = await c.query<{ counted_qty: string }>(
+        'SELECT counted_qty FROM count_review_line WHERE count_review_id = $1',
+        [reviewId],
+      );
+      expect(line.rows).toEqual([{ counted_qty: '0.125000' }]);
+      await c.query('COMMIT');
+
+      expect(await migrateDown(c, dir, 1)).toEqual(['0009_count_review']);
+      expect((await tableNames(c)).includes('count_review')).toBe(false);
+      expect((await tableNames(c)).includes('count_review_line')).toBe(false);
+      await c.query('BEGIN');
+      await c.query(`SELECT set_config('app.business_id', $1, true)`, [businessId]);
+      const after = await c.query('SELECT 1 FROM stock_event WHERE business_id = $1', [businessId]);
+      expect(after.rowCount).toBe(1); // stock events are never touched by the revert
+      await c.query('COMMIT');
+      const idx = await c.query(
+        `SELECT 1 FROM pg_indexes WHERE indexname = 'stock_event_one_count_per_review_line'`,
+      );
+      expect(idx.rowCount).toBe(0);
     } finally {
       await c.end();
     }
@@ -827,6 +931,15 @@ describe('runtime role privileges', () => {
       await expect(c.query(`DELETE FROM stock_event`)).rejects.toMatchObject({ code: '42501' });
       await expect(c.query(`TRUNCATE stock_event`)).rejects.toMatchObject({ code: '42501' });
       await expect(c.query('DROP TABLE product')).rejects.toMatchObject({ code: '42501' });
+      // 0009 (DEF-028): a count review is only ever decided, never deleted; its lines never change
+      await expect(c.query(`DELETE FROM count_review`)).rejects.toMatchObject({ code: '42501' });
+      await expect(c.query(`TRUNCATE count_review`)).rejects.toMatchObject({ code: '42501' });
+      for (const stmt of [
+        `UPDATE count_review_line SET counted_qty = 0`,
+        `DELETE FROM count_review_line`,
+        `TRUNCATE count_review_line`,
+      ])
+        await expect(c.query(stmt), stmt).rejects.toMatchObject({ code: '42501' });
     } finally {
       await c.end();
     }
