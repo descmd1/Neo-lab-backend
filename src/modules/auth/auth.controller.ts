@@ -6,7 +6,7 @@ import { Authenticated, CurrentAuth } from './access.decorators.js';
 import type { AuthContext } from './auth-context.js';
 import { AuthService } from './auth.service.js';
 import { ChangePasswordDto, LoginDto, RefreshDto, ResetPasswordDto } from './dto/auth.dto.js';
-import { SessionResponseDto, TokensDto } from './dto/session.dto.js';
+import { RefreshResponseDto, SessionResponseDto } from './dto/session.dto.js';
 
 @ApiTags('auth')
 @Controller('auth')
@@ -35,11 +35,13 @@ export class AuthController {
     summary: 'Exchange a refresh token for a new token pair',
     description:
       'Refresh tokens are single use and rotate. Presenting one that was already used ends the ' +
-      'whole session (treated as theft); the client must sign in again.',
+      'whole session (treated as theft); the client must sign in again. The response also carries ' +
+      'the person’s current user (role read now) and permissions, so a role change made since ' +
+      'sign-in applies at the next renewal.',
   })
-  @ApiOkResponse({ type: TokensDto })
+  @ApiOkResponse({ type: RefreshResponseDto })
   @ApiErrors(400, 401, 429)
-  refresh(@Body() dto: RefreshDto, @Ip() ip: string): Promise<TokensDto> {
+  refresh(@Body() dto: RefreshDto, @Ip() ip: string): Promise<RefreshResponseDto> {
     return this.auth.refresh(dto.refreshToken, ip);
   }
 

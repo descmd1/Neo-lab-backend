@@ -127,7 +127,7 @@ export interface paths {
     readonly put?: never;
     /**
      * Exchange a refresh token for a new token pair
-     * @description Refresh tokens are single use and rotate. Presenting one that was already used ends the whole session (treated as theft); the client must sign in again.
+     * @description Refresh tokens are single use and rotate. Presenting one that was already used ends the whole session (treated as theft); the client must sign in again. The response also carries the person’s current user (role read now) and permissions, so a role change made since sign-in applies at the next renewal.
      */
     readonly post: operations['AuthController_refresh'];
     readonly delete?: never;
@@ -1026,6 +1026,42 @@ export interface components {
       /** @description The refresh token from the last sign-in or refresh. */
       readonly refreshToken: string;
     };
+    readonly RefreshResponseDto: {
+      /** @description Short-lived JWT; send as `Authorization: Bearer <token>`. */
+      readonly accessToken: string;
+      /** Format: date-time */
+      readonly accessTokenExpiresAt: string;
+      /**
+       * Format: uuid
+       * @description Identifies this device. Store it and send it on the next sign-in.
+       */
+      readonly deviceId: string;
+      /** @description What the current role may do (same list as GET /me). */
+      readonly permissions: readonly (
+        | 'sale.record'
+        | 'stock.in'
+        | 'stock.spoilage'
+        | 'stock.adjust'
+        | 'count.enter'
+        | 'count.submit'
+        | 'cost.view'
+        | 'catalogue.write'
+        | 'record.archive'
+        | 'report.view'
+        | 'data.export'
+        | 'staff.manage_attendants'
+        | 'staff.manage_managers'
+        | 'business.settings'
+      )[];
+      /** @description Single-use. Exchange it at POST /auth/refresh for a new pair; using it twice ends the session. */
+      readonly refreshToken: string;
+      /** Format: date-time */
+      readonly refreshTokenExpiresAt: string;
+      /** @enum {string} */
+      readonly tokenType: 'Bearer';
+      /** @description Who the person is now (role read at refresh). */
+      readonly user: components['schemas']['SessionUserDto'];
+    };
     readonly RegisterDto: {
       /** @example Mama Put Foods */
       readonly businessName: string;
@@ -1128,23 +1164,6 @@ export interface components {
       readonly role: 'owner' | 'manager' | 'attendant';
       /** @enum {string} */
       readonly status: 'active' | 'deactivated';
-    };
-    readonly TokensDto: {
-      /** @description Short-lived JWT; send as `Authorization: Bearer <token>`. */
-      readonly accessToken: string;
-      /** Format: date-time */
-      readonly accessTokenExpiresAt: string;
-      /**
-       * Format: uuid
-       * @description Identifies this device. Store it and send it on the next sign-in.
-       */
-      readonly deviceId: string;
-      /** @description Single-use. Exchange it at POST /auth/refresh for a new pair; using it twice ends the session. */
-      readonly refreshToken: string;
-      /** Format: date-time */
-      readonly refreshTokenExpiresAt: string;
-      /** @enum {string} */
-      readonly tokenType: 'Bearer';
     };
     readonly UpdateStaffDto: {
       /** @example Amaka Obi */
@@ -1496,7 +1515,7 @@ export interface operations {
           readonly [name: string]: unknown;
         };
         content: {
-          readonly 'application/json': components['schemas']['TokensDto'];
+          readonly 'application/json': components['schemas']['RefreshResponseDto'];
         };
       };
       /** @description The request was not valid (see `code` and `details`). */
