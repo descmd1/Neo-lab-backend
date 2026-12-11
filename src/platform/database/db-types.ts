@@ -220,6 +220,38 @@ export interface CountLineTable {
   created_at: CreatedAt;
 }
 
+/** DEF-028 (0009): a count sent for an Owner or Manager to confirm. */
+export interface CountReviewTable {
+  id: string;
+  business_id: string;
+  counted_by_user_id: string;
+  device_id: string;
+  scope: 'full' | 'partial';
+  label: string | null;
+  started_at: ColumnType<Date, Date | string, never>;
+  submitted_at: ColumnType<Date, Date | string, never>;
+  status: Generated<'awaiting_confirmation' | 'confirmed' | 'returned'>;
+  confirmed_by_user_id: string | null;
+  confirmed_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  event_ids: string[] | null;
+  returned_by_user_id: string | null;
+  returned_at: ColumnType<Date | null, Date | string | null, Date | string | null>;
+  return_reason: string | null;
+  created_at: CreatedAt;
+}
+
+/** DEF-028 (0009): one counted product of a count review; written once, never changed. */
+export interface CountReviewLineTable {
+  business_id: string;
+  count_review_id: string;
+  product_id: string;
+  unit_id: string;
+  counted_qty: ColumnType<string, string, never>;
+  counted_base: ColumnType<string, string, never>;
+  expected_base: ColumnType<string, string, never>;
+  counted_at: ColumnType<Date, Date | string, never>;
+}
+
 export type SessionRevokedReason =
   'logout' | 'reuse_detected' | 'password_changed' | 'password_reset' | 'user_deactivated';
 
@@ -375,6 +407,8 @@ export interface DB {
   batch: BatchTable;
   count_session: CountSessionTable;
   count_line: CountLineTable;
+  count_review: CountReviewTable;
+  count_review_line: CountReviewLineTable;
   login_identity: LoginIdentityTable;
   auth_session: AuthSessionTable;
   refresh_token: RefreshTokenTable;

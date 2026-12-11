@@ -4,9 +4,14 @@ import type { FastifyRequest } from 'fastify';
 import { ACCESS_METADATA, type AccessRequirement } from '../../platform/http/access.js';
 import { ApiException } from '../../platform/http/errors.js';
 import { requestContext } from '../../platform/logging/request-context.js';
+import { AUDIT_DENIED_METADATA, type AuditDeniedRule } from './access.decorators.js';
+import { AuditService } from './audit.service.js';
+import type { AuthContext } from './auth-context.js';
 import { can, isPermission } from './rbac/permissions.js';
 import { SessionService } from './session.service.js';
 import { TokenService } from './token.service.js';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const BEARER_RE = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/i;
 
@@ -16,7 +21,9 @@ const BEARER_RE = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/i;
  *   2. public routes pass;
  *   3. otherwise the bearer token is verified, the session and user are re-checked in the
  *      database, and the caller is attached to the request;
- *   4. permission routes additionally require the role to hold the permission.
+ *   4. permission routes additionally require the role to hold the permission. A route marked
+ *      with `AuditDenied` also gets an audit record of the refusal, written before the 403; a
+ *      failure to write it is logged and the request is still refused.
  */
 @Injectable()
 export class AccessGuard implements CanActivate {
@@ -26,6 +33,7 @@ export class AccessGuard implements CanActivate {
     private readonly reflector: Reflector,
     private readonly tokens: TokenService,
     private readonly sessions: SessionService,
+    private readonly audit: AuditService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -62,9 +70,44 @@ export class AccessGuard implements CanActivate {
     if (requirement.kind === 'permission') {
       if (!isPermission(requirement.permission) || !can(auth.role, requirement.permission)) {
         this.logger.warn(`Denied ${auth.role} on ${requirement.permission}`);
+        const rule = this.reflector.getAllAndOverride<AuditDeniedRule | undefined>(
+          AUDIT_DENIED_METADATA,
+          [context.getHandler(), context.getClass()],
+        );
+        if (rule !== undefined)
+          await this.recordDenial(rule, auth, request, requirement.permission);
         throw new ApiException('forbidden');
       }
     }
     return true;
+  }
+
+  /** Never throws: the caller refuses the request whatever happens here. */
+  private async recordDenial(
+    rule: AuditDeniedRule,
+    auth: AuthContext,
+    request: FastifyRequest,
+    permission: string,
+  ): Promise<void> {
+    const params = (request.params ?? {}) as Record<string, unknown>;
+    const raw = rule.resourceParam === undefined ? undefined : params[rule.resourceParam];
+    const resourceId = typeof raw === 'string' && UUID_RE.test(raw) ? raw.toLowerCase() : null;
+    try {
+      await this.audit.recordStandalone({
+        businessId: auth.businessId,
+        actorUserId: auth.userId,
+        action: rule.action,
+        outcome: 'denied',
+        metadata: {
+          permission,
+          role: auth.role,
+          resourceType: rule.resourceType,
+          resourceId,
+          deviceId: auth.deviceId,
+        },
+      });
+    } catch {
+      this.logger.error(`Could not write the audit record for a denied ${rule.action}`);
+    }
   }
 }

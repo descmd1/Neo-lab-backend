@@ -16,7 +16,15 @@ export type AuditAction =
   | 'password.reset_completed'
   | 'session.refresh_reuse_detected'
   | 'sync.idempotency_conflict'
-  | 'sync.conflict_resolved';
+  | 'sync.conflict_resolved'
+  // DEF-028 count review (D-067)
+  | 'count.review_submitted'
+  | 'count.review_confirmed'
+  | 'count.review_returned'
+  | 'count.review_identity_denied'
+  | 'count.review_idempotency_conflict'
+  | 'count.review_confirm_denied'
+  | 'count.review_return_denied';
 
 /** Ids, role names and flags only. Never a password, token, code, email or phone number. */
 export type AuditMetadata = Record<string, string | number | boolean | null>;

@@ -268,7 +268,12 @@ describe('POST /auth/refresh', () => {
     expect(res.statusCode).toBe(200);
     const body = res.json<{ accessToken: string; user: { role: string }; permissions: string[] }>();
     expect(body.user.role).toBe('attendant');
-    expect(body.permissions).toEqual(['sale.record', 'stock.spoilage', 'count.enter']);
+    expect(body.permissions).toEqual([
+      'sale.record',
+      'stock.spoilage',
+      'count.enter',
+      'count.request_review',
+    ]);
     expect(body.permissions).not.toContain('cost.view');
     // the server is the authority regardless of what the device believes: manager-only calls are refused
     expect((await api.call('GET', '/staff', { token: body.accessToken })).statusCode).toBe(403);

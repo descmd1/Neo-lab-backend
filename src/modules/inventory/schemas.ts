@@ -119,6 +119,8 @@ export const stockEventSchema = z.discriminatedUnion('type', [
     type: z.literal('count'),
     payload: z.object({
       countSessionId: z.string().min(1).max(100),
+      // DEF-028: who counted; a client may only name itself (checked against the session)
+      countedByUserId: uuid.optional(),
       expectedBase: z.number(),
       countedBase: qty,
       unitId: uuid,
@@ -137,6 +139,75 @@ export const pullQuerySchema = z
       .optional(),
   })
   .strict();
+
+// ---------- stock count review (DEF-028, D-067): quantities are decimal strings (D-055) ----------
+
+const DECIMAL_RE = /^\d{1,13}(\.\d{1,6})?$/;
+const SIGNED_DECIMAL_RE = /^-?\d{1,13}(\.\d{1,6})?$/;
+const decimalString = z
+  .string()
+  .regex(DECIMAL_RE, 'must be a decimal string with at most 6 decimal places')
+  .refine((s) => Number(s) <= MAX_QTY, 'is too large');
+const signedDecimalString = z
+  .string()
+  .regex(SIGNED_DECIMAL_RE, 'must be a decimal string with at most 6 decimal places')
+  .refine((s) => Math.abs(Number(s)) <= MAX_QTY, 'is too large');
+
+export const countReviewRequestSchema = z
+  .object({
+    id: uuid,
+    // checked against the session, never used as the source of identity or business
+    businessId: uuid.optional(),
+    countedByUserId: uuid.optional(),
+    // informational: the server uses the session's device
+    deviceId: z.string().max(100).optional(),
+    scope: z.enum(['full', 'partial']),
+    // display text: the phone joins the chosen categories, so it can be long; the first 200
+    // characters are kept (a longer label must not make the count fail to send)
+    label: z
+      .string()
+      .max(5000)
+      .optional()
+      .nullable()
+      .transform((v) => (v === undefined || v === null ? v : Array.from(v).slice(0, 200).join(''))),
+    startedAt: isoDateTime,
+    submittedAt: isoDateTime,
+    lines: z
+      .array(
+        z.object({
+          productId: uuid,
+          unitId: uuid,
+          countedQty: decimalString,
+          countedBase: decimalString,
+          expectedBase: signedDecimalString,
+          countedAt: isoDateTime,
+        }),
+      )
+      .min(1)
+      .max(1000),
+  })
+  .refine((r) => Date.parse(r.startedAt) <= Date.parse(r.submittedAt), {
+    path: ['submittedAt'],
+    error: 'must not be before startedAt',
+  })
+  .refine((r) => new Set(r.lines.map((l) => l.productId.toLowerCase())).size === r.lines.length, {
+    path: ['lines'],
+    error: 'each product may be counted only once',
+  });
+export type CountReviewRequestInput = z.infer<typeof countReviewRequestSchema>;
+
+export const countReviewListQuerySchema = z
+  .object({ status: z.enum(['awaiting_confirmation', 'confirmed', 'returned']).optional() })
+  .strict();
+
+export const countConfirmSchema = z.object({
+  acknowledgeChangesSinceCount: z.boolean().optional(),
+  // informational: the server uses the session's device and its own clock
+  deviceId: z.string().max(100).optional(),
+  confirmedAt: z.string().max(40).optional(),
+});
+
+export const countReturnSchema = z.object({ reason: z.string().trim().min(1).max(500) });
 
 export const conflictListQuerySchema = z
   .object({ status: z.enum(['open', 'resolved']).optional() })

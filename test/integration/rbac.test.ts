@@ -130,7 +130,14 @@ const EXPECTED_ACCESS: Record<string, AccessRequirement> = {
   'GET /stock': { kind: 'authenticated' },
   'GET /stock/:productId/batches': { kind: 'authenticated' },
   'GET /stock/:productId/movements': { kind: 'authenticated' },
-  'GET /stock/counts/:sessionId/variance': { kind: 'authenticated' },
+  // DEF-028 (D-067): expected stock and variance are for Owners and Managers only
+  'GET /stock/counts/:sessionId/variance': { kind: 'permission', permission: 'count.submit' },
+  // DEF-028 count review: anyone may send their own count; only count.submit confirms or returns
+  'POST /stock/counts': { kind: 'permission', permission: 'count.request_review' },
+  'GET /stock/counts': { kind: 'authenticated' },
+  'GET /stock/counts/:id': { kind: 'authenticated' },
+  'POST /stock/counts/:id/confirm': { kind: 'permission', permission: 'count.submit' },
+  'POST /stock/counts/:id/return': { kind: 'permission', permission: 'count.submit' },
   'POST /sync/conflicts/:id/resolve': { kind: 'permission', permission: 'stock.adjust' },
   'POST /products': { kind: 'permission', permission: 'catalogue.write' },
   'PATCH /products/:id': { kind: 'permission', permission: 'catalogue.write' },
@@ -180,6 +187,14 @@ const REQUESTS: Record<string, { url: string; body?: unknown }> = {
   'GET /stock/:productId/batches': { url: `/stock/${sampleId}/batches` },
   'GET /stock/:productId/movements': { url: `/stock/${sampleId}/movements` },
   'GET /stock/counts/:sessionId/variance': { url: '/stock/counts/some-session/variance' },
+  'POST /stock/counts': { url: '/stock/counts', body: {} },
+  'GET /stock/counts': { url: '/stock/counts' },
+  'GET /stock/counts/:id': { url: `/stock/counts/${sampleId}` },
+  'POST /stock/counts/:id/confirm': { url: `/stock/counts/${sampleId}/confirm`, body: {} },
+  'POST /stock/counts/:id/return': {
+    url: `/stock/counts/${sampleId}/return`,
+    body: { reason: 'x' },
+  },
   'POST /sync/conflicts/:id/resolve': {
     url: `/sync/conflicts/${sampleId}/resolve`,
     body: { action: 'accept' },

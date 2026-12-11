@@ -25,7 +25,12 @@ import {
 } from '@nestjs/swagger';
 import { ApiErrors } from '../../platform/http/api-errors.js';
 import { ApiException } from '../../platform/http/errors.js';
-import { Authenticated, CurrentAuth, RequirePermission } from '../auth/access.decorators.js';
+import {
+  AuditDenied,
+  Authenticated,
+  CurrentAuth,
+  RequirePermission,
+} from '../auth/access.decorators.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import type {
   Alert,
@@ -33,6 +38,7 @@ import type {
   CatalogueTemplate,
   Conflict,
   CostHistoryPoint,
+  CountReview,
   CountVarianceLine,
   PullResponse,
   PushEventsResponse,
@@ -40,11 +46,16 @@ import type {
   StockLevel,
   StockMovement,
 } from './domain/contract.js';
+import { COUNT_REVIEW_STALE_AFTER_HOURS } from './domain/count-review.js';
 import { catalogueTemplates } from './domain/templates.js';
 import { InventoryService } from './inventory.service.js';
 import {
   conflictListQuerySchema,
   conflictResolutionSchema,
+  countConfirmSchema,
+  countReturnSchema,
+  countReviewListQuerySchema,
+  countReviewRequestSchema,
   pullQuerySchema,
   costHistoryQuerySchema,
   csvQuerySchema,
@@ -229,17 +240,134 @@ export class StockController {
     return this.inventory.stock(auth);
   }
 
-  @Get('counts/:sessionId/variance')
+  // ---------- stock count review (DEF-028, D-067) ----------
+
+  @Post('counts')
+  @HttpCode(200)
+  @RequirePermission('count.request_review')
+  @IDEMPOTENCY
+  @ApiOperation({
+    summary: 'Send a finished count for an Owner or Manager to confirm',
+    description:
+      'The counter is the signed-in person: a `countedByUserId` naming anyone else is refused (403 `user_mismatch`), ' +
+      "and a `businessId` other than the session's (403 `wrong_business`). Quantities are exact decimal strings " +
+      '(at most 6 decimal places). At most 1,000 lines (counted products) per count. Idempotent by count id: the ' +
+      'same count again returns the stored review; the same ' +
+      'id with different content is refused (409 `idempotency_conflict`) and the original kept. Stock is not changed.',
+  })
+  @ApiBody(OBJECT_BODY)
+  @ApiOkResponse({ description: 'CountReview' })
+  @ApiErrors(400, 403, 409, 422)
+  submitCount(@CurrentAuth() auth: AuthContext, @Body() body: unknown): Promise<CountReview> {
+    return this.inventory.submitCountReview(auth, parseOrThrow(countReviewRequestSchema, body));
+  }
+
+  @Get('counts')
   @Authenticated()
   @ApiOperation({
-    summary: 'Variance of a stock-count session',
+    summary: 'Counts sent for review',
+    description:
+      "Owners and Managers: the business's counts. Attendants: their own only. A count awaiting confirmation " +
+      "carries `stale`, `staleReasons` and each line's `changesSinceCount`, computed now by the server; " +
+      `\`staleThresholdHours\` is the server's central setting (${String(COUNT_REVIEW_STALE_AFTER_HOURS)} hours).`,
+  })
+  @ApiQuery({
+    name: 'status',
+    required: false,
+    enum: ['awaiting_confirmation', 'confirmed', 'returned'],
+  })
+  @ApiOkResponse({ description: 'CountReview[]' })
+  @ApiErrors(400)
+  listCounts(@CurrentAuth() auth: AuthContext, @Query() query: unknown): Promise<CountReview[]> {
+    return this.inventory.listCountReviews(
+      auth,
+      parseOrThrow(countReviewListQuerySchema, query).status,
+    );
+  }
+
+  @Get('counts/:id')
+  @Authenticated()
+  @ApiOperation({
+    summary: 'One count sent for review',
+    description:
+      'Visible to the person who counted it and to Owners and Managers of the business. Anyone else gets 404.',
+  })
+  @ApiOkResponse({ description: 'CountReview' })
+  @ApiErrors(400, 404)
+  getCount(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+  ): Promise<CountReview> {
+    return this.inventory.getCountReview(auth, id);
+  }
+
+  @Post('counts/:id/confirm')
+  @HttpCode(200)
+  @RequirePermission('count.submit')
+  @AuditDenied({
+    action: 'count.review_confirm_denied',
+    resourceType: 'count_review',
+    resourceParam: 'id',
+  })
+  @IDEMPOTENCY
+  @ApiOperation({
+    summary: 'Confirm a count: set stock to what was counted',
+    description:
+      'Posts one count event per line (author = the confirmer, `countedByUserId` = the counter, time = when the line ' +
+      'was counted) with deterministic ids, so confirming again changes nothing and returns the review. A returned ' +
+      'count cannot be confirmed (409). A stale count is refused with 409 `stale_count_unacknowledged` unless ' +
+      '`acknowledgeChangesSinceCount` is true.',
+  })
+  @ApiBody(OBJECT_BODY)
+  @ApiOkResponse({ description: 'CountReview' })
+  @ApiErrors(400, 404, 409)
+  confirmCount(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: unknown,
+  ): Promise<CountReview> {
+    return this.inventory.confirmCountReview(
+      auth,
+      id,
+      parseOrThrow(countConfirmSchema, body ?? {}),
+    );
+  }
+
+  @Post('counts/:id/return')
+  @HttpCode(200)
+  @RequirePermission('count.submit')
+  @AuditDenied({
+    action: 'count.review_return_denied',
+    resourceType: 'count_review',
+    resourceParam: 'id',
+  })
+  @ApiOperation({
+    summary: 'Send a count back to the person who made it, with a reason',
+    description: 'Stock is not changed. A confirmed count cannot be returned (409).',
+  })
+  @ApiBody(OBJECT_BODY)
+  @ApiOkResponse({ description: 'CountReview' })
+  @ApiErrors(400, 404, 409)
+  returnCount(
+    @CurrentAuth() auth: AuthContext,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: unknown,
+  ): Promise<CountReview> {
+    return this.inventory.returnCountReview(auth, id, parseOrThrow(countReturnSchema, body).reason);
+  }
+
+  @Get('counts/:sessionId/variance')
+  @RequirePermission('count.submit')
+  @ApiOperation({
+    summary: 'Variance of a stock-count session (Owners and Managers)',
     description:
       "For each count in the session: what the server replayed as on hand at that count's replay position " +
       '(occurredAt, id), the counted quantity and the variance. Quantities are exact decimal strings in base units. ' +
-      '`reportedExpectedBase` is what the device said; it is recorded, never used.',
+      '`reportedExpectedBase` is what the device said; it is recorded, never used. Expected stock and variance ' +
+      'are not shown to Attendants (403).',
   })
   @ApiOkResponse({ description: 'CountVarianceLine[]' })
-  @ApiErrors(400, 404)
+  @ApiErrors(400, 403, 404)
   countVariance(
     @CurrentAuth() auth: AuthContext,
     @Param('sessionId') sessionId: string,

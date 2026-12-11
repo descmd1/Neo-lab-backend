@@ -18,6 +18,7 @@ const EXPECTED: Record<Permission, Record<Role, boolean>> = {
   'stock.spoilage': { owner: true, manager: true, attendant: true },
   'stock.adjust': { owner: true, manager: true, attendant: false },
   'count.enter': { owner: true, manager: true, attendant: true },
+  'count.request_review': { owner: true, manager: true, attendant: true },
   'count.submit': { owner: true, manager: true, attendant: false },
   'cost.view': { owner: true, manager: true, attendant: false },
   'catalogue.write': { owner: true, manager: true, attendant: false },
@@ -48,8 +49,18 @@ describe('permission table (D-012)', () => {
     expect(differ).toEqual(['staff.manage_managers']);
   });
 
-  it('an attendant has exactly three capabilities: sell, record spoilage, enter counts', () => {
-    expect(permissionsFor('attendant')).toEqual(['sale.record', 'stock.spoilage', 'count.enter']);
+  it('an attendant has exactly four capabilities: sell, record spoilage, enter counts, send them for review', () => {
+    expect(permissionsFor('attendant')).toEqual([
+      'sale.record',
+      'stock.spoilage',
+      'count.enter',
+      'count.request_review',
+    ]);
+  });
+
+  it('sending a count for review never lets an attendant confirm one (D-067 keeps count.submit as it was)', () => {
+    expect(ROLES.filter((r) => can(r, 'count.request_review'))).toEqual(ROLES);
+    expect(ROLES.filter((r) => can(r, 'count.submit'))).toEqual(['owner', 'manager']);
   });
 
   it('an attendant can never see cost or delete/archive, whatever else changes', () => {

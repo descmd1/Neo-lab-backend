@@ -448,3 +448,32 @@ All stock changes still go through `POST /sync/events` and the replay; there is 
 6. **New reads** (new contracts, so decimal strings, D-055): `GET /stock/:productId/movements` (every event of a product in replay order with its signed change, FEFO allocations, who and when, and for counts the server's expected stock and variance) and `GET /stock/counts/:sessionId/variance`. Authenticated users may call them; cost fields are removed without `cost.view`. No cost value of a variance is computed: that would need float money (D-005) or a costing rule that nobody approved.
 
 **Not built, on purpose:** a separate count-session workflow (`count_started`, `count_line`, `count_submitted` remain unused types; the PWA sends one `count` per product), stored projections, alerts and reports (later prompts). D-013 and D-018 are untouched and still open.
+
+## DEF-028 stock count review (2026-12-11)
+
+### D-067 Count review: `count.request_review`, migration `0009_count_review`, `/stock/counts` (amends D-012; decided by the owner on 2026-12-07, built 2026-12-11)
+
+Numbered D-067 because `staging` already uses D-063 to D-066; this branch is based on `main`.
+
+**D-012 amended (B2).** New permission `count.request_review` for Owner, Manager and Attendant: send your own finished count for an Owner or Manager to confirm. **Unchanged:** `count.submit` stays Owner and Manager only, and now also covers confirming or returning a count sent for review and reading count variance. The pilot restrictions (`stock.in`, `stock.adjust`, `count.submit`) are unchanged. `permissionsFor('attendant')` is now `sale.record, stock.spoilage, count.enter, count.request_review`.
+
+**Storage (B3, migration `0009_count_review`).** `count_review` (key `(business_id, id)`, the phone's count id) and `count_review_line` (decimal `numeric(20,6)` quantities), both with forced row-level security and composite foreign keys to `app_user`, `device`, `product` and `unit`. The status and decision fields are tied by CHECK constraints; a trigger allows exactly one change (awaiting confirmation to confirmed or returned, decision fields only) and refuses deletes (`AF001`); lines are insert-only and only while the review awaits confirmation. The runtime role has no DELETE/TRUNCATE on reviews and no UPDATE/DELETE/TRUNCATE on lines. A partial unique index allows one `count` event per review and product. Before writing it, no persistent database had applied `staging`'s `0009_expired_stock_approval` or `0010_alerts_push` (checked 2026-12-11), so `0009` is free on `main`; merging `staging` later needs its migrations renumbered or ordered first.
+
+**API (B4).** `POST /stock/counts` (`count.request_review`), `GET /stock/counts`, `GET /stock/counts/:id` (signed in), `POST /stock/counts/:id/confirm` and `/return` (`count.submit`).
+
+- The counter is always the session's user and device; a `countedByUserId` naming someone else is 403 `user_mismatch`, another `businessId` 403 `wrong_business` (both audited).
+- Idempotent by count id: the same content returns the stored review; different content is 409 `idempotency_conflict` (audited) and the original is kept.
+- Visibility (decision 12): Owners and Managers see the business's counts; an Attendant only their own; anyone else, and other businesses, get 404.
+- Confirm posts one `count` event per line: author = confirmer, `payload.countedByUserId` = counter, `payload.countReviewId` = review id, `occurred_at` = when the line was counted; ids are UUIDv5 of business, review and product (decision 10). Confirming again returns the review unchanged; a returned count is 409; a confirmed count cannot be returned (409).
+- Stale counts (decisions 11 and 13): `COUNT_REVIEW_STALE_AFTER_HOURS = 24` in `src/modules/inventory/domain/count-review.ts` is the one setting, returned as `staleThresholdHours`. Reasons `age_threshold_exceeded` (earliest line counted more than 24 h ago) and `stock_movement_detected` (any stored event of a counted product replaying after the line's counting time) are reported separately with `changesSinceCount` per line. A stale count is confirmed only with `acknowledgeChangesSinceCount: true`, else 409 `stale_count_unacknowledged`; the acknowledgement and reasons are recorded in the audit log.
+- Quantities in these routes are exact decimal strings (D-055); the confirmation events keep the numeric payload of the existing sync contract.
+- `POST /sync/events` refuses a `count` event naming a `countReviewId` (`bad_payload`) or another person as `countedByUserId` (`user_mismatch`), and any client event whose id is a version-5 UUID (`bad_payload`): those ids are reserved for confirmation events, so nobody can take one in advance and block a confirmation. The PWA generates version-4 ids.
+- A count's label is display text: the PWA joins the chosen categories, so a longer label is accepted and its first 200 characters are kept, rather than refusing the count. A retry racing the first send returns the stored review (the insert waits for the first and compares), not a conflict.
+
+**Variance restricted.** `GET /stock/counts/:sessionId/variance` now needs `count.submit` (403 for Attendants), so expected stock and variance are not shown to Attendants (owner's instruction, 2026-12-11; stricter than the plan's "Attendants their own").
+
+**Refused attempts are audited.** A route may carry `@AuditDenied({ action, resourceType, resourceParam })` (`access.decorators.ts`); when the access guard refuses it for lack of permission, it writes that audit record through `AuditService.recordStandalone` (its own transaction) before answering 403: actor, business, action, outcome `denied`, permission, role, device, resource type and id (the route parameter, only if it is a UUID), with the usual request id and time. The request body is never recorded. A failure to write the record is logged and the request is still refused. Used on `POST /stock/counts/:id/confirm` (`count.review_confirm_denied`) and `/return` (`count.review_return_denied`); no other route changes.
+
+**Known limitation:** a count sent for review holds at most 1,000 lines (counted products); a larger one is refused with 400 `validation_failed`, and the PWA would show it as failed. A full count of a catalogue above 1,000 products would have to be split. Unchanged on purpose (2026-12-11); raise the limit or let the PWA split counts if real shops need it.
+
+**Not done here:** the opt-in staging suite and the staging test shops (B5) are separate.
