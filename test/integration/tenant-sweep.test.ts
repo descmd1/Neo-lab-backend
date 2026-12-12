@@ -608,14 +608,10 @@ describe("another business's ids are refused on every route that takes an id", (
 });
 
 /**
- * KNOWN DEFECT (Prompt 9 finding F-1, fix awaiting approval): PUT /suppliers/:id and
- * PUT /purchase-orders/:id called with an id that belongs to ANOTHER business are stopped by
- * row-level security (isolation holds, the other business's rows are unchanged) but the API
- * answers 500 `internal_error`, because PostgreSQL's "new row violates row-level security policy"
- * error (SQLSTATE 42501) is not mapped to a 4xx. Expected after the fix: 404 or 409. When it is
- * fixed this test fails on purpose: delete the entry and the allowance below.
+ * Upserts by client-supplied id that name another business's row (F-1, fixed): 404 for an Owner or
+ * Manager, 403 for an Attendant (the access rule answers first).
  */
-const KNOWN_500_CROSS_TENANT_UPSERT = new Set(['PUT /suppliers/:id', 'PUT /purchase-orders/:id']);
+const CROSS_TENANT_UPSERT = new Set(['PUT /suppliers/:id', 'PUT /purchase-orders/:id']);
 
 describe('writes aimed at another business change nothing there', () => {
   for (const [from, to] of [
@@ -632,11 +628,8 @@ describe('writes aimed at another business change nothing there', () => {
           if (spec.cls !== 'write' || spec.url === undefined) continue;
           const [method] = key.split(' ') as ['POST' | 'PUT' | 'PATCH' | 'DELETE'];
           const res = await req(method, spec.url, token, spec.body);
-          if (KNOWN_500_CROSS_TENANT_UPSERT.has(key)) {
-            // pinned: exactly the documented defect, nothing else, and still no leak
-            expect(res.statusCode, `${role} ${key} (known defect F-1)`).toBe(
-              role === 'attendant' ? 403 : 500, // an Attendant is refused by the access rule first
-            );
+          if (CROSS_TENANT_UPSERT.has(key)) {
+            expect(res.statusCode, `${role} ${key}`).toBe(role === 'attendant' ? 403 : 404);
           } else {
             expect(res.statusCode, `${role} ${key}: ${res.body.slice(0, 200)}`).toBeLessThan(500);
           }
