@@ -130,8 +130,12 @@ const EXPECTED_ACCESS: Record<string, AccessRequirement> = {
   'GET /stock': { kind: 'authenticated' },
   'GET /stock/:productId/batches': { kind: 'authenticated' },
   'GET /stock/:productId/movements': { kind: 'authenticated' },
-  // DEF-028 (D-067): expected stock and variance are for Owners and Managers only
   'GET /stock/counts/:sessionId/variance': { kind: 'permission', permission: 'count.submit' },
+  'POST /stock/:productId/batches/:batchId/approve-expired': {
+    kind: 'permission',
+    permission: 'stock.adjust',
+  },
+  // DEF-028 (D-067): expected stock and variance are for Owners and Managers only (variance key above)
   // DEF-028 count review: anyone may send their own count; only count.submit confirms or returns
   'POST /stock/counts': { kind: 'permission', permission: 'count.request_review' },
   'GET /stock/counts': { kind: 'authenticated' },
@@ -163,7 +167,16 @@ const EXPECTED_ACCESS: Record<string, AccessRequirement> = {
   'PATCH /categories/:id': { kind: 'permission', permission: 'catalogue.write' },
   'DELETE /categories/:id': { kind: 'permission', permission: 'record.archive' },
   'GET /alerts': { kind: 'authenticated' },
+  'PATCH /alerts/:id': { kind: 'authenticated' },
+  'POST /push/subscriptions': { kind: 'authenticated' },
+  'DELETE /push/subscriptions/:id': { kind: 'authenticated' },
   'GET /reports/summary': { kind: 'permission', permission: 'report.view' },
+  'GET /reports/sales': { kind: 'permission', permission: 'report.view' },
+  'GET /reports/margin': { kind: 'permission', permission: 'report.view' },
+  'GET /reports/stock-value': { kind: 'permission', permission: 'report.view' },
+  'GET /reports/movers': { kind: 'permission', permission: 'report.view' },
+  'GET /reports/waste': { kind: 'permission', permission: 'report.view' },
+  'GET /reports/weekly': { kind: 'permission', permission: 'report.view' },
   'GET /reports/export.csv': { kind: 'permission', permission: 'data.export' },
 };
 
@@ -187,6 +200,10 @@ const REQUESTS: Record<string, { url: string; body?: unknown }> = {
   'GET /stock/:productId/batches': { url: `/stock/${sampleId}/batches` },
   'GET /stock/:productId/movements': { url: `/stock/${sampleId}/movements` },
   'GET /stock/counts/:sessionId/variance': { url: '/stock/counts/some-session/variance' },
+  'POST /stock/:productId/batches/:batchId/approve-expired': {
+    url: `/stock/${sampleId}/batches/${sampleId}/approve-expired`,
+    body: {},
+  },
   'POST /stock/counts': { url: '/stock/counts', body: {} },
   'GET /stock/counts': { url: '/stock/counts' },
   'GET /stock/counts/:id': { url: `/stock/counts/${sampleId}` },
@@ -222,7 +239,16 @@ const REQUESTS: Record<string, { url: string; body?: unknown }> = {
   'PATCH /categories/:id': { url: `/categories/${sampleId}`, body: {} },
   'DELETE /categories/:id': { url: `/categories/${sampleId}` },
   'GET /alerts': { url: '/alerts' },
+  'PATCH /alerts/:id': { url: `/alerts/${sampleId}`, body: { status: 'read' } },
+  'POST /push/subscriptions': { url: '/push/subscriptions', body: {} },
+  'DELETE /push/subscriptions/:id': { url: `/push/subscriptions/${sampleId}` },
   'GET /reports/summary': { url: '/reports/summary?from=2026-12-01&to=2026-12-06' },
+  'GET /reports/sales': { url: '/reports/sales?from=2026-12-01&to=2026-12-06' },
+  'GET /reports/margin': { url: '/reports/margin?from=2026-12-01&to=2026-12-06' },
+  'GET /reports/stock-value': { url: '/reports/stock-value' },
+  'GET /reports/movers': { url: '/reports/movers?from=2026-12-01&to=2026-12-06' },
+  'GET /reports/waste': { url: '/reports/waste?from=2026-12-01&to=2026-12-06' },
+  'GET /reports/weekly': { url: '/reports/weekly' },
   'GET /reports/export.csv': {
     url: '/reports/export.csv?kind=stock&from=2026-12-01&to=2026-12-06',
   },

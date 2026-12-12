@@ -56,6 +56,7 @@ export interface Batch {
   expiryDate?: ISODate;
   qtyReceivedBase: number;
   qtyRemainingBase: number;
+  /** informational only (D-005): a float per base unit, never used for a total */
   costPerBaseMinor?: number;
   supplierId?: string;
 }
@@ -68,11 +69,16 @@ export interface StockMovement {
   eventId: string;
   type: StockEventType;
   occurredAt: ISODateTime;
-  receivedAt: ISODateTime;
+  /**
+   * Owner and Manager see all fields. An Attendant gets a restricted history (D-063): only sales,
+   * voids, deliveries and spoilage, and none of receivedAt, seq, userId, deviceId, note,
+   * outOfOrder or the approval details.
+   */
+  receivedAt?: ISODateTime;
   /** server ingestion sequence (decimal string); not the replay order */
-  seq: string;
-  userId: string;
-  deviceId: string;
+  seq?: string;
+  userId?: string;
+  deviceId?: string;
   /** signed change of on-hand stock; for a count, the variance */
   deltaBase: string;
   reason?: string;
@@ -91,7 +97,32 @@ export interface StockMovement {
   /** open or resolved out_of_order flag on this event, if any */
   outOfOrder?: boolean;
   /** which batches the removal came from; batchId null is stock without a batch (or a shortfall) */
-  allocations?: { batchId: string | null; qtyBase: string; costPerBaseMinor?: number }[];
+  allocations?: {
+    batchId: string | null;
+    qtyBase: string;
+    /** informational only (D-005): a float per base unit, never used for a total */
+    costPerBaseMinor?: number;
+    /** exact cost of this draw in minor units (cost.view only); absent when the cost is not known */
+    costMinor?: number;
+    /** this removal ran past recorded stock and was costed from a delivery recorded later (D-005) */
+    costedFromLaterDelivery?: true;
+    /** present when a sale used an expired batch that a Manager or Owner approved (D-063) */
+    expiredApproval?: ExpiredStockApproval;
+  }[];
+}
+
+/** The approval of an expired batch for sale (D-063). The batch's expiry date is never changed. */
+export interface ExpiredStockApproval {
+  id: string;
+  productId: string;
+  batchId: string;
+  /** copied from the delivery, for the record */
+  expiryDate: ISODate;
+  /** what the server replayed as left in the batch when it was approved (decimal string) */
+  qtyRemainingBase: string;
+  note?: string;
+  approvedByUserId: string;
+  approvedAt: ISODateTime;
 }
 
 export interface CountVarianceLine {
@@ -104,6 +135,10 @@ export interface CountVarianceLine {
   expectedBase: string;
   reportedExpectedBase: string;
   varianceBase: string;
+  /** negative variance only: exact known cost of the missing quantity, minor units (cost.view) */
+  lossValueMinor?: number;
+  /** negative variance only: the part of the missing quantity with no known cost */
+  lossUnvaluedBase?: string;
   outOfOrder: boolean;
 }
 
@@ -127,6 +162,11 @@ interface EventBase<T extends string, P> {
   deviceId: string;
   userId: string;
   occurredAt: ISODateTime;
+  /**
+   * Server-assigned when the event was stored. Filled only when the server replays stored events;
+   * a client cannot set it (D-064).
+   */
+  receivedAt?: ISODateTime;
   payload: P;
 }
 
@@ -203,7 +243,12 @@ export interface PushEventsResponse {
  * product that the server stored earlier, so the count may already include it.
  */
 export type ConflictKind =
-  'negative_stock' | 'product_deleted' | 'out_of_order' | 'clock_suspect' | 'unit_mismatch';
+  | 'negative_stock'
+  | 'product_deleted'
+  | 'out_of_order'
+  | 'clock_suspect'
+  | 'unit_mismatch'
+  | 'expired_stock';
 
 export interface Conflict {
   id: string;
@@ -266,6 +311,13 @@ export interface PullResponse {
   users: { id: string; name: string; role: Role }[];
 }
 
+export type AlertStatus = 'open' | 'read' | 'dismissed';
+
+/**
+ * An alert for the signed-in user (D-065). `id` is stable for as long as the condition lasts, so
+ * `PATCH /alerts/:id` can name it; `status` is that user's own state. `createdAt` is when the
+ * condition was first seen.
+ */
 export interface Alert {
   id: string;
   kind: 'low_stock' | 'near_expiry';
@@ -273,39 +325,7 @@ export interface Alert {
   batchId?: string;
   message: string;
   createdAt: ISODateTime;
-}
-
-export interface ProductFigure {
-  productId: string;
-  name: string;
-  qtyBase: number;
-  baseUnitName: string;
-  salesMinor: number;
-}
-
-export interface ReportSummary {
-  from: ISODate;
-  to: ISODate;
-  currency: string;
-  salesMinor: number;
-  salesCount: number;
-  costOfSalesMinor?: number;
-  grossProfitMinor?: number;
-  marginPct?: number;
-  wasteValueMinor?: number;
-  stockValueMinor?: number;
-  daily: { date: ISODate; salesMinor: number }[];
-  topSellers: ProductFigure[];
-  slowMovers: ProductFigure[];
-  wasteByReason: { reason: SpoilageReason; valueMinor: number; count: number }[];
-  reorder: {
-    productId: string;
-    name: string;
-    onHandBase: number;
-    reorderLevelBase: number;
-    baseUnitName: string;
-  }[];
-  generatedAt: ISODateTime;
+  status: AlertStatus;
 }
 
 export interface CostHistoryPoint {
@@ -314,8 +334,6 @@ export interface CostHistoryPoint {
   date: ISODateTime;
   costPerBaseMinor: number;
 }
-
-export type CsvExportKind = 'summary' | 'stock' | 'sales';
 
 // ---------- STOCK COUNT REVIEW (DEF-028, D-067) ----------
 // Quantities are exact decimal strings (D-055, at most 6 places). The counter is always the

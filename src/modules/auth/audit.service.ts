@@ -17,6 +17,12 @@ export type AuditAction =
   | 'session.refresh_reuse_detected'
   | 'sync.idempotency_conflict'
   | 'sync.conflict_resolved'
+  | 'stock.expired_allocation_approved'
+  | 'alert.read'
+  | 'alert.dismissed'
+  | 'push.subscription_registered'
+  | 'push.subscription_revoked'
+  | 'report.exported'
   // DEF-028 count review (D-067)
   | 'count.review_submitted'
   | 'count.review_confirmed'

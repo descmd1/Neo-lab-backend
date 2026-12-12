@@ -6,6 +6,7 @@ import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import type { Logger } from 'pino';
 import { AppModule } from './app.module.js';
+import type { PushPort } from './modules/alerts/push/push.port.js';
 import { systemClock, type Clock } from './platform/clock.js';
 import type { AppConfig } from './platform/config/config.js';
 import { AllExceptionsFilter } from './platform/http/all-exceptions.filter.js';
@@ -20,6 +21,8 @@ export interface CreateAppOptions {
   logger?: Logger;
   /** inject a clock (tests move time to exercise expiry); defaults to the system clock */
   clock?: Clock;
+  /** inject a web push provider (tests); defaults to none configured */
+  push?: PushPort;
 }
 
 /** Builds the fully configured, initialised (not listening) application. */
@@ -38,7 +41,7 @@ export async function createApp(
   });
 
   const app = await NestFactory.create<NestFastifyApplication>(
-    AppModule.forRoot(config, options.clock ?? systemClock),
+    AppModule.forRoot(config, options.clock ?? systemClock, options.push),
     adapter,
     {
       bufferLogs: true,

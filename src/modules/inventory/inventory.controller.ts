@@ -3,7 +3,6 @@ import {
   Controller,
   Delete,
   Get,
-  Header,
   Headers,
   HttpCode,
   Param,
@@ -20,7 +19,6 @@ import {
   ApiNoContentResponse,
   ApiOkResponse,
   ApiOperation,
-  ApiProduces,
   ApiTags,
 } from '@nestjs/swagger';
 import { ApiErrors } from '../../platform/http/api-errors.js';
@@ -33,16 +31,15 @@ import {
 } from '../auth/access.decorators.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import type {
-  Alert,
   Batch,
   CatalogueTemplate,
   Conflict,
   CostHistoryPoint,
   CountReview,
   CountVarianceLine,
+  ExpiredStockApproval,
   PullResponse,
   PushEventsResponse,
-  ReportSummary,
   StockLevel,
   StockMovement,
 } from './domain/contract.js';
@@ -58,15 +55,14 @@ import {
   countReviewRequestSchema,
   pullQuerySchema,
   costHistoryQuerySchema,
-  csvQuerySchema,
   parseOrThrow,
   productCreateSchema,
   productPatchSchema,
   purchaseOrderSchema,
   pushEventsSchema,
-  reportQuerySchema,
   supplierSchema,
   unitsSchema,
+  expiredApprovalSchema,
 } from './schemas.js';
 
 const OBJECT_BODY = { schema: { type: 'object', additionalProperties: true } } as const;
@@ -382,6 +378,9 @@ export class StockController {
   @ApiOperation({
     summary: 'Every stock movement of one product, in replay order',
     description:
+      'Owner and Manager get the full history. An Attendant gets a restricted operational history: only sales, voids, ' +
+      'deliveries and spoilage, without adjustments, counts or variance, without user, device, sequence, note or flag ' +
+      'details, and without any cost. ' +
       'Deliveries, sales, voids, spoilage, adjustments and counts with the server-computed change, the FEFO batch ' +
       'allocations of each removal, and for a count the expected stock and variance at its replay position. ' +
       'Quantities are exact decimal strings in base units. Cost fields are removed for roles without cost.view.',
@@ -393,6 +392,33 @@ export class StockController {
     @Param('productId', new ParseUUIDPipe()) productId: string,
   ): Promise<StockMovement[]> {
     return this.inventory.stockMovements(auth, productId);
+  }
+
+  @Post(':productId/batches/:batchId/approve-expired')
+  @HttpCode(200)
+  @RequirePermission('stock.adjust')
+  @ApiOperation({
+    summary: 'Approve the sale of an expired batch (Owner and Manager only)',
+    description:
+      'Until a Manager or Owner approves it, a sale is never allocated from a batch whose expiry date has passed ' +
+      "(in the business's time zone); the sale is still recorded and flagged `expired_stock`. The approval is " +
+      'stored with the approving user and the quantity left, and writes an audit entry. It does not change the ' +
+      'expiry date or any event. A sale dated more than 24 hours before the server received it is judged on the ' +
+      'day it was received, so it cannot use a batch that had expired by then without this approval. ' +
+      'Repeating it returns the existing approval. Spoilage, adjustments and counts ' +
+      'can still remove expired stock without approval.',
+  })
+  @ApiBody(OBJECT_BODY)
+  @ApiOkResponse({ description: 'ExpiredStockApproval' })
+  @ApiErrors(400, 404, 409)
+  approveExpired(
+    @CurrentAuth() auth: AuthContext,
+    @Param('productId', new ParseUUIDPipe()) productId: string,
+    @Param('batchId', new ParseUUIDPipe()) batchId: string,
+    @Body() body: unknown,
+  ): Promise<ExpiredStockApproval> {
+    const { note } = parseOrThrow(expiredApprovalSchema, body ?? {});
+    return this.inventory.approveExpired(auth, productId, batchId, note);
   }
 
   @Get(':productId/batches')
@@ -471,47 +497,5 @@ export class CatalogueController {
   @ApiOkResponse({ description: 'CatalogueTemplate[]' })
   templates(): CatalogueTemplate[] {
     return catalogueTemplates();
-  }
-}
-
-@ApiTags('reports')
-@Controller()
-export class ReportsController {
-  constructor(private readonly inventory: InventoryService) {}
-
-  @Get('alerts')
-  @Authenticated()
-  @ApiOperation({ summary: 'Low-stock and near-expiry alerts' })
-  @ApiOkResponse({ description: 'Alert[]' })
-  alerts(@CurrentAuth() auth: AuthContext): Promise<Alert[]> {
-    return this.inventory.alerts(auth);
-  }
-
-  @Get('reports/summary')
-  @RequirePermission('report.view')
-  @ApiOperation({ summary: 'Sales, profit, waste and stock figures for a date range' })
-  @ApiOkResponse({ description: 'ReportSummary' })
-  @ApiErrors(400)
-  summary(
-    @CurrentAuth() auth: AuthContext,
-    @Query() query: Record<string, string>,
-  ): Promise<ReportSummary> {
-    const q = parseOrThrow(reportQuerySchema, query);
-    return this.inventory.report(auth, q.from, q.to);
-  }
-
-  @Get('reports/export.csv')
-  @RequirePermission('data.export')
-  @Header('Content-Type', 'text/csv; charset=utf-8')
-  @ApiProduces('text/csv')
-  @ApiOperation({ summary: 'CSV export: summary, stock or sales' })
-  @ApiOkResponse({ description: 'CSV file' })
-  @ApiErrors(400)
-  async exportCsv(
-    @CurrentAuth() auth: AuthContext,
-    @Query() query: Record<string, string>,
-  ): Promise<string> {
-    const q = parseOrThrow(csvQuerySchema, query);
-    return this.inventory.csv(auth, q.kind, q.from, q.to);
   }
 }

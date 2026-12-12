@@ -64,9 +64,14 @@ const ALL_MIGRATIONS = [
   '0007_unit_immutability',
   '0008_sync_changes',
   '0009_count_review',
+  '0010_expired_stock_approval',
+  '0011_alerts_push',
+  '0012_report_indexes',
 ];
 
 const EXPECTED_TABLES = [
+  'alert',
+  'alert_user_state',
   'app_user',
   'audit_log',
   'auth_session',
@@ -79,6 +84,7 @@ const EXPECTED_TABLES = [
   'count_session',
   'currency',
   'device',
+  'expired_stock_approval',
   'invite',
   'login_identity',
   'mutation_receipt',
@@ -88,6 +94,10 @@ const EXPECTED_TABLES = [
   'password_reset',
   'product',
   'purchase_order',
+  'push_delivery',
+  'push_delivery_attempt',
+  'push_notice',
+  'push_subscription',
   'refresh_token',
   'registration_invite',
   'schema_migrations',
@@ -150,8 +160,9 @@ describe('migrations from an empty database', () => {
             'operator_account', 'operator_request'
           )
         ORDER BY 1`);
-      // 22 since 0009 added count_review and count_review_line (DEF-028)
-      expect(r.rows.length).toBe(22);
+      // 29: 20 before 0009, +2 for 0009 count_review (DEF-028), +1 for 0010 expired_stock_approval,
+      // +6 for 0011 alerts and push
+      expect(r.rows.length).toBe(29);
       for (const row of r.rows) {
         expect(row.relrowsecurity, row.relname).toBe(true);
         expect(row.relforcerowsecurity, row.relname).toBe(true);
@@ -210,6 +221,32 @@ describe('migrations from an empty database', () => {
   });
 });
 
+describe('upgrading a database that is at the 0009_count_review of main', () => {
+  it('applies the renumbered 0010 to 0012 on top, and reverts them, keeping count review intact', async () => {
+    const db = await freshDb(false);
+    const c = await db.ownerClient();
+    try {
+      expect(await migrateUp(c, dir, { upTo: '0009_count_review' })).toHaveLength(9);
+      expect((await tableNames(c)).includes('count_review')).toBe(true);
+      expect((await tableNames(c)).includes('alert')).toBe(false);
+      expect(await migrateUp(c, dir)).toEqual([
+        '0010_expired_stock_approval',
+        '0011_alerts_push',
+        '0012_report_indexes',
+      ]);
+      expect(await migrateDown(c, dir, 3)).toEqual([
+        '0012_report_indexes',
+        '0011_alerts_push',
+        '0010_expired_stock_approval',
+      ]);
+      expect((await tableNames(c)).includes('count_review')).toBe(true);
+      expect((await migrationStatus(c, dir)).applied.at(-1)).toBe('0009_count_review');
+    } finally {
+      await c.end();
+    }
+  });
+});
+
 describe('rollback', () => {
   it('up -> down -> up reproduces an identical schema', async () => {
     const db = await freshDb(true);
@@ -233,6 +270,10 @@ describe('rollback', () => {
     const db = await freshDb(true);
     const c = await db.ownerClient();
     try {
+      expect(await migrateDown(c, dir, 1)).toEqual(['0012_report_indexes']);
+      expect(await migrateDown(c, dir, 1)).toEqual(['0011_alerts_push']);
+      expect((await tableNames(c)).includes('alert')).toBe(false);
+      expect(await migrateDown(c, dir, 1)).toEqual(['0010_expired_stock_approval']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0009_count_review']);
       expect((await tableNames(c)).includes('count_review')).toBe(false);
       expect((await tableNames(c)).includes('count_session')).toBe(true);
@@ -533,7 +574,12 @@ describe('migration 0006 on a database that already holds main 0005_sync_api dat
         '0007_unit_immutability',
         '0008_sync_changes',
       ]);
-      expect(status.pending).toEqual(['0009_count_review']); // pinned at 0008 above
+      expect(status.pending).toEqual([
+        '0009_count_review',
+        '0010_expired_stock_approval',
+        '0011_alerts_push',
+        '0012_report_indexes',
+      ]); // pinned at 0008 above
 
       // reverting 0008, 0007 and 0006 leaves main's 0005 schema and its data in place
       expect(await migrateDown(c, dir, 3)).toEqual([
@@ -785,7 +831,7 @@ describe('migration 0009 (count review, DEF-028)', () => {
       );
       await c.query('COMMIT');
 
-      expect(await migrateUp(c, dir)).toEqual(['0009_count_review']);
+      expect(await migrateUp(c, dir, { upTo: '0009_count_review' })).toEqual(['0009_count_review']);
 
       await c.query('BEGIN');
       await c.query(`SELECT set_config('app.business_id', $1, true)`, [businessId]);

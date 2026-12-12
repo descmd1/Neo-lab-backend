@@ -142,7 +142,13 @@ export interface PurchaseOrderTable {
 export interface SyncConflictTable {
   id: Generated<string>;
   business_id: string;
-  kind: 'negative_stock' | 'product_deleted' | 'out_of_order' | 'clock_suspect' | 'unit_mismatch';
+  kind:
+    | 'negative_stock'
+    | 'product_deleted'
+    | 'out_of_order'
+    | 'clock_suspect'
+    | 'unit_mismatch'
+    | 'expired_stock';
   product_id: string;
   event_id: string | null;
   message: string;
@@ -153,6 +159,89 @@ export interface SyncConflictTable {
   resolved_at: Date | string | null;
   /** per-business change counter set by a trigger (migration 0008) */
   change_seq: Generated<string>;
+}
+
+export interface ExpiredStockApprovalTable {
+  id: Generated<string>;
+  business_id: string;
+  product_id: string;
+  batch_id: string;
+  expiry_date: Date | string;
+  qty_remaining_base: string;
+  note: string | null;
+  approved_by_user_id: string;
+  approved_at: Generated<Date>;
+}
+
+export interface AlertTable {
+  id: Generated<string>;
+  business_id: string;
+  kind: 'low_stock' | 'near_expiry';
+  product_id: string;
+  batch_id: string | null;
+  condition_key: string;
+  message: string;
+  first_seen_at: Date | string;
+  last_seen_at: Timestamp;
+  resolved_at: Timestamp | null;
+}
+
+export interface AlertUserStateTable {
+  business_id: string;
+  alert_id: string;
+  user_id: string;
+  status: 'read' | 'dismissed';
+  updated_at: Timestamp;
+}
+
+export interface PushSubscriptionTable {
+  id: Generated<string>;
+  business_id: string;
+  user_id: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  user_agent: string | null;
+  created_at: CreatedAt;
+  last_registered_at: Timestamp;
+  revoked_at: Timestamp | null;
+  revoked_reason: 'user' | 'gone' | null;
+}
+
+export interface PushNoticeTable {
+  id: Generated<string>;
+  business_id: string;
+  product_id: string;
+  local_day: string;
+  reasons: ColumnType<unknown, string, never>;
+  title: string;
+  body: string;
+  created_at: CreatedAt;
+}
+
+export interface PushDeliveryTable {
+  id: Generated<string>;
+  business_id: string;
+  notice_id: string;
+  subscription_id: string;
+  status: Generated<'pending' | 'sending' | 'sent' | 'dead' | 'skipped'>;
+  attempts: Generated<number>;
+  next_attempt_at: Timestamp;
+  locked_until: Timestamp | null;
+  last_error: string | null;
+  sent_at: Timestamp | null;
+  created_at: CreatedAt;
+}
+
+export interface PushDeliveryAttemptTable {
+  id: Generated<string>;
+  business_id: string;
+  delivery_id: string;
+  attempt_no: number;
+  attempted_at: Date | string;
+  outcome: 'sent' | 'retry' | 'gone' | 'permanent';
+  status_code: number | null;
+  error_class: string | null;
 }
 
 export interface MutationReceiptTable {
@@ -421,5 +510,12 @@ export interface DB {
   operator_request: OperatorRequestTable;
   purchase_order: PurchaseOrderTable;
   sync_conflict: SyncConflictTable;
+  expired_stock_approval: ExpiredStockApprovalTable;
   mutation_receipt: MutationReceiptTable;
+  alert: AlertTable;
+  alert_user_state: AlertUserStateTable;
+  push_subscription: PushSubscriptionTable;
+  push_notice: PushNoticeTable;
+  push_delivery: PushDeliveryTable;
+  push_delivery_attempt: PushDeliveryAttemptTable;
 }

@@ -43,6 +43,11 @@ const baseSchema = z.object({
   MEDIA_STORAGE: z.enum(['local', 'none']).optional(),
   MEDIA_LOCAL_DIR: z.string().min(1).optional(),
   MEDIA_MAX_BYTES: intFromString(1024, 5 * 1024 * 1024).default(2 * 1024 * 1024),
+  // --- alerts worker and web push (D-065, D-017) ---
+  // 'none' = no provider is set up: alerts are stored and shown, no push is planned or sent
+  PUSH_PROVIDER: z.enum(['none']).default('none'),
+  PUSH_TIMEOUT_MS: intFromString(500, 60_000).default(5000),
+  ALERTS_INTERVAL_SECONDS: intFromString(10, 86_400).default(300),
   // --- authentication (D-011 / D-030) ---
   AUTH_JWT_SECRET: z.string().optional(),
   AUTH_ACCESS_TOKEN_TTL_SECONDS: intFromString(30, 3600).default(900),
@@ -81,6 +86,8 @@ export interface AppConfig {
   migrationsDir: string | undefined;
   media: MediaConfig;
   auth: AuthConfig;
+  alerts: { intervalSeconds: number };
+  push: { provider: 'none'; timeoutMs: number };
 }
 
 export interface MediaConfig {
@@ -227,6 +234,8 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
       localDir: mediaStorage === 'local' ? (e.MEDIA_LOCAL_DIR ?? './var/media') : undefined,
       maxBytes: e.MEDIA_MAX_BYTES,
     },
+    alerts: { intervalSeconds: e.ALERTS_INTERVAL_SECONDS },
+    push: { provider: e.PUSH_PROVIDER, timeoutMs: e.PUSH_TIMEOUT_MS },
     auth: {
       jwtSecret:
         e.AUTH_JWT_SECRET !== undefined && e.AUTH_JWT_SECRET.length > 0

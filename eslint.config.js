@@ -33,6 +33,33 @@ export default tseslint.config(
     },
   },
   {
+    // D-005: the costing code does money in bigint only. No Math.*, no float parsing or formatting.
+    files: [
+      'src/modules/inventory/domain/money.ts',
+      'src/modules/reports/domain/costing-report.ts',
+      'src/modules/reports/domain/report-rules.ts',
+    ],
+    rules: {
+      'no-restricted-globals': ['error', 'parseFloat'],
+      'no-restricted-properties': [
+        'error',
+        ...['round', 'floor', 'ceil', 'trunc', 'pow', 'sqrt'].map((property) => ({
+          object: 'Math',
+          property,
+          message: 'Money is bigint: no floating-point arithmetic (D-005).',
+        })),
+        { object: 'Number', property: 'parseFloat', message: 'No float parsing of money (D-005).' },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "CallExpression[callee.property.name='toFixed']",
+          message: 'No toFixed on money (D-005).',
+        },
+      ],
+    },
+  },
+  {
     files: ['**/*.js', '**/*.mjs'],
     ...tseslint.configs.disableTypeChecked,
   },

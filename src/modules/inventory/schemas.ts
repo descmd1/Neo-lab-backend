@@ -140,6 +140,11 @@ export const pullQuerySchema = z
   })
   .strict();
 
+/** POST .../approve-expired: an optional reason, kept with the approval. Nothing else is accepted. */
+export const expiredApprovalSchema = z
+  .object({ note: z.string().trim().max(500).optional() })
+  .strict();
+
 // ---------- stock count review (DEF-028, D-067): quantities are decimal strings (D-055) ----------
 
 const DECIMAL_RE = /^\d{1,13}(\.\d{1,6})?$/;
@@ -306,14 +311,6 @@ export const conflictResolutionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('adjust'), qtyBase: qty }),
   z.object({ action: z.literal('void') }),
 ]);
-
-export const reportQuerySchema = z
-  .object({ from: isoDate, to: isoDate })
-  .refine((q) => q.from <= q.to, 'from must not be after to');
-
-export const csvQuerySchema = z
-  .object({ kind: z.enum(['summary', 'stock', 'sales']), from: isoDate, to: isoDate })
-  .refine((q) => q.from <= q.to, 'from must not be after to');
 
 export const costHistoryQuerySchema = z.object({
   productId: uuid.optional(),

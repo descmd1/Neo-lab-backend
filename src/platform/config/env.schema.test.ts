@@ -261,3 +261,25 @@ describe('authentication settings', () => {
       ]);
   });
 });
+
+describe('alerts worker and push settings (D-065)', () => {
+  it('defaults to no push provider, a 5 s provider timeout and a 5 minute pass', () => {
+    const c = parseConfig(DEV);
+    expect(c.push).toEqual({ provider: 'none', timeoutMs: 5000 });
+    expect(c.alerts).toEqual({ intervalSeconds: 300 });
+  });
+
+  it('accepts values in range and rejects the rest, naming only the variable', () => {
+    const c = parseConfig({ ...DEV, PUSH_TIMEOUT_MS: '1000', ALERTS_INTERVAL_SECONDS: '60' });
+    expect(c.push.timeoutMs).toBe(1000);
+    expect(c.alerts.intervalSeconds).toBe(60);
+    for (const [name, value] of [
+      ['PUSH_PROVIDER', 'fcm'],
+      ['PUSH_TIMEOUT_MS', '10'],
+      ['ALERTS_INTERVAL_SECONDS', '1'],
+      ['ALERTS_INTERVAL_SECONDS', 'often'],
+    ] as const) {
+      expect(problems({ ...DEV, [name]: value })).toEqual([expect.stringContaining(name)]);
+    }
+  });
+});

@@ -3,7 +3,6 @@ import { AuthModule } from '../auth/auth.module.js';
 import {
   CatalogueController,
   ProductsController,
-  ReportsController,
   StockController,
   SuppliersController,
   SyncController,
@@ -21,7 +20,6 @@ import { InventoryService } from './inventory.service.js';
     ProductsController,
     SuppliersController,
     CatalogueController,
-    ReportsController,
     StockController,
   ],
   providers: [InventoryService],

@@ -8,3 +8,15 @@ export function quantityString(n: number): string {
   const trimmed = s.replace(/0+$/, '').replace(/\.$/, '');
   return trimmed === '-0' ? '0' : trimmed;
 }
+
+/**
+ * A six-decimal quantity as whole micro-units, exactly, from its decimal text (`12.5` is
+ * 12500000n). This is a quantity conversion, not money: the costing code (money.ts) takes it from
+ * here so that it never touches a float itself.
+ */
+export function toMicro(qty: number): bigint {
+  const text = qty.toFixed(6);
+  const negative = text.startsWith('-');
+  const micro = BigInt((negative ? text.slice(1) : text).replace('.', ''));
+  return negative ? -micro : micro;
+}

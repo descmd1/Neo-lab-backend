@@ -16,6 +16,9 @@ import { can } from './rbac/permissions.js';
  */
 export const COST_FIELD_NAMES: ReadonlySet<string> = new Set([
   'costMinor',
+  'lossValueMinor',
+  'lossUnvaluedBase',
+  'costedFromLaterDelivery',
   'unitCostMinor',
   'costPerBaseUnitMinor',
   'totalCostMinor',
@@ -32,6 +35,7 @@ export const COST_FIELD_NAMES: ReadonlySet<string> = new Set([
   'lastCostPerBaseMinor',
   'expectedCostPerUnitMinor',
   'valueMinor',
+  'costMinor',
   'costOfSalesMinor',
   'grossProfitMinor',
   'marginPct',

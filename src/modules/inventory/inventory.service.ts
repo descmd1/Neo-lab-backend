@@ -9,7 +9,6 @@ import type { AuthContext } from '../auth/auth-context.js';
 import { AuditService } from '../auth/audit.service.js';
 import { can, type Permission } from '../auth/rbac/permissions.js';
 import type {
-  Alert,
   Batch,
   Conflict,
   ConflictResolution,
@@ -18,12 +17,11 @@ import type {
   CountReviewLine,
   CountReviewStatus,
   CountVarianceLine,
-  CsvExportKind,
+  ExpiredStockApproval,
   ProductWithUnits,
   PullResponse,
   PurchaseOrder,
   PushEventsResponse,
-  ReportSummary,
   StockEvent,
   StockEventType,
   StockLevel,
@@ -32,6 +30,7 @@ import type {
   Unit,
 } from './domain/contract.js';
 import { quantityString } from './domain/decimal.js';
+import { computeAlertConditions, type AlertCondition } from './domain/alert-conditions.js';
 import {
   changesSince,
   confirmationEventId,
@@ -40,17 +39,21 @@ import {
   staleReasons,
   trimDecimal,
 } from './domain/count-review.js';
-import { daysBetween, localDate } from './domain/dates.js';
+import { localDate } from './domain/dates.js';
+import { minorToNumber } from './domain/money.js';
 import {
   allBatches,
+  allocationCost,
+  BACKDATE_TOLERANCE_MS,
   baseUnit,
   fromBase,
+  isExpiredAt,
+  onHand,
   project,
   sortEvents,
   stockLevels,
   type ProjectionState,
 } from './domain/projection.js';
-import { buildReport, toCsv } from './domain/reports.js';
 import {
   stockEventSchema,
   type CountReviewRequestInput,
@@ -84,11 +87,21 @@ const EVENT_PERMISSION: Record<StockEventType, Permission> = {
 /** An attendant may undo their own sale for this long; anything else needs record.archive. */
 const OWN_VOID_WINDOW_MS = 10 * 60_000;
 
-interface BusinessInfo {
+export interface BusinessInfo {
   id: string;
   currency: string;
   timezone: string;
   minorExponent: number;
+}
+
+export interface StockPositions {
+  business: BusinessInfo;
+  products: ProductWithUnits[];
+  /** the replayed log and its state, for the exact costing reports (D-005) */
+  events: StockEvent[];
+  state: ProjectionState;
+  onHandBase(productId: string): number;
+  nearestExpiry(productId: string): string | undefined;
 }
 
 interface Snapshot {
@@ -208,6 +221,7 @@ export class InventoryService {
         'device_id',
         'user_id',
         'occurred_at',
+        'received_at',
         'payload',
       ])
       .where('type', 'in', PWA_EVENT_TYPES)
@@ -224,8 +238,30 @@ export class InventoryService {
           deviceId: r.device_id,
           userId: r.user_id,
           occurredAt: r.occurred_at.toISOString(),
+          receivedAt: r.received_at.toISOString(),
           payload: r.payload,
         }) as StockEvent,
+    );
+  }
+
+  /** The expired-batch approvals of the business (RLS-scoped), by batch id (D-063). */
+  private async loadApprovals(trx: Tx): Promise<Map<string, ExpiredStockApproval>> {
+    const rows = await trx.selectFrom('expired_stock_approval').selectAll().execute();
+    return new Map(
+      rows.map((r): [string, ExpiredStockApproval] => [
+        r.batch_id,
+        {
+          id: r.id,
+          productId: r.product_id,
+          batchId: r.batch_id,
+          expiryDate:
+            typeof r.expiry_date === 'string' ? r.expiry_date : localDate(r.expiry_date, 'UTC'),
+          qtyRemainingBase: quantityString(Number(r.qty_remaining_base)),
+          ...(r.note !== null ? { note: r.note } : {}),
+          approvedByUserId: r.approved_by_user_id,
+          approvedAt: r.approved_at.toISOString(),
+        },
+      ]),
     );
   }
 
@@ -233,7 +269,12 @@ export class InventoryService {
     const business = await this.business(trx, businessId);
     const products = await this.loadProducts(trx);
     const events = await this.loadEvents(trx);
-    return { business, products, events, state: project(events) };
+    const approvals = await this.loadApprovals(trx);
+    const state = project(events, {
+      timeZone: business.timezone,
+      approvedExpiredBatchIds: new Set(approvals.keys()),
+    });
+    return { business, products, events, state };
   }
 
   private async loadConflicts(
@@ -385,7 +426,7 @@ export class InventoryService {
   }
 
   /** The events of the given products with the audit columns, in replay order, plus their replay. */
-  private async replayProducts(trx: Tx, productIds: string[]) {
+  private async replayProducts(trx: Tx, businessId: string, productIds: string[]) {
     const rows = await trx
       .selectFrom('stock_event')
       .select([
@@ -415,11 +456,17 @@ export class InventoryService {
             deviceId: r.device_id,
             userId: r.user_id,
             occurredAt: r.occurred_at.toISOString(),
+            receivedAt: r.received_at.toISOString(),
             payload: r.payload,
           }) as StockEvent,
       ),
     );
-    const state = project(ordered);
+    const business = await this.business(trx, businessId);
+    const approvals = await this.loadApprovals(trx);
+    const state = project(ordered, {
+      timeZone: business.timezone,
+      approvedExpiredBatchIds: new Set(approvals.keys()),
+    });
     // a product with no events yet (e.g. a count review of a new product): nothing can be flagged
     const flags =
       rows.length === 0
@@ -434,7 +481,7 @@ export class InventoryService {
               rows.map((r) => r.id),
             )
             .execute();
-    return { ordered, meta, state, late: new Set(flags.map((f) => f.event_id)) };
+    return { ordered, meta, state, approvals, late: new Set(flags.map((f) => f.event_id)) };
   }
 
   /**
@@ -445,7 +492,11 @@ export class InventoryService {
   async stockMovements(auth: AuthContext, productId: string): Promise<StockMovement[]> {
     const out = await this.db.withBusiness(auth.businessId, async (trx) => {
       await this.requireProduct(trx, productId);
-      const { ordered, meta, state, late } = await this.replayProducts(trx, [productId]);
+      const { ordered, meta, state, approvals, late } = await this.replayProducts(
+        trx,
+        auth.businessId,
+        [productId],
+      );
       return ordered.map((e): StockMovement => {
         const m = meta.get(e.id);
         const mv = state.movements.get(e.id);
@@ -477,23 +528,139 @@ export class InventoryService {
         if (late.has(e.id)) row.outOfOrder = true;
         const allocs = state.allocations.get(e.id);
         if (allocs !== undefined) {
-          row.allocations = allocs.map((a) => ({
-            batchId: a.batchId,
-            qtyBase: quantityString(a.qtyBase),
-            ...(a.costPerBaseMinor !== undefined ? { costPerBaseMinor: a.costPerBaseMinor } : {}),
-          }));
+          row.allocations = allocs.map((a) => {
+            const approval =
+              a.viaExpiredApproval === true && a.batchId !== null
+                ? approvals.get(a.batchId)
+                : undefined;
+            return {
+              batchId: a.batchId,
+              qtyBase: quantityString(a.qtyBase),
+              // informational only (D-005): never used for a total
+              ...(a.costPerBaseMinor !== undefined ? { costPerBaseMinor: a.costPerBaseMinor } : {}),
+              // exact cost of this draw, minor units; absent when not known
+              ...(a.costMinor !== null ? { costMinor: minorToNumber(a.costMinor) } : {}),
+              ...(a.costedFromLaterDelivery === true ? { costedFromLaterDelivery: true } : {}),
+              ...(approval !== undefined ? { expiredApproval: approval } : {}),
+            };
+          });
         }
         return row;
       });
     });
-    return can(auth.role, 'cost.view')
-      ? out
-      : out.map((m) => ({
-          ...m,
-          ...(m.allocations !== undefined
-            ? { allocations: m.allocations.map(({ batchId, qtyBase }) => ({ batchId, qtyBase })) }
-            : {}),
-        }));
+    // Owner and Manager (stock.adjust) get the full history. An Attendant gets an operational
+    // view: no adjustments or counts (count variance is management-only, D-063), no other
+    // people's ids, no notes, no flags, no approval details, and never any cost.
+    if (can(auth.role, 'stock.adjust')) {
+      return can(auth.role, 'cost.view')
+        ? out
+        : out.map((m) => ({
+            ...m,
+            ...(m.allocations !== undefined
+              ? {
+                  allocations: m.allocations.map((al) => {
+                    const rest = { ...al };
+                    delete rest.costPerBaseMinor;
+                    delete rest.costMinor;
+                    delete rest.costedFromLaterDelivery;
+                    return rest;
+                  }),
+                }
+              : {}),
+          }));
+    }
+    const OPERATIONAL: readonly StockEventType[] = ['sale', 'sale_void', 'stock_in', 'spoilage'];
+    return out
+      .filter((m) => OPERATIONAL.includes(m.type))
+      .map((m): StockMovement => {
+        const row: StockMovement = {
+          eventId: m.eventId,
+          type: m.type,
+          occurredAt: m.occurredAt,
+          deltaBase: m.deltaBase,
+        };
+        if (m.reason !== undefined) row.reason = m.reason;
+        if (m.batchId !== undefined) row.batchId = m.batchId;
+        if (m.expiryDate !== undefined) row.expiryDate = m.expiryDate;
+        if (m.reversesEventId !== undefined) row.reversesEventId = m.reversesEventId;
+        if (m.voided !== undefined) row.voided = m.voided;
+        if (m.allocations !== undefined)
+          row.allocations = m.allocations.map(({ batchId, qtyBase }) => ({ batchId, qtyBase }));
+        return row;
+      });
+  }
+
+  /**
+   * POST /stock/:productId/batches/:batchId/approve-expired (D-063). An Owner or Manager approves
+   * the sale of an expired batch. The approval is a server-side row written under the same
+   * per-business lock as ingestion, so a replay never sees it half-way; it changes no event and
+   * not the expiry date. Repeating it returns the existing approval. Open `expired_stock` flags
+   * that the approval covers clear on the spot, because replay no longer produces them.
+   */
+  async approveExpired(
+    auth: AuthContext,
+    productId: string,
+    batchId: string,
+    note: string | undefined,
+  ): Promise<ExpiredStockApproval> {
+    return this.db.withBusiness(auth.businessId, async (trx) => {
+      await trx
+        .updateTable('sync_state')
+        .set({ last_seq: sql`last_seq` })
+        .where('business_id', '=', auth.businessId)
+        .execute();
+      await this.requireProduct(trx, productId);
+      const existing = (await this.loadApprovals(trx)).get(batchId);
+      if (existing !== undefined) {
+        if (existing.productId !== productId)
+          throw new ApiException('not_found', 'Batch not found for this product.');
+        return existing;
+      }
+      const snap = await this.snapshot(trx, auth.businessId);
+      const batch = allBatches(snap.state).find(
+        (b) => b.id === batchId && b.productId === productId,
+      );
+      if (batch === undefined)
+        throw new ApiException(
+          'not_found',
+          'Batch not found for this product, or none of it is left.',
+        );
+      if (
+        batch.expiryDate === undefined ||
+        !isExpiredAt(batch, this.clock.now().toISOString(), snap.business.timezone)
+      )
+        throw new ApiException('conflict', 'This batch has not expired, so it needs no approval.');
+      const row = await trx
+        .insertInto('expired_stock_approval')
+        .values({
+          business_id: auth.businessId,
+          product_id: productId,
+          batch_id: batchId,
+          expiry_date: batch.expiryDate,
+          qty_remaining_base: quantityString(batch.qtyRemainingBase),
+          note: note === undefined || note.trim() === '' ? null : note.trim(),
+          approved_by_user_id: auth.userId,
+        })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      await this.audit.record(trx, {
+        businessId: auth.businessId,
+        actorUserId: auth.userId,
+        action: 'stock.expired_allocation_approved',
+        outcome: 'success',
+        metadata: {
+          approvalId: row.id,
+          productId,
+          batchId,
+          expiryDate: batch.expiryDate,
+          qtyRemainingBase: quantityString(batch.qtyRemainingBase),
+        },
+      });
+      await this.reconcileStockConflicts(trx, await this.snapshot(trx, auth.businessId));
+      const saved = (await this.loadApprovals(trx)).get(batchId);
+      if (saved === undefined) throw new ApiException('internal_error');
+      return saved;
+    });
   }
 
   /**
@@ -511,7 +678,11 @@ export class InventoryService {
         .execute();
       if (counts.length === 0) throw new ApiException('not_found', 'Count session not found.');
       const productIds = [...new Set(counts.map((c) => c.product_id ?? ''))];
-      const { ordered, meta, state, late } = await this.replayProducts(trx, productIds);
+      const { ordered, meta, state, late } = await this.replayProducts(
+        trx,
+        auth.businessId,
+        productIds,
+      );
       const lines: CountVarianceLine[] = [];
       for (const e of ordered) {
         if (e.type !== 'count' || e.payload.countSessionId !== sessionId) continue;
@@ -526,6 +697,17 @@ export class InventoryService {
           reportedExpectedBase: quantityString(e.payload.expectedBase),
           varianceBase: quantityString(mv?.deltaBase ?? 0),
           outOfOrder: late.has(e.id),
+          // a loss only (D-005 decision 3): the exact known cost of what was found missing. A
+          // count above expected is not given a value.
+          ...(mv !== undefined && mv.deltaBase < 0
+            ? (() => {
+                const c = allocationCost(state.allocations.get(e.id));
+                return {
+                  lossValueMinor: minorToNumber(c.costMinor),
+                  lossUnvaluedBase: quantityString(c.unknownBase),
+                };
+              })()
+            : {}),
         });
       }
       return lines;
@@ -677,6 +859,9 @@ export class InventoryService {
       if (fresh.length === 0) return res;
 
       const seqOf = new Map<string, bigint>();
+      // one server clock reading for the whole push: the stored receipt time and the backdating
+      // flag below agree exactly (D-064)
+      const receivedAt = this.clock.now();
       await trx
         .insertInto('stock_event')
         .values(
@@ -693,6 +878,7 @@ export class InventoryService {
               product_id: e.productId,
               payload: JSON.stringify(e.payload),
               occurred_at: e.occurredAt,
+              received_at: receivedAt,
               seq: seq.toString(),
               reverses_event_id: e.type === 'sale_void' ? e.payload.saleEventId : null,
             };
@@ -716,7 +902,7 @@ export class InventoryService {
           });
         }
       }
-      await this.flagSuspectEvents(trx, auth.businessId, fresh, products);
+      await this.flagSuspectEvents(trx, auth.businessId, fresh, products, receivedAt);
       await this.flagLateEvents(trx, auth.businessId, fresh, seqOf, products);
       await this.reconcileStockConflicts(trx, await this.snapshot(trx, auth.businessId));
       return res;
@@ -776,8 +962,10 @@ export class InventoryService {
     businessId: string,
     events: ParsedStockEvent[],
     products: Map<string, { name: string }>,
+    receivedAt: Date,
   ): Promise<void> {
-    const horizon = this.clock.now().getTime() + 24 * 3_600_000;
+    const horizon = receivedAt.getTime() + BACKDATE_TOLERANCE_MS;
+    const earliest = receivedAt.getTime() - BACKDATE_TOLERANCE_MS;
     const withUnit = events.filter((e) => unitIdOf(e) !== undefined);
     const units =
       withUnit.length === 0
@@ -795,6 +983,15 @@ export class InventoryService {
           productId: e.productId,
           eventId: e.id,
           message: `A ${e.type.replace('_', ' ')} for ${name} is dated more than a day ahead. The phone's clock may be wrong.`,
+        });
+      } else if (Date.parse(e.occurredAt) < earliest) {
+        // D-064: kept as sent, never rejected. A genuine long offline spell looks the same as a
+        // wrong clock, so this is for review only; an expired batch is still never taken unapproved.
+        await this.addConflict(trx, businessId, {
+          kind: 'clock_suspect',
+          productId: e.productId,
+          eventId: e.id,
+          message: `A ${e.type.replace('_', ' ')} for ${name} is dated more than a day before it reached the server. It was recorded as sent; the phone may have been offline for a long time, or its clock may be wrong.`,
         });
       }
       const unitId = unitIdOf(e);
@@ -951,22 +1148,31 @@ export class InventoryService {
       const unit = p === undefined ? undefined : baseUnit(p.units);
       const short = fromBase(i.shortByBase, unit ?? { factor: 1 });
       await this.addConflict(trx, snap.business.id, {
-        kind: 'negative_stock',
+        kind: i.kind,
         productId: i.productId,
         eventId: i.eventId,
         message:
-          `${p?.name ?? 'Item'} was sold when stock showed none left (short by ${short} ${unit?.name ?? ''}). ` +
-          'Two phones may have sold the last stock, or a delivery was not recorded.',
+          i.kind === 'expired_stock'
+            ? `A sale of ${p?.name ?? 'Item'} could only be covered by expired stock (${short} ${unit?.name ?? ''}) that no manager has approved for sale. ` +
+              (i.backdated === true
+                ? 'The sale is dated more than a day before it reached the server, so it was judged on the day the server received it. '
+                : '') +
+              'The sale was recorded as sent. Approve the expired batch, or record it as spoilage.'
+            : `${p?.name ?? 'Item'} was sold when stock showed none left (short by ${short} ${unit?.name ?? ''}). ` +
+              'Two phones may have sold the last stock, or a delivery was not recorded.',
       });
     }
-    const live = snap.state.issues.map((i) => i.eventId);
-    let stale = trx
-      .updateTable('sync_conflict')
-      .set({ status: 'resolved', resolution: 'adjusted', resolved_at: this.clock.now() })
-      .where('kind', '=', 'negative_stock')
-      .where('status', '=', 'open');
-    if (live.length > 0) stale = stale.where('event_id', 'not in', live);
-    await stale.execute();
+    // a flag clears when replay no longer produces it (a delivery, a count, or an approval)
+    for (const kind of ['negative_stock', 'expired_stock'] as const) {
+      const live = snap.state.issues.filter((i) => i.kind === kind).map((i) => i.eventId);
+      let stale = trx
+        .updateTable('sync_conflict')
+        .set({ status: 'resolved', resolution: 'adjusted', resolved_at: this.clock.now() })
+        .where('kind', '=', kind)
+        .where('status', '=', 'open');
+      if (live.length > 0) stale = stale.where('event_id', 'not in', live);
+      await stale.execute();
+    }
   }
 
   // -------------------------------------------------------------------------------------------
@@ -1496,7 +1702,8 @@ export class InventoryService {
     const awaiting = reviews.filter((r) => r.status === 'awaiting_confirmation');
     if (awaiting.length === 0) return reviews;
     const productIds = [...new Set(awaiting.flatMap((r) => r.lines.map((l) => l.productId)))];
-    const { ordered, state } = await this.replayProducts(trx, productIds);
+    const businessId = awaiting[0]?.businessId ?? '';
+    const { ordered, state } = await this.replayProducts(trx, businessId, productIds);
     const deltas = new Map<string, number>();
     for (const [eventId, mv] of state.movements) deltas.set(eventId, mv.deltaBase);
     const now = this.clock.now();
@@ -1816,154 +2023,40 @@ export class InventoryService {
   // alerts, reports, exports
   // -------------------------------------------------------------------------------------------
 
-  async alerts(auth: AuthContext): Promise<Alert[]> {
-    const snap = await this.db.withBusiness(auth.businessId, (trx) =>
-      this.snapshot(trx, auth.businessId),
-    );
-    const now = this.clock.now();
+  /**
+   * The alert conditions that hold right now, from the replayed stock log (the authoritative
+   * state). Runs inside the caller's transaction so the alerts service can evaluate and store under
+   * one lock. Writes nothing.
+   */
+  async alertConditions(
+    trx: Tx,
+    businessId: string,
+    now: Date = this.clock.now(),
+  ): Promise<{ timezone: string; today: string; conditions: AlertCondition[] }> {
+    const snap = await this.snapshot(trx, businessId);
     const today = localDate(now, snap.business.timezone);
-    const out: Alert[] = [];
+    return {
+      timezone: snap.business.timezone,
+      today,
+      conditions: computeAlertConditions({ products: snap.products, state: snap.state, today }),
+    };
+  }
+
+  /**
+   * Quantities on hand and the catalogue, from the replayed stock log, for the reports (D-067).
+   * Quantities only: no cost or value is computed here. Runs in the caller's transaction.
+   */
+  async stockPositions(trx: Tx, businessId: string): Promise<StockPositions> {
+    const snap = await this.snapshot(trx, businessId);
     const levels = new Map(stockLevels(snap.state).map((l) => [l.productId, l]));
-    const live = snap.products.filter((p) => p.deletedAt === undefined);
-    for (const p of live) {
-      const onHand = levels.get(p.id)?.qtyOnHandBase ?? 0;
-      if (p.reorderLevelBase > 0 && onHand <= p.reorderLevelBase) {
-        out.push({
-          id: `low:${p.id}:${today}`,
-          kind: 'low_stock',
-          productId: p.id,
-          message: `${p.name} is low: ${onHand} ${baseUnit(p.units)?.name ?? ''} left`.trim(),
-          createdAt: now.toISOString(),
-        });
-      }
-    }
-    const byId = new Map(live.map((p) => [p.id, p]));
-    for (const b of allBatches(snap.state)) {
-      const p = byId.get(b.productId);
-      if (b.expiryDate === undefined || b.qtyRemainingBase <= 0 || p === undefined) continue;
-      const d = daysBetween(today, b.expiryDate);
-      if (d > 3) continue;
-      const when = d < 0 ? 'expired' : d === 0 ? 'expires today' : `expire in ${d} d`;
-      out.push({
-        id: `exp:${b.id}:${today}`,
-        kind: 'near_expiry',
-        productId: b.productId,
-        batchId: b.id,
-        message: `${p.name}: ${b.qtyRemainingBase} ${baseUnit(p.units)?.name ?? ''} ${when}`,
-        createdAt: now.toISOString(),
-      });
-    }
-    return out;
-  }
-
-  async report(auth: AuthContext, from: string, to: string): Promise<ReportSummary> {
-    const snap = await this.db.withBusiness(auth.businessId, (trx) =>
-      this.snapshot(trx, auth.businessId),
-    );
-    return this.buildReport(snap, from, to);
-  }
-
-  private buildReport(snap: Snapshot, from: string, to: string): ReportSummary {
-    return buildReport({
-      from,
-      to,
-      currency: snap.business.currency,
-      timeZone: snap.business.timezone,
-      events: snap.events,
+    return {
+      business: snap.business,
       products: snap.products,
+      events: snap.events,
       state: snap.state,
-      now: this.clock.now(),
-    });
-  }
-
-  async csv(auth: AuthContext, kind: CsvExportKind, from: string, to: string): Promise<string> {
-    const snap = await this.db.withBusiness(auth.businessId, (trx) =>
-      this.snapshot(trx, auth.businessId),
-    );
-    const tz = snap.business.timezone;
-    const divisor = 10 ** snap.business.minorExponent;
-    const money = (m?: number) =>
-      m === undefined ? '' : (m / divisor).toFixed(snap.business.minorExponent);
-    const products = new Map(snap.products.map((p) => [p.id, p]));
-    if (kind === 'stock') {
-      const rows: unknown[][] = [
-        [
-          'Product',
-          'Category',
-          'In stock',
-          'Unit',
-          'Reorder level',
-          'Stock value',
-          'Nearest expiry',
-        ],
-      ];
-      const levels = new Map(stockLevels(snap.state).map((l) => [l.productId, l]));
-      for (const p of snap.products) {
-        if (p.deletedAt !== undefined) continue;
-        const l = levels.get(p.id);
-        rows.push([
-          p.name,
-          p.category,
-          l?.qtyOnHandBase ?? 0,
-          baseUnit(p.units)?.name,
-          p.reorderLevelBase,
-          money(l?.valueMinor ?? 0),
-          l?.nearestExpiry ?? '',
-        ]);
-      }
-      return toCsv(rows);
-    }
-    if (kind === 'sales') {
-      const rows: unknown[][] = [
-        ['Date', 'Time', 'Product', 'Quantity', 'Unit', 'Price', 'Total', 'Voided'],
-      ];
-      const time = new Intl.DateTimeFormat('en-GB', {
-        timeZone: tz,
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false,
-      });
-      for (const e of snap.events) {
-        if (e.type !== 'sale') continue;
-        const d = new Date(e.occurredAt);
-        const ld = localDate(d, tz);
-        if (ld < from || ld > to) continue;
-        const p = products.get(e.productId);
-        rows.push([
-          ld,
-          time.format(d),
-          p?.name,
-          e.payload.qty,
-          p?.units.find((u) => u.id === e.payload.unitId)?.name,
-          money(e.payload.unitPriceMinor),
-          money(e.payload.totalMinor),
-          snap.state.voidedSales.has(e.id) ? 'yes' : '',
-        ]);
-      }
-      return toCsv(rows);
-    }
-    const r = this.buildReport(snap, from, to);
-    const rows: unknown[][] = [
-      ['Summary', `${r.from} to ${r.to}`],
-      [],
-      ['Sales', money(r.salesMinor)],
-      ['Number of sales', r.salesCount],
-      ['Cost of goods sold', money(r.costOfSalesMinor)],
-      ['Profit on goods sold', money(r.grossProfitMinor)],
-      ['Profit %', r.marginPct],
-      ['Waste (at cost)', money(r.wasteValueMinor)],
-      ['Stock value (at cost)', money(r.stockValueMinor)],
-      [],
-      ['Top sellers', 'Quantity', 'Unit', 'Sales'],
-      ...r.topSellers.map((t) => [t.name, t.qtyBase, t.baseUnitName, money(t.salesMinor)]),
-      [],
-      ['Waste by reason', 'Times', 'Value'],
-      ...r.wasteByReason.map((w) => [w.reason, w.count, money(w.valueMinor)]),
-      [],
-      ['To reorder', 'In stock', 'Reorder level', 'Unit'],
-      ...r.reorder.map((x) => [x.name, x.onHandBase, x.reorderLevelBase, x.baseUnitName]),
-    ];
-    return toCsv(rows);
+      onHandBase: (productId) => onHand(snap.state.products.get(productId)),
+      nearestExpiry: (productId) => levels.get(productId)?.nearestExpiry,
+    };
   }
 
   async costHistory(
