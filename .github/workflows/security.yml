@@ -1,0 +1,62 @@
+name: Security
+
+# Prompt 9, Group 1. REPORT-ONLY to begin with: both jobs use `continue-on-error`, so a finding is
+# shown in the run but does not fail the pull request. Making either job a required check is a
+# GitHub repository setting and is a separate decision (D-P9-6); this file does not change it.
+# It needs no secrets and writes nothing.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '17 4 * * 1' # Mondays 04:17 UTC, so new advisories are noticed without a code change
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dependency-audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true # report-only (D-P9-6)
+    steps:
+      # actions are pinned to full commit SHAs (the comment names the release)
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - name: Install (lockfile must match)
+        run: pnpm install --frozen-lockfile
+      - name: Audit production dependencies (high and critical)
+        run: pnpm audit --prod --audit-level=high
+      - name: Audit development dependencies (information only, never blocks)
+        if: always()
+        continue-on-error: true
+        run: pnpm audit --dev --audit-level=high
+
+  secret-scan:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true # report-only (D-P9-6)
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0 # the whole history, not just the tip
+          persist-credentials: false
+      - name: Scan the full history with gitleaks (matches are redacted in the output)
+        # The image is pinned by digest, not by a floating tag. To upgrade, change the digest in a
+        # reviewed commit.
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/repo" \
+            zricethezav/gitleaks@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            detect --source /repo --redact --no-banner
