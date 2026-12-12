@@ -185,3 +185,10 @@ Unit 600. Integration 962 in 31 files. Previously existing tests were not edited
 ### 17.5 Unresolved decisions and limitations (unchanged)
 
 D-P9-3, D-P9-6, D-P9-7, D-P9-9 (retention report, BLOCKED), D-P9-10, D-P9-11 (decision IDs; duplicate D-067 not renumbered). D-013 and D-018 remain OPEN. Costing behaviour was not changed. The Monday to Sunday business week is not assumed. `security.yml` has never run on GitHub: **NOT RUN / UNVERIFIED**; no GitHub CI result is claimed for any of this work.
+
+### 17.6 Commits (local only, NOT pushed)
+
+- Commit 1, Prompt 9 Group 1: `e7d5c21f329ddfa1a7fa48d302920ff141d1921b`
+- Commit 2, F-1 fix: `a00f8c502ce50774fc1380dea33f840c21784d7d`
+- Branch `prompt-9/group-1-security`, two commits ahead of `release/main-promotion` (`e2259ec`). Nothing pushed, no PR opened, no GitHub setting changed.
+- The text of this report in commit 1 predates these hashes; adding them left this file modified and uncommitted.
