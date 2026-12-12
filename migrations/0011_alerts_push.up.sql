@@ -1,4 +1,4 @@
--- 0010 alerts and web push (Prompt 7, requirement BE-18, decision D-065, 2026-12-10):
+-- 0011 alerts and web push (Prompt 7, requirement BE-18, decision D-065, 2026-12-10):
 --  * alert: one row per occurrence of a low-stock or near-expiry condition. It is derived from the
 --    stock events (never the other way round) and is never deleted; when the condition clears the
 --    row is only stamped resolved_at, so the history of alerts stays.

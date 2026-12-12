@@ -1,4 +1,4 @@
--- 0011 report index (Prompt 8, D-067). One index, no table, column or data change, and no change to
+-- 0012 report index (Prompt 8, D-067). One index, no table, column or data change, and no change to
 -- any stock event or projection.
 --
 -- The period reports look up, for every sale in the period, whether a sale_void reverses it

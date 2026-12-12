@@ -156,7 +156,7 @@ Stop. Wait for your review. **Prompt 4 has not been started.**
 
 ## Prompt 8 status (2026-12-12): reports, CSV and exact costing (D-067, D-068) — implemented in the working tree, NOT committed, awaiting review
 
-**Delivered.** `GET /reports/sales|movers|waste|weekly`, the kept `GET /reports/summary`, and `GET /reports/export.csv?kind=summary|stock|sales|movers|waste|weekly` (Owner and Manager only), migration `0011_report_indexes`, the `report.exported` audit action, the new `modules/reports`. The old floating-point report code in the inventory module was removed.
+**Delivered.** `GET /reports/sales|movers|waste|weekly`, the kept `GET /reports/summary`, and `GET /reports/export.csv?kind=summary|stock|sales|movers|waste|weekly` (Owner and Manager only), migration `0012_report_indexes` (was 0011 before the 2026-12-12 renumbering), the `report.exported` audit action, the new `modules/reports`. The old floating-point report code in the inventory module was removed.
 
 **D-005 approved and built (D-068).** `GET /reports/stock-value`, `GET /reports/margin`, values in waste, weekly, summary, the count-variance read (losses only) and the CSV kinds `stock-value` and `margin`. Costing is exact (bigint minor units, cumulative half-up rounding per delivery batch); unknown cost is never valued or shown as 0; margin always carries its coverage; a sale recorded before its delivery is costed from it and flagged. The Prompt 6 projection was changed for this (authorised) and its tests pass identically before and after.
 

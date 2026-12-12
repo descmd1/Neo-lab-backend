@@ -1,4 +1,4 @@
--- Reverses 0009_expired_stock_approval. Developer and recovery use only: this DROPS the recorded
+-- Reverses 0010_expired_stock_approval. Developer and recovery use only: this DROPS the recorded
 -- approvals (an audit record), and removes the derived 'expired_stock' flags (the sales they point
 -- at are untouched), exactly as 0008's down removes its derived flags.
 DELETE FROM sync_conflict WHERE kind = 'expired_stock';

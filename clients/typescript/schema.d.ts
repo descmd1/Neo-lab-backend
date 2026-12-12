@@ -127,7 +127,7 @@ export interface paths {
     readonly put?: never;
     /**
      * Exchange a refresh token for a new token pair
-     * @description Refresh tokens are single use and rotate. Presenting one that was already used ends the whole session (treated as theft); the client must sign in again.
+     * @description Refresh tokens are single use and rotate. Presenting one that was already used ends the whole session (treated as theft); the client must sign in again. The response also carries the person’s current user (role read now) and permissions, so a role change made since sign-in applies at the next renewal.
      */
     readonly post: operations['AuthController_refresh'];
     readonly delete?: never;
@@ -821,6 +821,90 @@ export interface paths {
     readonly patch?: never;
     readonly trace?: never;
   };
+  readonly '/stock/counts': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    /**
+     * Counts sent for review
+     * @description Owners and Managers: the business's counts. Attendants: their own only. A count awaiting confirmation carries `stale`, `staleReasons` and each line's `changesSinceCount`, computed now by the server; `staleThresholdHours` is the server's central setting (24 hours).
+     */
+    readonly get: operations['StockController_listCounts'];
+    readonly put?: never;
+    /**
+     * Send a finished count for an Owner or Manager to confirm
+     * @description The counter is the signed-in person: a `countedByUserId` naming anyone else is refused (403 `user_mismatch`), and a `businessId` other than the session's (403 `wrong_business`). Quantities are exact decimal strings (at most 6 decimal places). At most 1,000 lines (counted products) per count. Idempotent by count id: the same count again returns the stored review; the same id with different content is refused (409 `idempotency_conflict`) and the original kept. Stock is not changed.
+     */
+    readonly post: operations['StockController_submitCount'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/stock/counts/{id}': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    /**
+     * One count sent for review
+     * @description Visible to the person who counted it and to Owners and Managers of the business. Anyone else gets 404.
+     */
+    readonly get: operations['StockController_getCount'];
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/stock/counts/{id}/confirm': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * Confirm a count: set stock to what was counted
+     * @description Posts one count event per line (author = the confirmer, `countedByUserId` = the counter, time = when the line was counted) with deterministic ids, so confirming again changes nothing and returns the review. A returned count cannot be confirmed (409). A stale count is refused with 409 `stale_count_unacknowledged` unless `acknowledgeChangesSinceCount` is true.
+     */
+    readonly post: operations['StockController_confirmCount'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/stock/counts/{id}/return': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * Send a count back to the person who made it, with a reason
+     * @description Stock is not changed. A confirmed count cannot be returned (409).
+     */
+    readonly post: operations['StockController_returnCount'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
   readonly '/stock/counts/{sessionId}/variance': {
     readonly parameters: {
       readonly query?: never;
@@ -829,8 +913,8 @@ export interface paths {
       readonly cookie?: never;
     };
     /**
-     * Variance of a stock-count session (Owner and Manager only)
-     * @description For each count in the session: what the server replayed as on hand at that count's replay position (occurredAt, id), the counted quantity and the variance. Quantities are exact decimal strings in base units. `reportedExpectedBase` is what the device said; it is recorded, never used.
+     * Variance of a stock-count session (Owners and Managers)
+     * @description For each count in the session: what the server replayed as on hand at that count's replay position (occurredAt, id), the counted quantity and the variance. Quantities are exact decimal strings in base units. `reportedExpectedBase` is what the device said; it is recorded, never used. Expected stock and variance are not shown to Attendants (403).
      */
     readonly get: operations['StockController_countVariance'];
     readonly put?: never;
@@ -1037,6 +1121,8 @@ export interface components {
         | 'unauthenticated'
         | 'invalid_credentials'
         | 'forbidden'
+        | 'user_mismatch'
+        | 'wrong_business'
         | 'account_deactivated'
         | 'not_found'
         | 'method_not_allowed'
@@ -1044,6 +1130,8 @@ export interface components {
         | 'code_expired'
         | 'code_used'
         | 'conflict'
+        | 'idempotency_conflict'
+        | 'stale_count_unacknowledged'
         | 'immutable_record'
         | 'payload_too_large'
         | 'unsupported_media_type'
@@ -1114,6 +1202,7 @@ export interface components {
         | 'stock.spoilage'
         | 'stock.adjust'
         | 'count.enter'
+        | 'count.request_review'
         | 'count.submit'
         | 'cost.view'
         | 'catalogue.write'
@@ -1151,6 +1240,43 @@ export interface components {
     readonly RefreshDto: {
       /** @description The refresh token from the last sign-in or refresh. */
       readonly refreshToken: string;
+    };
+    readonly RefreshResponseDto: {
+      /** @description Short-lived JWT; send as `Authorization: Bearer <token>`. */
+      readonly accessToken: string;
+      /** Format: date-time */
+      readonly accessTokenExpiresAt: string;
+      /**
+       * Format: uuid
+       * @description Identifies this device. Store it and send it on the next sign-in.
+       */
+      readonly deviceId: string;
+      /** @description What the current role may do (same list as GET /me). */
+      readonly permissions: readonly (
+        | 'sale.record'
+        | 'stock.in'
+        | 'stock.spoilage'
+        | 'stock.adjust'
+        | 'count.enter'
+        | 'count.request_review'
+        | 'count.submit'
+        | 'cost.view'
+        | 'catalogue.write'
+        | 'record.archive'
+        | 'report.view'
+        | 'data.export'
+        | 'staff.manage_attendants'
+        | 'staff.manage_managers'
+        | 'business.settings'
+      )[];
+      /** @description Single-use. Exchange it at POST /auth/refresh for a new pair; using it twice ends the session. */
+      readonly refreshToken: string;
+      /** Format: date-time */
+      readonly refreshTokenExpiresAt: string;
+      /** @enum {string} */
+      readonly tokenType: 'Bearer';
+      /** @description Who the person is now (role read at refresh). */
+      readonly user: components['schemas']['SessionUserDto'];
     };
     readonly RegisterDto: {
       /** @example Mama Put Foods */
@@ -1254,23 +1380,6 @@ export interface components {
       readonly role: 'owner' | 'manager' | 'attendant';
       /** @enum {string} */
       readonly status: 'active' | 'deactivated';
-    };
-    readonly TokensDto: {
-      /** @description Short-lived JWT; send as `Authorization: Bearer <token>`. */
-      readonly accessToken: string;
-      /** Format: date-time */
-      readonly accessTokenExpiresAt: string;
-      /**
-       * Format: uuid
-       * @description Identifies this device. Store it and send it on the next sign-in.
-       */
-      readonly deviceId: string;
-      /** @description Single-use. Exchange it at POST /auth/refresh for a new pair; using it twice ends the session. */
-      readonly refreshToken: string;
-      /** Format: date-time */
-      readonly refreshTokenExpiresAt: string;
-      /** @enum {string} */
-      readonly tokenType: 'Bearer';
     };
     readonly UpdateStaffDto: {
       /** @example Amaka Obi */
@@ -1622,7 +1731,7 @@ export interface operations {
           readonly [name: string]: unknown;
         };
         content: {
-          readonly 'application/json': components['schemas']['TokensDto'];
+          readonly 'application/json': components['schemas']['RefreshResponseDto'];
         };
       };
       /** @description The request was not valid (see `code` and `details`). */
@@ -3961,6 +4070,312 @@ export interface operations {
       };
     };
   };
+  readonly StockController_listCounts: {
+    readonly parameters: {
+      readonly query?: {
+        readonly status?: 'awaiting_confirmation' | 'confirmed' | 'returned';
+      };
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      /** @description CountReview[] */
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly StockController_submitCount: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: {
+        /** @description Client-generated id of this change. Sending it again does nothing. */
+        readonly 'Idempotency-Key'?: string;
+      };
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': {
+          readonly [key: string]: unknown;
+        };
+      };
+    };
+    readonly responses: {
+      /** @description CountReview */
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /**
+       * @description Not allowed.
+       *
+       *     Signed in, but the role does not allow this.
+       */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Conflicts with existing data. */
+      readonly 409: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Refers to something that does not exist, or breaks a rule. */
+      readonly 422: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly StockController_getCount: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path: {
+        readonly id: string;
+      };
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      /** @description CountReview */
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not found (also returned for records that belong to another business). */
+      readonly 404: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly StockController_confirmCount: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: {
+        /** @description Client-generated id of this change. Sending it again does nothing. */
+        readonly 'Idempotency-Key'?: string;
+      };
+      readonly path: {
+        readonly id: string;
+      };
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': {
+          readonly [key: string]: unknown;
+        };
+      };
+    };
+    readonly responses: {
+      /** @description CountReview */
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Signed in, but the role does not allow this. */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not found (also returned for records that belong to another business). */
+      readonly 404: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Conflicts with existing data. */
+      readonly 409: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly StockController_returnCount: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path: {
+        readonly id: string;
+      };
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': {
+          readonly [key: string]: unknown;
+        };
+      };
+    };
+    readonly responses: {
+      /** @description CountReview */
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Signed in, but the role does not allow this. */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not found (also returned for records that belong to another business). */
+      readonly 404: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Conflicts with existing data. */
+      readonly 409: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
   readonly StockController_countVariance: {
     readonly parameters: {
       readonly query?: never;
@@ -3997,7 +4412,11 @@ export interface operations {
           readonly 'application/json': components['schemas']['ErrorResponseDto'];
         };
       };
-      /** @description Signed in, but the role does not allow this. */
+      /**
+       * @description Not allowed.
+       *
+       *     Signed in, but the role does not allow this.
+       */
       readonly 403: {
         headers: {
           readonly [name: string]: unknown;

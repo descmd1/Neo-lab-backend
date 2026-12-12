@@ -308,7 +308,7 @@ describe('batch relationships and money', () => {
       numeric_scale: number | null;
     }>(
       `SELECT column_name, data_type, numeric_precision, numeric_scale FROM information_schema.columns
-       WHERE table_schema = 'public' AND (column_name LIKE '%\\_minor' OR column_name IN ('received_qty','counted_qty','factor','reorder_level'))
+       WHERE table_schema = 'public' AND (column_name LIKE '%\\_minor' OR column_name IN ('received_qty','counted_qty','counted_base','expected_base','factor','reorder_level'))
        ORDER BY table_name, column_name`,
     );
     const money = r.rows.filter((x) => x.column_name.endsWith('_minor'));
@@ -318,7 +318,9 @@ describe('batch relationships and money', () => {
     ]);
     expect(money.every((x) => x.data_type === 'bigint')).toBe(true);
     const qty = r.rows.filter((x) => !x.column_name.endsWith('_minor'));
-    expect(qty).toHaveLength(4);
+    // count_line.counted_qty, unit.factor, product.reorder_level, batch.received_qty, and the three
+    // count_review_line quantities (0009, DEF-028)
+    expect(qty).toHaveLength(7);
     expect(
       qty.every(
         (x) => x.data_type === 'numeric' && x.numeric_precision === 20 && x.numeric_scale === 6,

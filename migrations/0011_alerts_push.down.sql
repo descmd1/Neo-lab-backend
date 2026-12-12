@@ -1,4 +1,4 @@
--- Reverses 0010_alerts_push. Developer and recovery use only: this DROPS alert history, push
+-- Reverses 0011_alerts_push. Developer and recovery use only: this DROPS alert history, push
 -- subscriptions, the push deduplication record and the delivery attempt history.
 DROP FUNCTION alerts_list_businesses();
 DROP TABLE push_delivery_attempt;

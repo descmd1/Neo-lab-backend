@@ -229,9 +229,9 @@ export async function grantRuntimeRole(client: ClientBase, role: string): Promis
     ['schema_migrations', 'INSERT, UPDATE, DELETE, TRUNCATE'],
     ['currency', 'INSERT, UPDATE, DELETE, TRUNCATE'],
     ['stock_event', 'UPDATE, DELETE, TRUNCATE'],
-    // expired stock approvals (0009): written once by the approval route, never changed or deleted
+    // expired stock approvals (0010): written once by the approval route, never changed or deleted
     ['expired_stock_approval', 'UPDATE, DELETE, TRUNCATE'],
-    // alerts and push (0010): alert history and the delivery record are never deleted; the
+    // alerts and push (0011): alert history and the delivery record are never deleted; the
     // delivery attempt history is also never changed
     ['alert', 'DELETE, TRUNCATE'],
     ['alert_user_state', 'DELETE, TRUNCATE'],
@@ -251,6 +251,10 @@ export async function grantRuntimeRole(client: ClientBase, role: string): Promis
     // operator identity (0006): accounts and two-person requests are never reachable from the application
     ['operator_account', 'ALL'],
     ['operator_request', 'ALL'],
+    // count review (0009, DEF-028): a review is only ever decided (one UPDATE), never deleted; its
+    // lines are written once and never changed
+    ['count_review', 'DELETE, TRUNCATE'],
+    ['count_review_line', 'UPDATE, DELETE, TRUNCATE'],
   ];
   for (const [table, privileges] of revokes) {
     // stock_event does not exist yet when only the earliest migrations are applied

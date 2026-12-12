@@ -88,7 +88,7 @@ Another contributor's commit `a388ba4` ("sync API for the PWA") arrived through 
 
 ### Database changes
 
-**Prompt 6 itself (`885353b`) added none. The 2026-12-07 corrections add `0009_expired_stock_approval`** (table `expired_stock_approval`, the `expired_stock` conflict kind, append-only guard, forced RLS). Migrations up to `885353b`: `0001_tenancy_identity`, `0002_catalogue_inventory`, `0003_identity_access`, `0004_operator_access`, `0005_sync_api`, `0006_operator_identity`, `0007_unit_immutability`, `0008_sync_changes`. The `count_session` and `count_line` tables and the `count_started`, `count_line`, `count_submitted` event types exist from migration 0002 but are **unused**: the PWA sends one `count` event per product.
+**Prompt 6 itself (`885353b`) added none. The 2026-12-07 corrections add `0009_expired_stock_approval` (renumbered `0010_expired_stock_approval` on 2026-12-12 when main's `0009_count_review` was merged)** (table `expired_stock_approval`, the `expired_stock` conflict kind, append-only guard, forced RLS). Migrations up to `885353b`: `0001_tenancy_identity`, `0002_catalogue_inventory`, `0003_identity_access`, `0004_operator_access`, `0005_sync_api`, `0006_operator_identity`, `0007_unit_immutability`, `0008_sync_changes`. The `count_session` and `count_line` tables and the `count_started`, `count_line`, `count_submitted` event types exist from migration 0002 but are **unused**: the PWA sends one `count` event per product.
 
 ---
 

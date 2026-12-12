@@ -844,7 +844,7 @@ describe('E. physical counts and variance at the replay position', () => {
     }
     const denied = await req('GET', '/stock/counts/perm/variance', s.attendant);
     expect(denied.statusCode).toBe(403);
-    expect(denied.body).not.toMatch(/varianceBase|expectedBase/);
+    expect(denied.body).not.toMatch(/expectedBase|varianceBase|Minor/);
     // movements: management sees everything, the attendant a restricted operational view
     const full = await moves(s.manager, p);
     expect(full.map((m) => m.type)).toEqual(['stock_in', 'sale', 'count']);

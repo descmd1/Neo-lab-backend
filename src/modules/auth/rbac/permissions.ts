@@ -16,6 +16,8 @@ export const PERMISSIONS = [
   'stock.spoilage',
   'stock.adjust',
   'count.enter',
+  // DEF-028 (D-067, amends D-012): send your own finished count for an Owner or Manager to confirm
+  'count.request_review',
   'count.submit',
   'cost.view',
   'catalogue.write',
@@ -29,7 +31,12 @@ export const PERMISSIONS = [
 
 export type Permission = (typeof PERMISSIONS)[number];
 
-const ATTENDANT: readonly Permission[] = ['sale.record', 'stock.spoilage', 'count.enter'];
+const ATTENDANT: readonly Permission[] = [
+  'sale.record',
+  'stock.spoilage',
+  'count.enter',
+  'count.request_review',
+];
 const OWNER_ONLY: readonly Permission[] = ['staff.manage_managers'];
 
 const BY_ROLE: Record<Role, ReadonlySet<Permission>> = {

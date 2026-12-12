@@ -84,7 +84,7 @@ export class Database implements OnApplicationShutdown {
   /**
    * Every business id, for the scheduled worker (and nothing else). Like resolveLogin this is a
    * deliberate, narrow exception: the SECURITY DEFINER function alerts_list_businesses (migration
-   * 0010) returns ids only. All work on a business then runs through withBusiness.
+   * 0011) returns ids only. All work on a business then runs through withBusiness.
    */
   async listBusinessIds(): Promise<string[]> {
     const res = await sql<{

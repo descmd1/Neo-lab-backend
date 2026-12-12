@@ -132,8 +132,8 @@ describe('report query plans', () => {
         }
       };
 
-      const none = await run('without the 0011 index', ['stock_event_reverses_idx']);
-      const withIdx = await run('with the 0011 index', []);
+      const none = await run('without the 0012 index', ['stock_event_reverses_idx']);
+      const withIdx = await run('with the 0012 index', []);
       // without it the void lookup scans the whole table; with it, an index probe per sale
       expect(none).toMatch(/Seq Scan on stock_event v/);
       expect(withIdx).toMatch(/stock_event_reverses_idx/);

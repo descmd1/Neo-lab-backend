@@ -1,4 +1,4 @@
--- 0009 expired stock approval (Prompt 6 correction, decision D-063, 2026-12-07):
+-- 0010 expired stock approval (Prompt 6 correction, decision D-063, 2026-12-07):
 --  * a sale may only be allocated from an expired batch after an Owner or Manager has approved that
 --    batch. The approval is a row here, written by the authenticated approval route; it is never
 --    part of a stock event, so a device cannot supply it. The batch's expiry date is copied, not
