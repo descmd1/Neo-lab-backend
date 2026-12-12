@@ -1,5 +1,6 @@
 import { Global, Module, type DynamicModule } from '@nestjs/common';
 import { AlertsModule } from './modules/alerts/alerts.module.js';
+import { ReportsModule } from './modules/reports/reports.module.js';
 import { DisabledPush, PUSH_PORT, type PushPort } from './modules/alerts/push/push.port.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { CatalogueModule } from './modules/catalogue/catalogue.module.js';
@@ -52,6 +53,7 @@ export class AppModule {
         InventoryModule,
         CatalogueModule,
         AlertsModule,
+        ReportsModule,
       ],
     };
   }

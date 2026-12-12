@@ -241,14 +241,6 @@ export const conflictResolutionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('void') }),
 ]);
 
-export const reportQuerySchema = z
-  .object({ from: isoDate, to: isoDate })
-  .refine((q) => q.from <= q.to, 'from must not be after to');
-
-export const csvQuerySchema = z
-  .object({ kind: z.enum(['summary', 'stock', 'sales']), from: isoDate, to: isoDate })
-  .refine((q) => q.from <= q.to, 'from must not be after to');
-
 export const costHistoryQuerySchema = z.object({
   productId: uuid.optional(),
   supplierId: uuid.optional(),

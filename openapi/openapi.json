@@ -3069,6 +3069,7 @@
     },
     "/reports/export.csv": {
       "get": {
+        "description": "UTF-8 with a byte-order mark; text cells that could start a spreadsheet formula get a leading apostrophe. kind=stock and kind=stock-value need no dates; kind=weekly takes weekOf; the others take from and to (at most 366 days). The sales export is streamed. Money figures are exact (integer minor units, cumulative half-up rounding per delivery batch, D-005) and cover only what has a recorded cost: see the coverage fields. Owner and Manager only.",
         "operationId": "ReportsController_exportCsv",
         "parameters": [],
         "responses": {
@@ -3111,7 +3112,201 @@
             "bearer": []
           }
         ],
-        "summary": "CSV export: summary, stock or sales",
+        "summary": "CSV export: summary, stock, stock-value, sales, movers, waste, margin or weekly",
+        "tags": [
+          "reports"
+        ]
+      }
+    },
+    "/reports/margin": {
+      "get": {
+        "description": "from and to are local calendar days (YYYY-MM-DD) in the business time zone, both included; at most 366 days. Gross margin = revenue minus cost of goods sold, over the sales whose every draw has a known cost. Sales with any unknown cost are reported separately with their revenue and are never inside the margin. The response always carries coverageBps (share of sales value costed) and `complete`. A sale recorded before the delivery that covers it is costed from that delivery. Money figures are exact (integer minor units, cumulative half-up rounding per delivery batch, D-005) and cover only what has a recorded cost: see the coverage fields. Owner and Manager only.",
+        "operationId": "ReportsController_margin",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "MarginReport"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Signed in, but the role does not allow this."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Gross margin with its cost coverage",
+        "tags": [
+          "reports"
+        ]
+      }
+    },
+    "/reports/movers": {
+      "get": {
+        "description": "from and to are local calendar days (YYYY-MM-DD) in the business time zone, both included; at most 366 days. Ranked by sales value in the range (quantities of different products are in different units). Ties break by quantity, then name, then id. Slow movers are products that hold stock now, fewest sales first; products with no sales lead. Money figures are exact (integer minor units, cumulative half-up rounding per delivery batch, D-005) and cover only what has a recorded cost: see the coverage fields. Owner and Manager only.",
+        "operationId": "ReportsController_movers",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "MoversReport"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Signed in, but the role does not allow this."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Top sellers and slow movers for a date range",
+        "tags": [
+          "reports"
+        ]
+      }
+    },
+    "/reports/sales": {
+      "get": {
+        "description": "from and to are local calendar days (YYYY-MM-DD) in the business time zone, both included; at most 366 days. Sum of the recorded sale totals dated in the range by the sale's own time, in the business time zone; sales that were voided are left out of the totals and counted separately, so the report reconciles with the sale records. Money figures are exact (integer minor units, cumulative half-up rounding per delivery batch, D-005) and cover only what has a recorded cost: see the coverage fields. Owner and Manager only.",
+        "operationId": "ReportsController_sales",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "SalesReport"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Signed in, but the role does not allow this."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Sales totals for a date range",
+        "tags": [
+          "reports"
+        ]
+      }
+    },
+    "/reports/stock-value": {
+      "get": {
+        "description": "Per product, the exact cost still held in batches that have a recorded cost. Stock with no recorded cost (delivered without a cost, or found) is shown as a quantity, never as a value; stock sold beyond recorded stock is shown as short. `complete` is true only when nothing is unvalued or short. Money figures are exact (integer minor units, cumulative half-up rounding per delivery batch, D-005) and cover only what has a recorded cost: see the coverage fields. Owner and Manager only.",
+        "operationId": "ReportsController_stockValue",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "StockValueReport"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Signed in, but the role does not allow this."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Value of stock on hand",
         "tags": [
           "reports"
         ]
@@ -3119,6 +3314,7 @@
     },
     "/reports/summary": {
       "get": {
+        "description": "from and to are local calendar days (YYYY-MM-DD) in the business time zone, both included; at most 366 days. Money figures are exact (integer minor units, cumulative half-up rounding per delivery batch, D-005) and cover only what has a recorded cost: see the coverage fields. Owner and Manager only.",
         "operationId": "ReportsController_summary",
         "parameters": [],
         "responses": {
@@ -3161,7 +3357,109 @@
             "bearer": []
           }
         ],
-        "summary": "Sales, profit, waste and stock figures for a date range",
+        "summary": "Sales, movers, waste and reorder figures for a date range",
+        "tags": [
+          "reports"
+        ]
+      }
+    },
+    "/reports/waste": {
+      "get": {
+        "description": "from and to are local calendar days (YYYY-MM-DD) in the business time zone, both included; at most 366 days. Quantities by recorded reason, from spoilage records and from negative stock adjustments. Money figures are exact (integer minor units, cumulative half-up rounding per delivery batch, D-005) and cover only what has a recorded cost: see the coverage fields. Owner and Manager only.",
+        "operationId": "ReportsController_waste",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "WasteReport"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Signed in, but the role does not allow this."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Waste by recorded reason for a date range",
+        "tags": [
+          "reports"
+        ]
+      }
+    },
+    "/reports/weekly": {
+      "get": {
+        "description": "The business week is Monday to Sunday in local days of the business time zone. `weekOf` is any local date in the week wanted; without it the last completed week is used. Reorder items are the position at generation time. Money figures are exact (integer minor units, cumulative half-up rounding per delivery batch, D-005) and cover only what has a recorded cost: see the coverage fields. Owner and Manager only.",
+        "operationId": "ReportsController_weekly",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "WeeklySummary"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Signed in, but the role does not allow this."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Weekly business summary",
         "tags": [
           "reports"
         ]

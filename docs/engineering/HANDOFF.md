@@ -153,3 +153,15 @@ Tests added or changed: `test/unit/operator-keys.test.ts` (9), `test/integration
 ## Exact next step
 
 Stop. Wait for your review. **Prompt 4 has not been started.**
+
+## Prompt 8 status (2026-12-12): reports, CSV and exact costing (D-067, D-068) — implemented in the working tree, NOT committed, awaiting review
+
+**Delivered.** `GET /reports/sales|movers|waste|weekly`, the kept `GET /reports/summary`, and `GET /reports/export.csv?kind=summary|stock|sales|movers|waste|weekly` (Owner and Manager only), migration `0011_report_indexes`, the `report.exported` audit action, the new `modules/reports`. The old floating-point report code in the inventory module was removed.
+
+**D-005 approved and built (D-068).** `GET /reports/stock-value`, `GET /reports/margin`, values in waste, weekly, summary, the count-variance read (losses only) and the CSV kinds `stock-value` and `margin`. Costing is exact (bigint minor units, cumulative half-up rounding per delivery batch); unknown cost is never valued or shown as 0; margin always carries its coverage; a sale recorded before its delivery is costed from it and flagged. The Prompt 6 projection was changed for this (authorised) and its tests pass identically before and after.
+
+**PWA owner.** `GET /reports/summary` has no `costOfSalesMinor`, `grossProfitMinor`, `marginPct`, `wasteValueMinor`, `stockValueMinor`: use `margin` (always show `coverageBps` and say "on costed sales" when `complete` is false), `stockValue` (`complete` false means some stock has no cost) and `wasteByReason[].valueMinor`. `valueMinor` in `GET /stock` is now exact and covers known-cost batches only. `costPerBaseMinor` is informational: never multiply it. Movement allocations have `costMinor` and `costedFromLaterDelivery` for Owner and Manager. Quantities in the new reports are decimal strings. Week is Monday-Sunday in the business time zone (assumption). `reorder` now uses "strictly below" like the alerts.
+
+**Known limits.** Reports that need stock on hand or cost (movers slow list, weekly, summary, margin, stock value, waste, stock CSV) replay the whole history: 8.4 s at 300 000 events in an extreme test shop (6.3 s before exact costing). See D-068 item 9 for the costing limits. Sales dates use the device `occurred_at`. Carried forward unchanged: D-013, D-018 open; D-014 Proposed; D-017 Assumed; Prompt 7 push provider unconfigured and the worker not deployed; Prompt 6 and 7 limitations.
+
+**Git.** Work is on `staging`, uncommitted. You said the workflow now pushes approved work directly to `origin/main`; **nothing was pushed or changed**, and the pre-push inspection (divergence, CI triggers, required checks, branch protection, deploy workflows) is still to do.

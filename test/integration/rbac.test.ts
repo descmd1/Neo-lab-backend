@@ -164,6 +164,12 @@ const EXPECTED_ACCESS: Record<string, AccessRequirement> = {
   'POST /push/subscriptions': { kind: 'authenticated' },
   'DELETE /push/subscriptions/:id': { kind: 'authenticated' },
   'GET /reports/summary': { kind: 'permission', permission: 'report.view' },
+  'GET /reports/sales': { kind: 'permission', permission: 'report.view' },
+  'GET /reports/margin': { kind: 'permission', permission: 'report.view' },
+  'GET /reports/stock-value': { kind: 'permission', permission: 'report.view' },
+  'GET /reports/movers': { kind: 'permission', permission: 'report.view' },
+  'GET /reports/waste': { kind: 'permission', permission: 'report.view' },
+  'GET /reports/weekly': { kind: 'permission', permission: 'report.view' },
   'GET /reports/export.csv': { kind: 'permission', permission: 'data.export' },
 };
 
@@ -222,6 +228,12 @@ const REQUESTS: Record<string, { url: string; body?: unknown }> = {
   'POST /push/subscriptions': { url: '/push/subscriptions', body: {} },
   'DELETE /push/subscriptions/:id': { url: `/push/subscriptions/${sampleId}` },
   'GET /reports/summary': { url: '/reports/summary?from=2026-12-01&to=2026-12-06' },
+  'GET /reports/sales': { url: '/reports/sales?from=2026-12-01&to=2026-12-06' },
+  'GET /reports/margin': { url: '/reports/margin?from=2026-12-01&to=2026-12-06' },
+  'GET /reports/stock-value': { url: '/reports/stock-value' },
+  'GET /reports/movers': { url: '/reports/movers?from=2026-12-01&to=2026-12-06' },
+  'GET /reports/waste': { url: '/reports/waste?from=2026-12-01&to=2026-12-06' },
+  'GET /reports/weekly': { url: '/reports/weekly' },
   'GET /reports/export.csv': {
     url: '/reports/export.csv?kind=stock&from=2026-12-01&to=2026-12-06',
   },

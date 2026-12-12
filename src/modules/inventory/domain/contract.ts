@@ -56,6 +56,7 @@ export interface Batch {
   expiryDate?: ISODate;
   qtyReceivedBase: number;
   qtyRemainingBase: number;
+  /** informational only (D-005): a float per base unit, never used for a total */
   costPerBaseMinor?: number;
   supplierId?: string;
 }
@@ -99,7 +100,12 @@ export interface StockMovement {
   allocations?: {
     batchId: string | null;
     qtyBase: string;
+    /** informational only (D-005): a float per base unit, never used for a total */
     costPerBaseMinor?: number;
+    /** exact cost of this draw in minor units (cost.view only); absent when the cost is not known */
+    costMinor?: number;
+    /** this removal ran past recorded stock and was costed from a delivery recorded later (D-005) */
+    costedFromLaterDelivery?: true;
     /** present when a sale used an expired batch that a Manager or Owner approved (D-063) */
     expiredApproval?: ExpiredStockApproval;
   }[];
@@ -129,6 +135,10 @@ export interface CountVarianceLine {
   expectedBase: string;
   reportedExpectedBase: string;
   varianceBase: string;
+  /** negative variance only: exact known cost of the missing quantity, minor units (cost.view) */
+  lossValueMinor?: number;
+  /** negative variance only: the part of the missing quantity with no known cost */
+  lossUnvaluedBase?: string;
   outOfOrder: boolean;
 }
 
@@ -314,44 +324,9 @@ export interface Alert {
   status: AlertStatus;
 }
 
-export interface ProductFigure {
-  productId: string;
-  name: string;
-  qtyBase: number;
-  baseUnitName: string;
-  salesMinor: number;
-}
-
-export interface ReportSummary {
-  from: ISODate;
-  to: ISODate;
-  currency: string;
-  salesMinor: number;
-  salesCount: number;
-  costOfSalesMinor?: number;
-  grossProfitMinor?: number;
-  marginPct?: number;
-  wasteValueMinor?: number;
-  stockValueMinor?: number;
-  daily: { date: ISODate; salesMinor: number }[];
-  topSellers: ProductFigure[];
-  slowMovers: ProductFigure[];
-  wasteByReason: { reason: SpoilageReason; valueMinor: number; count: number }[];
-  reorder: {
-    productId: string;
-    name: string;
-    onHandBase: number;
-    reorderLevelBase: number;
-    baseUnitName: string;
-  }[];
-  generatedAt: ISODateTime;
-}
-
 export interface CostHistoryPoint {
   productId: string;
   supplierId?: string;
   date: ISODateTime;
   costPerBaseMinor: number;
 }
-
-export type CsvExportKind = 'summary' | 'stock' | 'sales';

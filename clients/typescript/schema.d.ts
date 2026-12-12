@@ -496,8 +496,91 @@ export interface paths {
       readonly path?: never;
       readonly cookie?: never;
     };
-    /** CSV export: summary, stock or sales */
+    /**
+     * CSV export: summary, stock, stock-value, sales, movers, waste, margin or weekly
+     * @description UTF-8 with a byte-order mark; text cells that could start a spreadsheet formula get a leading apostrophe. kind=stock and kind=stock-value need no dates; kind=weekly takes weekOf; the others take from and to (at most 366 days). The sales export is streamed. Money figures are exact (integer minor units, cumulative half-up rounding per delivery batch, D-005) and cover only what has a recorded cost: see the coverage fields. Owner and Manager only.
+     */
     readonly get: operations['ReportsController_exportCsv'];
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/reports/margin': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    /**
+     * Gross margin with its cost coverage
+     * @description from and to are local calendar days (YYYY-MM-DD) in the business time zone, both included; at most 366 days. Gross margin = revenue minus cost of goods sold, over the sales whose every draw has a known cost. Sales with any unknown cost are reported separately with their revenue and are never inside the margin. The response always carries coverageBps (share of sales value costed) and `complete`. A sale recorded before the delivery that covers it is costed from that delivery. Money figures are exact (integer minor units, cumulative half-up rounding per delivery batch, D-005) and cover only what has a recorded cost: see the coverage fields. Owner and Manager only.
+     */
+    readonly get: operations['ReportsController_margin'];
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/reports/movers': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    /**
+     * Top sellers and slow movers for a date range
+     * @description from and to are local calendar days (YYYY-MM-DD) in the business time zone, both included; at most 366 days. Ranked by sales value in the range (quantities of different products are in different units). Ties break by quantity, then name, then id. Slow movers are products that hold stock now, fewest sales first; products with no sales lead. Money figures are exact (integer minor units, cumulative half-up rounding per delivery batch, D-005) and cover only what has a recorded cost: see the coverage fields. Owner and Manager only.
+     */
+    readonly get: operations['ReportsController_movers'];
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/reports/sales': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    /**
+     * Sales totals for a date range
+     * @description from and to are local calendar days (YYYY-MM-DD) in the business time zone, both included; at most 366 days. Sum of the recorded sale totals dated in the range by the sale's own time, in the business time zone; sales that were voided are left out of the totals and counted separately, so the report reconciles with the sale records. Money figures are exact (integer minor units, cumulative half-up rounding per delivery batch, D-005) and cover only what has a recorded cost: see the coverage fields. Owner and Manager only.
+     */
+    readonly get: operations['ReportsController_sales'];
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/reports/stock-value': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    /**
+     * Value of stock on hand
+     * @description Per product, the exact cost still held in batches that have a recorded cost. Stock with no recorded cost (delivered without a cost, or found) is shown as a quantity, never as a value; stock sold beyond recorded stock is shown as short. `complete` is true only when nothing is unvalued or short. Money figures are exact (integer minor units, cumulative half-up rounding per delivery batch, D-005) and cover only what has a recorded cost: see the coverage fields. Owner and Manager only.
+     */
+    readonly get: operations['ReportsController_stockValue'];
     readonly put?: never;
     readonly post?: never;
     readonly delete?: never;
@@ -513,8 +596,51 @@ export interface paths {
       readonly path?: never;
       readonly cookie?: never;
     };
-    /** Sales, profit, waste and stock figures for a date range */
+    /**
+     * Sales, movers, waste and reorder figures for a date range
+     * @description from and to are local calendar days (YYYY-MM-DD) in the business time zone, both included; at most 366 days. Money figures are exact (integer minor units, cumulative half-up rounding per delivery batch, D-005) and cover only what has a recorded cost: see the coverage fields. Owner and Manager only.
+     */
     readonly get: operations['ReportsController_summary'];
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/reports/waste': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    /**
+     * Waste by recorded reason for a date range
+     * @description from and to are local calendar days (YYYY-MM-DD) in the business time zone, both included; at most 366 days. Quantities by recorded reason, from spoilage records and from negative stock adjustments. Money figures are exact (integer minor units, cumulative half-up rounding per delivery batch, D-005) and cover only what has a recorded cost: see the coverage fields. Owner and Manager only.
+     */
+    readonly get: operations['ReportsController_waste'];
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/reports/weekly': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    /**
+     * Weekly business summary
+     * @description The business week is Monday to Sunday in local days of the business time zone. `weekOf` is any local date in the week wanted; without it the last completed week is used. Reorder items are the position at generation time. Money figures are exact (integer minor units, cumulative half-up rounding per delivery batch, D-005) and cover only what has a recorded cost: see the coverage fields. Owner and Manager only.
+     */
+    readonly get: operations['ReportsController_weekly'];
     readonly put?: never;
     readonly post?: never;
     readonly delete?: never;
@@ -3013,6 +3139,177 @@ export interface operations {
       };
     };
   };
+  readonly ReportsController_margin: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      /** @description MarginReport */
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Signed in, but the role does not allow this. */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly ReportsController_movers: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      /** @description MoversReport */
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Signed in, but the role does not allow this. */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly ReportsController_sales: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      /** @description SalesReport */
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Signed in, but the role does not allow this. */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly ReportsController_stockValue: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      /** @description StockValueReport */
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Signed in, but the role does not allow this. */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
   readonly ReportsController_summary: {
     readonly parameters: {
       readonly query?: never;
@@ -3023,6 +3320,96 @@ export interface operations {
     readonly requestBody?: never;
     readonly responses: {
       /** @description ReportSummary */
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Signed in, but the role does not allow this. */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly ReportsController_waste: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      /** @description WasteReport */
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Signed in, but the role does not allow this. */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly ReportsController_weekly: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      /** @description WeeklySummary */
       readonly 200: {
         headers: {
           readonly [name: string]: unknown;

@@ -1,5 +1,15 @@
 import type { Batch, StockEvent, StockLevel, Unit } from './contract.js';
 import { localDate } from './dates.js';
+import {
+  deliveryTotalMinor,
+  drawCost,
+  minorToNumber,
+  newBatchCost,
+  remainingCost,
+  toMicro,
+  undrawCost,
+  type BatchCost,
+} from './money.js';
 
 /**
  * Event projection with FEFO (first-expiry-first-out): a 1:1 port of the PWA's
@@ -24,10 +34,36 @@ export function fromBase(qtyBase: number, unit: Pick<Unit, 'factor'>): number {
   return round6(qtyBase / unit.factor);
 }
 
+/** Part of an unbatched removal that a later delivery covered, with the exact cost it took (D-005). */
+export interface Cover {
+  batchId: string;
+  qtyBase: number;
+  micro: bigint;
+  costMinor: bigint | null;
+}
+
 export interface Allocation {
   batchId: string | null;
   qtyBase: number;
+  /**
+   * INFORMATIONAL ONLY (D-005, approved 2026-12-12): a float cost per base unit kept so existing
+   * API responses do not change. No total, value or margin is ever computed from it.
+   */
   costPerBaseMinor?: number;
+  /**
+   * The exact cost of this draw in minor units, from cumulative rounding of its batch (money.ts);
+   * null when it is not known: the batch has no recorded cost, the stock was found rather than
+   * delivered, or the sale ran past recorded stock and no later delivery covered it.
+   */
+  costMinor: bigint | null;
+  /** unbatched removals only: later deliveries that covered it, oldest first (D-005 decision 2) */
+  covers?: Cover[];
+  /** unbatched removal, whole quantity still waiting for a delivery to cover it */
+  pending?: true;
+  /** costed from a later delivery: the sale was recorded before the delivery that covers it */
+  costedFromLaterDelivery?: true;
+  /** never costable: part of it was covered by stock with no cost, or by a count or adjustment */
+  costUnknown?: true;
   /** a sale took this from an expired batch because a Manager or Owner approved the batch (D-063) */
   viaExpiredApproval?: true;
 }
@@ -45,6 +81,10 @@ export interface ProjectionOptions {
 export interface ProductState {
   batches: Batch[];
   looseQtyBase: number;
+  /** unbatched removals that ran past recorded stock and are not covered yet, oldest first */
+  oversold: Allocation[];
+  /** index of the first entry of `oversold` that can still be pending (a queue without O(n) shifts) */
+  oversoldHead: number;
   lastCostPerBaseMinor?: number;
 }
 
@@ -72,6 +112,8 @@ export interface ProjectionState {
   products: Map<string, ProductState>;
   allocations: Map<string, Allocation[]>;
   voidedSales: Set<string>;
+  /** exact cost state of every delivery batch by batch id (D-005); kept after a batch empties */
+  costs: Map<string, BatchCost>;
   issues: StockIssue[];
   /** per event id, filled during replay; read-only audit information, never an input */
   movements: Map<string, Movement>;
@@ -83,6 +125,7 @@ export function emptyState(options: ProjectionOptions = {}): ProjectionState {
     products: new Map(),
     allocations: new Map(),
     voidedSales: new Set(),
+    costs: new Map(),
     issues: [],
     movements: new Map(),
     options,
@@ -116,7 +159,7 @@ export function isExpiredAt(b: Pick<Batch, 'expiryDate'>, at: string, timeZone =
 function getProduct(s: ProjectionState, productId: string): ProductState {
   let p = s.products.get(productId);
   if (p === undefined) {
-    p = { batches: [], looseQtyBase: 0 };
+    p = { batches: [], looseQtyBase: 0, oversold: [], oversoldHead: 0 };
     s.products.set(productId, p);
   }
   return p;
@@ -167,17 +210,33 @@ function deduct(
     const take = Math.min(b.qtyRemainingBase, need);
     b.qtyRemainingBase = round6(b.qtyRemainingBase - take);
     need = round6(need - take);
+    const batchCost = s.costs.get(b.id);
     allocs.push({
       batchId: b.id,
       qtyBase: take,
       costPerBaseMinor: b.costPerBaseMinor,
+      costMinor: batchCost === undefined ? null : drawCost(batchCost, toMicro(take)),
       ...(viaApproval ? { viaExpiredApproval: true as const } : {}),
     });
   }
   if (need > 0) {
     const before = p.looseQtyBase;
     p.looseQtyBase = round6(p.looseQtyBase - need);
-    allocs.push({ batchId: null, qtyBase: need, costPerBaseMinor: p.lastCostPerBaseMinor });
+    const loose: Allocation = {
+      batchId: null,
+      qtyBase: need,
+      costPerBaseMinor: p.lastCostPerBaseMinor,
+      costMinor: null,
+    };
+    allocs.push(loose);
+    if (before <= 0) {
+      // all of it ran past recorded stock: a later delivery may cover (and so cost) it (D-005)
+      loose.pending = true;
+      loose.covers = [];
+      p.oversold.push(loose);
+    } else {
+      loose.costUnknown = true; // part came from found stock, which has no recorded cost
+    }
     const shortBy = round6(Math.min(need, need - Math.max(before, 0)));
     if (flagShortage && p.looseQtyBase < 0 && shortBy > 0) {
       // the part that unapproved expired stock could physically have covered is reported as
@@ -203,6 +262,90 @@ function deduct(
   return allocs;
 }
 
+/** The oldest unbatched removal still waiting for cover, or undefined. Entries are dropped lazily. */
+function oldestPending(p: ProductState): Allocation | undefined {
+  while (p.oversoldHead < p.oversold.length && p.oversold[p.oversoldHead]?.pending !== true)
+    p.oversoldHead++;
+  if (p.oversoldHead > 1024 && p.oversoldHead * 2 > p.oversold.length) {
+    p.oversold = p.oversold.slice(p.oversoldHead);
+    p.oversoldHead = 0;
+  }
+  return p.oversold[p.oversoldHead];
+}
+
+/** The covered quantity of an unbatched removal, in base units. */
+function coveredBase(a: Allocation): number {
+  return round6((a.covers ?? []).reduce((t, c) => t + c.qtyBase, 0));
+}
+
+/**
+ * A delivery covers sales that ran past recorded stock, oldest first, and so gives them a cost
+ * (D-005, decision 2). The cost of each part is the exact cumulative draw of the covering batch.
+ */
+function coverOversold(p: ProductState, batchId: string, cost: BatchCost, coverBase: number): void {
+  let left = toMicro(coverBase);
+  while (left > 0n) {
+    const a = oldestPending(p);
+    if (a === undefined) {
+      drawCost(cost, left); // defensive: the deficit and the queue are kept equal, so this is unreachable
+      return;
+    }
+    const need = toMicro(round6(a.qtyBase - coveredBase(a)));
+    const part = need < left ? need : left;
+    const partBase = round6(Number(part) / 1e6);
+    (a.covers ??= []).push({
+      batchId,
+      qtyBase: partBase,
+      micro: part,
+      costMinor: drawCost(cost, part),
+    });
+    left -= part;
+    if (part === need) {
+      delete a.pending;
+      const covers = a.covers;
+      if (a.costUnknown !== true && covers.every((c) => c.costMinor !== null)) {
+        a.costMinor = covers.reduce((t, c) => t + (c.costMinor ?? 0n), 0n);
+        a.costedFromLaterDelivery = true;
+      } else a.costUnknown = true;
+    }
+  }
+}
+
+/**
+ * Stock added without a delivery (a positive adjustment, a count above expected) cancels
+ * oversold quantity too, but it has no cost, so what it cancels can never be costed.
+ */
+function settleOversoldUncosted(p: ProductState, addedBase: number): void {
+  let left = toMicro(addedBase);
+  while (left > 0n) {
+    const a = oldestPending(p);
+    if (a === undefined) return;
+    const need = toMicro(round6(a.qtyBase - coveredBase(a)));
+    a.costUnknown = true;
+    if (need <= left) {
+      left -= need;
+      delete a.pending;
+      // the rest of it was cancelled by uncosted stock: record that as an uncosted cover
+      a.covers ??= [];
+      a.covers.push({
+        batchId: '',
+        qtyBase: round6(Number(need) / 1e6),
+        micro: need,
+        costMinor: null,
+      });
+    } else {
+      a.covers ??= [];
+      a.covers.push({
+        batchId: '',
+        qtyBase: round6(Number(left) / 1e6),
+        micro: left,
+        costMinor: null,
+      });
+      left = 0n;
+    }
+  }
+}
+
 export function onHand(p: ProductState | undefined): number {
   if (p === undefined) return 0;
   return round6(p.batches.reduce((t, b) => t + b.qtyRemainingBase, 0) + p.looseQtyBase);
@@ -216,6 +359,12 @@ export function applyEvent(s: ProjectionState, e: StockEvent): void {
       const total =
         totalCostMinor ?? (costPerUnitMinor !== undefined ? costPerUnitMinor * qty : undefined);
       const costPerBase = total !== undefined && qtyBase > 0 ? total / qtyBase : undefined;
+      // exact cost state of the delivery (D-005): the total paid, or unknown, never estimated
+      const cost = newBatchCost(
+        deliveryTotalMinor({ qty, totalCostMinor, costPerUnitMinor }),
+        toMicro(qtyBase),
+      );
+      s.costs.set(e.payload.batchId, cost);
       const batch: Batch = {
         id: e.payload.batchId,
         productId: e.productId,
@@ -231,6 +380,7 @@ export function applyEvent(s: ProjectionState, e: StockEvent): void {
         const cover = Math.min(-p.looseQtyBase, batch.qtyRemainingBase);
         batch.qtyRemainingBase = round6(batch.qtyRemainingBase - cover);
         p.looseQtyBase = round6(p.looseQtyBase + cover);
+        coverOversold(p, batch.id, cost, cover);
       }
       if (costPerBase !== undefined) p.lastCostPerBaseMinor = costPerBase;
       if (batch.qtyRemainingBase > 0) p.batches.push(batch);
@@ -264,7 +414,10 @@ export function applyEvent(s: ProjectionState, e: StockEvent): void {
     case 'adjustment': {
       const d = e.payload.qtyBaseDelta;
       if (d < 0) s.allocations.set(e.id, deduct(s, p, e.productId, e.id, -d, false));
-      else p.looseQtyBase = round6(p.looseQtyBase + d);
+      else {
+        p.looseQtyBase = round6(p.looseQtyBase + d);
+        settleOversoldUncosted(p, d);
+      }
       s.movements.set(e.id, { deltaBase: d });
       break;
     }
@@ -277,7 +430,10 @@ export function applyEvent(s: ProjectionState, e: StockEvent): void {
         countedBase: e.payload.countedBase,
       });
       if (delta < 0) s.allocations.set(e.id, deduct(s, p, e.productId, e.id, -delta, false));
-      else if (delta > 0) p.looseQtyBase = round6(p.looseQtyBase + delta);
+      else if (delta > 0) {
+        p.looseQtyBase = round6(p.looseQtyBase + delta);
+        settleOversoldUncosted(p, delta);
+      }
       // a count settles any oversell on this product
       s.issues = s.issues.filter((i) => i.productId !== e.productId);
       break;
@@ -289,19 +445,33 @@ export function applyEvent(s: ProjectionState, e: StockEvent): void {
       if (allocs === undefined) break;
       s.voidedSales.add(target);
       for (const a of allocs) {
-        const b = a.batchId !== null ? p.batches.find((x) => x.id === a.batchId) : undefined;
-        if (b !== undefined) b.qtyRemainingBase = round6(b.qtyRemainingBase + a.qtyBase);
-        else if (a.batchId !== null) {
-          // batch was fully used; bring it back with what we return
-          p.batches.push({
-            id: a.batchId,
-            productId: e.productId,
-            receivedAt: e.occurredAt,
-            qtyReceivedBase: a.qtyBase,
-            qtyRemainingBase: a.qtyBase,
-            costPerBaseMinor: a.costPerBaseMinor,
-          });
-        } else p.looseQtyBase = round6(p.looseQtyBase + a.qtyBase);
+        const restore = (batchId: string, qtyBase: number, costMinor: bigint | null): void => {
+          const bc = s.costs.get(batchId);
+          if (bc !== undefined) undrawCost(bc, toMicro(qtyBase), costMinor);
+          const b = p.batches.find((x) => x.id === batchId);
+          if (b !== undefined) b.qtyRemainingBase = round6(b.qtyRemainingBase + qtyBase);
+          else {
+            // batch was fully used; bring it back with what we return
+            p.batches.push({
+              id: batchId,
+              productId: e.productId,
+              receivedAt: e.occurredAt,
+              qtyReceivedBase: qtyBase,
+              qtyRemainingBase: qtyBase,
+              costPerBaseMinor: a.costPerBaseMinor,
+            });
+          }
+        };
+        if (a.batchId !== null) restore(a.batchId, a.qtyBase, a.costMinor);
+        else {
+          // parts a later delivery covered go back to that batch, with their exact cost; the
+          // rest (still uncovered, or cancelled by uncosted stock) goes back to loose stock
+          const batchCovers = (a.covers ?? []).filter((c) => c.batchId !== '');
+          for (const c of batchCovers) restore(c.batchId, c.qtyBase, c.costMinor);
+          const back = round6(a.qtyBase - batchCovers.reduce((t, c) => t + c.qtyBase, 0));
+          p.looseQtyBase = round6(p.looseQtyBase + back);
+          delete a.pending;
+        }
       }
       s.issues = s.issues.filter((i) => i.eventId !== target);
       s.movements.set(e.id, { deltaBase: round6(allocs.reduce((t, x) => t + x.qtyBase, 0)) });
@@ -370,17 +540,19 @@ export function stockLevels(s: ProjectionState): StockLevel[] {
       .filter((b) => b.qtyRemainingBase > 0 && b.expiryDate !== undefined)
       .map((b) => b.expiryDate ?? '')
       .sort();
-    const batchValue = p.batches.reduce(
-      (t, b) => t + b.qtyRemainingBase * (b.costPerBaseMinor ?? p.lastCostPerBaseMinor ?? 0),
-      0,
-    );
-    const looseValue = Math.max(p.looseQtyBase, 0) * (p.lastCostPerBaseMinor ?? 0);
+    // exact value: what is left of the recorded cost of each batch that has one. Batches with no
+    // cost and loose stock are not valued (they are not worth 0, they are unknown): see unvalued().
+    let value = 0n;
+    for (const b of p.batches) {
+      const c = s.costs.get(b.id);
+      value += (c === undefined ? null : remainingCost(c)) ?? 0n;
+    }
     out.push({
       productId,
       qtyOnHandBase: onHand(p),
       looseQtyBase: p.looseQtyBase,
       nearestExpiry: expiries[0],
-      valueMinor: Math.round(batchValue + looseValue),
+      valueMinor: minorToNumber(value),
       lastCostPerBaseMinor: p.lastCostPerBaseMinor,
     });
   }
@@ -391,6 +563,35 @@ export function allBatches(s: ProjectionState): Batch[] {
   return [...s.products.values()].flatMap((p) => p.batches);
 }
 
-export function costOfAllocations(allocs: Allocation[] | undefined): number {
-  return Math.round((allocs ?? []).reduce((t, a) => t + a.qtyBase * (a.costPerBaseMinor ?? 0), 0));
+/**
+ * The exact cost of a removal: the sum of its draws, and whether every part of it has a cost.
+ * `unknownBase` is the quantity whose cost is not known.
+ */
+export function allocationCost(allocs: Allocation[] | undefined): {
+  costMinor: bigint;
+  complete: boolean;
+  unknownBase: number;
+  costedFromLaterDelivery: boolean;
+} {
+  let costMinor = 0n;
+  let unknownBase = 0;
+  let later = false;
+  for (const a of allocs ?? []) {
+    if (a.costMinor === null) unknownBase = round6(unknownBase + a.qtyBase);
+    else costMinor += a.costMinor;
+    if (a.costedFromLaterDelivery === true) later = true;
+  }
+  return { costMinor, complete: unknownBase === 0, unknownBase, costedFromLaterDelivery: later };
+}
+
+/**
+ * Stock on hand that has no cost and so is not valued: units in batches delivered without a cost,
+ * and loose stock above zero (found or counted, never delivered). Quantities, never a value.
+ */
+export function unvaluedBase(s: ProjectionState, productId: string): number {
+  const p = s.products.get(productId);
+  if (p === undefined) return 0;
+  let q = Math.max(p.looseQtyBase, 0);
+  for (const b of p.batches) if (s.costs.get(b.id)?.totalMinor == null) q += b.qtyRemainingBase;
+  return round6(q);
 }

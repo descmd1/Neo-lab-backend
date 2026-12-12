@@ -21,7 +21,8 @@ export type AuditAction =
   | 'alert.read'
   | 'alert.dismissed'
   | 'push.subscription_registered'
-  | 'push.subscription_revoked';
+  | 'push.subscription_revoked'
+  | 'report.exported';
 
 /** Ids, role names and flags only. Never a password, token, code, email or phone number. */
 export type AuditMetadata = Record<string, string | number | boolean | null>;

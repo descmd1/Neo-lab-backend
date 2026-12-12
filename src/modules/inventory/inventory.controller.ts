@@ -3,7 +3,6 @@ import {
   Controller,
   Delete,
   Get,
-  Header,
   Headers,
   HttpCode,
   Param,
@@ -20,7 +19,6 @@ import {
   ApiNoContentResponse,
   ApiOkResponse,
   ApiOperation,
-  ApiProduces,
   ApiTags,
 } from '@nestjs/swagger';
 import { ApiErrors } from '../../platform/http/api-errors.js';
@@ -36,7 +34,6 @@ import type {
   ExpiredStockApproval,
   PullResponse,
   PushEventsResponse,
-  ReportSummary,
   StockLevel,
   StockMovement,
 } from './domain/contract.js';
@@ -47,13 +44,11 @@ import {
   conflictResolutionSchema,
   pullQuerySchema,
   costHistoryQuerySchema,
-  csvQuerySchema,
   parseOrThrow,
   productCreateSchema,
   productPatchSchema,
   purchaseOrderSchema,
   pushEventsSchema,
-  reportQuerySchema,
   supplierSchema,
   unitsSchema,
   expiredApprovalSchema,
@@ -374,39 +369,5 @@ export class CatalogueController {
   @ApiOkResponse({ description: 'CatalogueTemplate[]' })
   templates(): CatalogueTemplate[] {
     return catalogueTemplates();
-  }
-}
-
-@ApiTags('reports')
-@Controller()
-export class ReportsController {
-  constructor(private readonly inventory: InventoryService) {}
-
-  @Get('reports/summary')
-  @RequirePermission('report.view')
-  @ApiOperation({ summary: 'Sales, profit, waste and stock figures for a date range' })
-  @ApiOkResponse({ description: 'ReportSummary' })
-  @ApiErrors(400)
-  summary(
-    @CurrentAuth() auth: AuthContext,
-    @Query() query: Record<string, string>,
-  ): Promise<ReportSummary> {
-    const q = parseOrThrow(reportQuerySchema, query);
-    return this.inventory.report(auth, q.from, q.to);
-  }
-
-  @Get('reports/export.csv')
-  @RequirePermission('data.export')
-  @Header('Content-Type', 'text/csv; charset=utf-8')
-  @ApiProduces('text/csv')
-  @ApiOperation({ summary: 'CSV export: summary, stock or sales' })
-  @ApiOkResponse({ description: 'CSV file' })
-  @ApiErrors(400)
-  async exportCsv(
-    @CurrentAuth() auth: AuthContext,
-    @Query() query: Record<string, string>,
-  ): Promise<string> {
-    const q = parseOrThrow(csvQuerySchema, query);
-    return this.inventory.csv(auth, q.kind, q.from, q.to);
   }
 }

@@ -15,12 +15,10 @@ import type {
   CostHistoryPoint,
   CountVarianceLine,
   ExpiredStockApproval,
-  CsvExportKind,
   ProductWithUnits,
   PullResponse,
   PurchaseOrder,
   PushEventsResponse,
-  ReportSummary,
   StockEvent,
   StockEventType,
   StockLevel,
@@ -31,18 +29,20 @@ import type {
 import { quantityString } from './domain/decimal.js';
 import { computeAlertConditions, type AlertCondition } from './domain/alert-conditions.js';
 import { localDate } from './domain/dates.js';
+import { minorToNumber } from './domain/money.js';
 import {
   allBatches,
+  allocationCost,
   BACKDATE_TOLERANCE_MS,
   baseUnit,
   fromBase,
   isExpiredAt,
+  onHand,
   project,
   sortEvents,
   stockLevels,
   type ProjectionState,
 } from './domain/projection.js';
-import { buildReport, toCsv } from './domain/reports.js';
 import {
   stockEventSchema,
   type ParsedStockEvent,
@@ -75,11 +75,21 @@ const EVENT_PERMISSION: Record<StockEventType, Permission> = {
 /** An attendant may undo their own sale for this long; anything else needs record.archive. */
 const OWN_VOID_WINDOW_MS = 10 * 60_000;
 
-interface BusinessInfo {
+export interface BusinessInfo {
   id: string;
   currency: string;
   timezone: string;
   minorExponent: number;
+}
+
+export interface StockPositions {
+  business: BusinessInfo;
+  products: ProductWithUnits[];
+  /** the replayed log and its state, for the exact costing reports (D-005) */
+  events: StockEvent[];
+  state: ProjectionState;
+  onHandBase(productId: string): number;
+  nearestExpiry(productId: string): string | undefined;
 }
 
 interface Snapshot {
@@ -508,7 +518,11 @@ export class InventoryService {
             return {
               batchId: a.batchId,
               qtyBase: quantityString(a.qtyBase),
+              // informational only (D-005): never used for a total
               ...(a.costPerBaseMinor !== undefined ? { costPerBaseMinor: a.costPerBaseMinor } : {}),
+              // exact cost of this draw, minor units; absent when not known
+              ...(a.costMinor !== null ? { costMinor: minorToNumber(a.costMinor) } : {}),
+              ...(a.costedFromLaterDelivery === true ? { costedFromLaterDelivery: true } : {}),
               ...(approval !== undefined ? { expiredApproval: approval } : {}),
             };
           });
@@ -529,6 +543,8 @@ export class InventoryService {
                   allocations: m.allocations.map((al) => {
                     const rest = { ...al };
                     delete rest.costPerBaseMinor;
+                    delete rest.costMinor;
+                    delete rest.costedFromLaterDelivery;
                     return rest;
                   }),
                 }
@@ -659,6 +675,17 @@ export class InventoryService {
           reportedExpectedBase: quantityString(e.payload.expectedBase),
           varianceBase: quantityString(mv?.deltaBase ?? 0),
           outOfOrder: late.has(e.id),
+          // a loss only (D-005 decision 3): the exact known cost of what was found missing. A
+          // count above expected is not given a value.
+          ...(mv !== undefined && mv.deltaBase < 0
+            ? (() => {
+                const c = allocationCost(state.allocations.get(e.id));
+                return {
+                  lossValueMinor: minorToNumber(c.costMinor),
+                  lossUnvaluedBase: quantityString(c.unknownBase),
+                };
+              })()
+            : {}),
         });
       }
       return lines;
@@ -1526,114 +1553,21 @@ export class InventoryService {
     };
   }
 
-  async report(auth: AuthContext, from: string, to: string): Promise<ReportSummary> {
-    const snap = await this.db.withBusiness(auth.businessId, (trx) =>
-      this.snapshot(trx, auth.businessId),
-    );
-    return this.buildReport(snap, from, to);
-  }
-
-  private buildReport(snap: Snapshot, from: string, to: string): ReportSummary {
-    return buildReport({
-      from,
-      to,
-      currency: snap.business.currency,
-      timeZone: snap.business.timezone,
-      events: snap.events,
+  /**
+   * Quantities on hand and the catalogue, from the replayed stock log, for the reports (D-067).
+   * Quantities only: no cost or value is computed here. Runs in the caller's transaction.
+   */
+  async stockPositions(trx: Tx, businessId: string): Promise<StockPositions> {
+    const snap = await this.snapshot(trx, businessId);
+    const levels = new Map(stockLevels(snap.state).map((l) => [l.productId, l]));
+    return {
+      business: snap.business,
       products: snap.products,
+      events: snap.events,
       state: snap.state,
-      now: this.clock.now(),
-    });
-  }
-
-  async csv(auth: AuthContext, kind: CsvExportKind, from: string, to: string): Promise<string> {
-    const snap = await this.db.withBusiness(auth.businessId, (trx) =>
-      this.snapshot(trx, auth.businessId),
-    );
-    const tz = snap.business.timezone;
-    const divisor = 10 ** snap.business.minorExponent;
-    const money = (m?: number) =>
-      m === undefined ? '' : (m / divisor).toFixed(snap.business.minorExponent);
-    const products = new Map(snap.products.map((p) => [p.id, p]));
-    if (kind === 'stock') {
-      const rows: unknown[][] = [
-        [
-          'Product',
-          'Category',
-          'In stock',
-          'Unit',
-          'Reorder level',
-          'Stock value',
-          'Nearest expiry',
-        ],
-      ];
-      const levels = new Map(stockLevels(snap.state).map((l) => [l.productId, l]));
-      for (const p of snap.products) {
-        if (p.deletedAt !== undefined) continue;
-        const l = levels.get(p.id);
-        rows.push([
-          p.name,
-          p.category,
-          l?.qtyOnHandBase ?? 0,
-          baseUnit(p.units)?.name,
-          p.reorderLevelBase,
-          money(l?.valueMinor ?? 0),
-          l?.nearestExpiry ?? '',
-        ]);
-      }
-      return toCsv(rows);
-    }
-    if (kind === 'sales') {
-      const rows: unknown[][] = [
-        ['Date', 'Time', 'Product', 'Quantity', 'Unit', 'Price', 'Total', 'Voided'],
-      ];
-      const time = new Intl.DateTimeFormat('en-GB', {
-        timeZone: tz,
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false,
-      });
-      for (const e of snap.events) {
-        if (e.type !== 'sale') continue;
-        const d = new Date(e.occurredAt);
-        const ld = localDate(d, tz);
-        if (ld < from || ld > to) continue;
-        const p = products.get(e.productId);
-        rows.push([
-          ld,
-          time.format(d),
-          p?.name,
-          e.payload.qty,
-          p?.units.find((u) => u.id === e.payload.unitId)?.name,
-          money(e.payload.unitPriceMinor),
-          money(e.payload.totalMinor),
-          snap.state.voidedSales.has(e.id) ? 'yes' : '',
-        ]);
-      }
-      return toCsv(rows);
-    }
-    const r = this.buildReport(snap, from, to);
-    const rows: unknown[][] = [
-      ['Summary', `${r.from} to ${r.to}`],
-      [],
-      ['Sales', money(r.salesMinor)],
-      ['Number of sales', r.salesCount],
-      ['Cost of goods sold', money(r.costOfSalesMinor)],
-      ['Profit on goods sold', money(r.grossProfitMinor)],
-      ['Profit %', r.marginPct],
-      ['Waste (at cost)', money(r.wasteValueMinor)],
-      ['Stock value (at cost)', money(r.stockValueMinor)],
-      [],
-      ['Top sellers', 'Quantity', 'Unit', 'Sales'],
-      ...r.topSellers.map((t) => [t.name, t.qtyBase, t.baseUnitName, money(t.salesMinor)]),
-      [],
-      ['Waste by reason', 'Times', 'Value'],
-      ...r.wasteByReason.map((w) => [w.reason, w.count, money(w.valueMinor)]),
-      [],
-      ['To reorder', 'In stock', 'Reorder level', 'Unit'],
-      ...r.reorder.map((x) => [x.name, x.onHandBase, x.reorderLevelBase, x.baseUnitName]),
-    ];
-    return toCsv(rows);
+      onHandBase: (productId) => onHand(snap.state.products.get(productId)),
+      nearestExpiry: (productId) => levels.get(productId)?.nearestExpiry,
+    };
   }
 
   async costHistory(
