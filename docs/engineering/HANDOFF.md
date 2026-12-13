@@ -165,3 +165,10 @@ Stop. Wait for your review. **Prompt 4 has not been started.**
 **Known limits.** Reports that need stock on hand or cost (movers slow list, weekly, summary, margin, stock value, waste, stock CSV) replay the whole history: 8.4 s at 300 000 events in an extreme test shop (6.3 s before exact costing). See D-068 item 9 for the costing limits. Sales dates use the device `occurred_at`. Carried forward unchanged: D-013, D-018 open; D-014 Proposed; D-017 Assumed; Prompt 7 push provider unconfigured and the worker not deployed; Prompt 6 and 7 limitations.
 
 **Git.** Work is on `staging`, uncommitted. You said the workflow now pushes approved work directly to `origin/main`; **nothing was pushed or changed**, and the pre-push inspection (divergence, CI triggers, required checks, branch protection, deploy workflows) is still to do.
+
+## Prompt 9 Group 1 status (2026-12-12): security tests and CI security workflow — on branch `prompt-9/group-1-security`, NOT committed, awaiting review
+
+Scope is the approved plan `PROMPT_9_IMPLEMENTATION_PLAN.md`. Test-only plus one new workflow file and documentation; no production code, migration or existing test was changed. Results and every verification command are in `PROMPT_9_GROUP_1_COMPLETION_REPORT.md`.
+
+- **Defect found (F-1), not fixed, awaiting approval:** `PUT /suppliers/:id` and `PUT /purchase-orders/:id` with an id that belongs to another business return 500 `internal_error` instead of a 4xx. Row-level security stops the write, so isolation holds; only the status code and an error log line are wrong. The sweep pins today's behaviour and fails when it is fixed.
+- **Still open (need your decision):** D-P9-3 (Cache-Control no-store), D-P9-6 (make the security workflow a required check), D-P9-7 (Dependabot, not added), D-P9-9 (read-only `operator retention-report`, blocked), D-P9-10 (extend log redaction), D-P9-11 (decision IDs; the duplicate D-067 is not renumbered). D-013 and D-018 stay open: no retention deletion, erasure, backup or hosting work was done.

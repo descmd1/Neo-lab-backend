@@ -4,7 +4,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { sql } from 'kysely';
 import { CLOCK, type Clock } from '../../platform/clock.js';
 import { Database, type Tx } from '../../platform/database/database.js';
-import { ApiException } from '../../platform/http/errors.js';
+import { ApiException, isPgError } from '../../platform/http/errors.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { AuditService } from '../auth/audit.service.js';
 import { can, type Permission } from '../auth/rbac/permissions.js';
@@ -122,6 +122,21 @@ function num(v: string | number | null | undefined): number {
 
 function opt<T>(v: T | null | undefined): T | undefined {
   return v ?? undefined;
+}
+
+/**
+ * An upsert by client-supplied id that names a row of ANOTHER business is stopped by row-level
+ * security (SQLSTATE 42501, "new row violates row-level security policy"). To this caller that row
+ * does not exist, so answer 404 like every other by-id route (Prompt 9 finding F-1) instead of a
+ * 500. Only that one error on these upserts is translated; the policy itself is unchanged.
+ */
+async function foreignRowAsNotFound<T>(statement: Promise<T>): Promise<T> {
+  try {
+    return await statement;
+  } catch (err) {
+    if (isPgError(err) && err.code === '42501') throw new ApiException('not_found');
+    throw err;
+  }
 }
 
 @Injectable()
@@ -1985,11 +2000,13 @@ export class InventoryService {
         lead_time_days: s.leadTimeDays,
         note: s.note === '' ? null : (s.note ?? null),
       };
-      await trx
-        .insertInto('supplier')
-        .values({ ...values, id: s.id, business_id: auth.businessId })
-        .onConflict((oc) => oc.column('id').doUpdateSet(values))
-        .execute();
+      await foreignRowAsNotFound(
+        trx
+          .insertInto('supplier')
+          .values({ ...values, id: s.id, business_id: auth.businessId })
+          .onConflict((oc) => oc.column('id').doUpdateSet(values))
+          .execute(),
+      );
     });
   }
 
@@ -2006,16 +2023,18 @@ export class InventoryService {
         expected_at: po.expectedAt ?? null,
         received_at: po.receivedAt ?? null,
       };
-      await trx
-        .insertInto('purchase_order')
-        .values({
-          ...values,
-          id: po.id,
-          business_id: auth.businessId,
-          created_at: po.createdAt ?? this.clock.now(),
-        })
-        .onConflict((oc) => oc.column('id').doUpdateSet(values))
-        .execute();
+      await foreignRowAsNotFound(
+        trx
+          .insertInto('purchase_order')
+          .values({
+            ...values,
+            id: po.id,
+            business_id: auth.businessId,
+            created_at: po.createdAt ?? this.clock.now(),
+          })
+          .onConflict((oc) => oc.column('id').doUpdateSet(values))
+          .execute(),
+      );
     });
   }
 
