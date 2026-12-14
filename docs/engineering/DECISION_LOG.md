@@ -636,7 +636,7 @@ _Options and consequences._
 
 ### D-069 Attendant void window is measured on the server clock (Prompt 9 step 2A, Finding C)
 
-**Status:** Implemented on branch `prompt-9/step-2a-attendant-void-security`; not yet reviewed or merged. **Amends:** the Attendant rule in D-012 ("undo their own sale within 10 minutes").
+**Status:** Implemented and integration-tested on branch `prompt-9/step-2a-attendant-void-security`; not yet reviewed or merged. **Amends:** the Attendant rule in D-012 ("undo their own sale within 10 minutes").
 
 **Problem.** The window compared the void's client `occurredAt` with the sale's client `occurredAt`. A device clock is the device owner's to set, so an Attendant could set the void's time to just after an old sale and remove it long afterwards. Refused attempts were not audited.
 
@@ -650,4 +650,4 @@ _Options and consequences._
 
 **Online and offline are told apart** by comparing the void's device time with the server's receipt time. The server cannot know whether a phone really was offline, so the offline allowance is a bounded, flagged concession, not proof.
 
-**Known limits.** (a) An Attendant on the same device can backdate a void within 24 hours of the sale and have it accepted (and flagged) as an offline void, once, without a prior refusal. (b) A genuinely offline Attendant for more than 24 hours needs a Manager. (c) The refusal memory reads the audit log; repeated refused attempts each add an audit row. (d) No migration; the PWA is unchanged.
+**Known limits.** (a) An Attendant on the same device can backdate a void within 24 hours of the sale and have it accepted (and flagged) as an offline void, once, without a prior refusal. (b) A genuinely offline Attendant for more than 24 hours needs a Manager. (c) The refusal memory reads the audit log; repeated refused attempts each add an audit row. (d) The `server_window` refusal reason is reachable only when the sale's own device time was in the future (an honest online void after the window is refused earlier, as `device_window`). (e) No migration; the PWA is unchanged.

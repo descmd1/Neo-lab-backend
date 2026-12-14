@@ -12,7 +12,8 @@
  * This file has its own API and clock so moving the clock cannot disturb other suites.
  */
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { AuditService } from '../../src/modules/auth/audit.service.js';
 import { startApi, STRONG_PASSWORD, type Api, type Session } from '../support/api.js';
 
 let api: Api;
@@ -45,14 +46,22 @@ async function push(token: string, events: unknown[]): Promise<Push> {
   expect(res.statusCode, res.body).toBe(200);
   return res.json<Push>();
 }
-async function onHand(token: string, productId: string): Promise<number | undefined> {
-  const res = await api.call('GET', '/stock', { token });
+/** A fresh Owner token: the fake clock moves, and access tokens live 15 minutes. */
+async function ownerToken(s: { ownerEmail: string }): Promise<string> {
+  const res = await api.login(s.ownerEmail);
+  expect(res.statusCode, res.body).toBe(200);
+  return res.json<{ accessToken: string }>().accessToken;
+}
+async function onHand(s: Shop, productId: string): Promise<number | undefined> {
+  const res = await api.call('GET', '/stock', { token: await ownerToken(s) });
+  expect(res.statusCode, res.body).toBe(200);
   return res
     .json<{ productId: string; qtyOnHandBase: number }[]>()
     .find((l) => l.productId === productId)?.qtyOnHandBase;
 }
-async function openFlags(token: string): Promise<Flag[]> {
-  const res = await api.call('GET', '/sync/conflicts?status=open', { token });
+async function openFlags(s: Shop): Promise<Flag[]> {
+  const res = await api.call('GET', '/sync/conflicts?status=open', { token: await ownerToken(s) });
+  expect(res.statusCode, res.body).toBe(200);
   return res.json<Flag[]>();
 }
 interface AuditRow {
@@ -71,6 +80,15 @@ async function auditRows(businessId: string, action: string): Promise<AuditRow[]
         [businessId, action],
       )
     ).rows;
+  } finally {
+    await c.end();
+  }
+}
+
+async function ownerRows<T extends object>(text: string, params: unknown[]): Promise<T[]> {
+  const c = await api.db.ownerClient();
+  try {
+    return (await c.query<T>(text, params)).rows;
   } finally {
     await c.end();
   }
@@ -185,7 +203,7 @@ describe('attendant void window, measured on the server clock', () => {
     api.clock.advance(3 * minute);
     const v = voidEv(s, sold.id, at(0));
     expect((await push(await s.attendantOnSameDevice(), [v])).accepted).toEqual([v.id]);
-    expect(await onHand(s.owner.accessToken, s.productId)).toBe(100);
+    expect(await onHand(s, s.productId)).toBe(100);
   });
 
   it('refuses an online void after the window, and audits the refusal', async () => {
@@ -197,7 +215,7 @@ describe('attendant void window, measured on the server clock', () => {
     const res = await push(await s.attendantOnSameDevice(), [v]);
     expect(res.accepted).toEqual([]);
     expect(res.rejected.map((r) => [r.id, r.code])).toEqual([[v.id, 'forbidden']]);
-    expect(await onHand(s.owner.accessToken, s.productId)).toBe(98);
+    expect(await onHand(s, s.productId)).toBe(98);
     const rows = await auditRows(s.businessId, 'sync.void_denied');
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({
@@ -207,7 +225,7 @@ describe('attendant void window, measured on the server clock', () => {
         eventId: v.id,
         saleEventId: sold.id,
         deviceId: s.attendant.deviceId,
-        reason: 'server_window',
+        reason: 'device_window',
       },
     });
   });
@@ -224,12 +242,27 @@ describe('attendant void window, measured on the server clock', () => {
     const res = await push(other.token, [v]);
     expect(res.accepted).toEqual([]);
     expect(res.rejected[0]?.code).toBe('forbidden');
-    expect(await onHand(s.owner.accessToken, s.productId)).toBe(98);
+    expect(await onHand(s, s.productId)).toBe(98);
     // and a phone that claims the current time is judged on arrival, not on what it claims
     const online = voidEv(s, sold.id, at(0));
     const res2 = await push(await s.attendantOnSameDevice(), [online]);
     expect(res2.accepted).toEqual([]);
     expect(res2.rejected[0]?.code).toBe('forbidden');
+  });
+
+  it('is not fooled by a future-dated sale: the device times fit but the server clock does not', async () => {
+    const s = await shop();
+    const sold = saleEv(s, at(5 * minute)); // phone clock is 5 minutes fast
+    await push(s.attendant.accessToken, [sold]);
+    api.clock.advance(11 * minute);
+    // device times say "6 minutes after the sale, claiming to be right now": only the server clock
+    // shows the sale arrived 11 minutes ago
+    const v = voidEv(s, sold.id, at(0));
+    const res = await push(await s.attendantOnSameDevice(), [v]);
+    expect(res.accepted).toEqual([]);
+    expect(res.rejected[0]?.code).toBe('forbidden');
+    const rows = await auditRows(s.businessId, 'sync.void_denied');
+    expect(rows.at(-1)?.metadata.reason).toBe('server_window');
   });
 
   it('refuses a void whose device time is 10 minutes or more after the sale', async () => {
@@ -252,8 +285,8 @@ describe('attendant void window, measured on the server clock', () => {
     const v = voidEv(s, sold.id, voidedAtDevice);
     const res = await push(await s.attendantOnSameDevice(), [v]);
     expect(res.accepted).toEqual([v.id]);
-    expect(await onHand(s.owner.accessToken, s.productId)).toBe(100);
-    const flagged = (await openFlags(s.owner.accessToken)).filter((f) => f.eventId === v.id);
+    expect(await onHand(s, s.productId)).toBe(100);
+    const flagged = (await openFlags(s)).filter((f) => f.eventId === v.id);
     expect(flagged.map((f) => f.kind)).toEqual(['clock_suspect']);
   });
 
@@ -267,7 +300,7 @@ describe('attendant void window, measured on the server clock', () => {
     const res = await push(await s.attendantOnSameDevice(), [v]);
     expect(res.accepted).toEqual([]);
     expect(res.rejected[0]?.code).toBe('forbidden');
-    expect(await onHand(s.owner.accessToken, s.productId)).toBe(98);
+    expect(await onHand(s, s.productId)).toBe(98);
     const rows = await auditRows(s.businessId, 'sync.void_denied');
     expect(rows.at(-1)?.metadata.reason).toBe('offline_cap');
   });
@@ -319,11 +352,16 @@ describe('attendant void window, measured on the server clock', () => {
     // a brand-new id with the same backdated time: also refused
     const fresh = await push(token, [voidEv(s, sold.id, at(-30 * minute))]);
     expect(fresh.accepted).toEqual([]);
-    expect(await onHand(s.owner.accessToken, s.productId)).toBe(98);
+    expect(await onHand(s, s.productId)).toBe(98);
     const reasons = (await auditRows(s.businessId, 'sync.void_denied')).map(
       (r) => r.metadata.reason,
     );
-    expect(reasons).toEqual(['server_window', 'retry_after_denial', 'retry_after_denial']);
+    // the three rows share one fake-clock timestamp, so their stored order is not defined
+    expect([...reasons].sort()).toEqual([
+      'device_window',
+      'retry_after_denial',
+      'retry_after_denial',
+    ]);
   });
 
   it('is idempotent: replaying an accepted void stores nothing new and is not audited as a denial', async () => {
@@ -336,7 +374,7 @@ describe('attendant void window, measured on the server clock', () => {
     const again = await push(await s.attendantOnSameDevice(), [v]);
     expect(again.duplicates).toEqual([v.id]);
     expect(again.rejected).toEqual([]);
-    expect(await onHand(s.owner.accessToken, s.productId)).toBe(100);
+    expect(await onHand(s, s.productId)).toBe(100);
     expect(await auditRows(s.businessId, 'sync.void_denied')).toEqual([]);
   });
 
@@ -346,7 +384,72 @@ describe('attendant void window, measured on the server clock', () => {
     const v = voidEv(s, sold.id, at(-500));
     const res = await push(s.attendant.accessToken, [sold, v]);
     expect(res.accepted.sort()).toEqual([sold.id, v.id].sort());
-    expect(await onHand(s.owner.accessToken, s.productId)).toBe(100);
+    expect(await onHand(s, s.productId)).toBe(100);
+  });
+
+  it("reads the refused-void memory as the application's own database role, scoped to one business", async () => {
+    const a = await shop();
+    const b = await shop();
+    for (const s of [a, b]) {
+      const sold = saleEv(s, at(-1000));
+      await push(s.attendant.accessToken, [sold]);
+      const bad = await push(s.attendant.accessToken, [
+        voidEv(s, sold.id, new Date(Date.parse(sold.occurredAt) + 11 * minute).toISOString()),
+      ]);
+      expect(bad.rejected[0]?.code).toBe('forbidden');
+    }
+    // the exact statement the service runs, through the runtime role (not the schema owner)
+    const c = await api.db.appClient();
+    try {
+      const role = await c.query<{ me: string; su: boolean; bypass: boolean }>(
+        `SELECT current_user AS me, r.rolsuper AS su, r.rolbypassrls AS bypass
+           FROM pg_roles r WHERE r.rolname = current_user`,
+      );
+      expect(role.rows[0]).toMatchObject({ su: false, bypass: false });
+      const query = `SELECT metadata->>'saleEventId' AS sale_event_id FROM audit_log
+                      WHERE action = 'sync.void_denied' AND actor_user_id = $1`;
+      await c.query('BEGIN');
+      // no tenant bound: row-level security hides every row
+      expect((await c.query(query, [a.attendant.user.id])).rows).toEqual([]);
+      await c.query(`SELECT set_config('app.business_id', $1, true)`, [a.businessId]);
+      expect((await c.query(query, [a.attendant.user.id])).rows).toHaveLength(1);
+      // bound to business A, business B's attendant is invisible
+      expect((await c.query(query, [b.attendant.user.id])).rows).toEqual([]);
+      await c.query('ROLLBACK');
+    } finally {
+      await c.end();
+    }
+  });
+
+  it('stores nothing, and accepts nothing, when the refusal cannot be audited', async () => {
+    const s = await shop();
+    const sold = saleEv(s, at(-1000));
+    await push(s.attendant.accessToken, [sold]);
+    const other = saleEv(s, at(-900)); // a valid event in the same batch must not survive either
+    const bad = voidEv(
+      s,
+      sold.id,
+      new Date(Date.parse(sold.occurredAt) + 11 * minute).toISOString(),
+    );
+    const audit = api.app.get(AuditService, { strict: false });
+    const spy = vi.spyOn(audit, 'record').mockRejectedValue(new Error('audit store unavailable'));
+    try {
+      const res = await send(s.attendant.accessToken, [other, bad]);
+      expect(res.statusCode).toBeGreaterThanOrEqual(500);
+    } finally {
+      spy.mockRestore();
+    }
+    // the whole push rolled back: neither the refused void nor the valid sale was stored
+    const stored = await ownerRows(
+      'SELECT client_event_id FROM stock_event WHERE business_id = $1 AND client_event_id = ANY($2)',
+      [s.businessId, [bad.id, other.id]],
+    );
+    expect(stored).toEqual([]);
+    expect(await onHand(s, s.productId)).toBe(98);
+    // and with auditing healthy again the same void is still refused, not accepted
+    const again = await push(s.attendant.accessToken, [bad]);
+    expect(again.accepted).toEqual([]);
+    expect(again.rejected[0]?.code).toBe('forbidden');
   });
 
   it('leaves the Owner and the Manager unrestricted by the window', async () => {
@@ -355,14 +458,14 @@ describe('attendant void window, measured on the server clock', () => {
     const second = saleEv(s, at(-900));
     await push(s.attendant.accessToken, [first, second]);
     api.clock.advanceHours(30); // far beyond both the 10-minute window and the 24 h offline cap
-    const ownerToken = (await api.login(s.ownerEmail)).json<{ accessToken: string }>().accessToken;
+    const ownerTok = await ownerToken(s);
     const v1 = voidEv(s, first.id, at(0));
-    expect((await push(ownerToken, [v1])).accepted).toEqual([v1.id]);
+    expect((await push(ownerTok, [v1])).accepted).toEqual([v1.id]);
     const managerToken = (await api.login(s.managerEmail)).json<{ accessToken: string }>()
       .accessToken;
     const v2 = voidEv(s, second.id, at(0));
     expect((await push(managerToken, [v2])).accepted).toEqual([v2.id]);
-    expect(await onHand(ownerToken, s.productId)).toBe(100);
+    expect(await onHand(s, s.productId)).toBe(100);
     expect(await auditRows(s.businessId, 'sync.void_denied')).toEqual([]);
   });
 });
