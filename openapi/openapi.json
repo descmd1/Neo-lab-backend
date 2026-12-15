@@ -123,6 +123,104 @@
         ],
         "type": "object"
       },
+      "CreateRegistrationInviteDto": {
+        "properties": {
+          "email": {
+            "example": "amaka@example.com",
+            "maxLength": 254,
+            "type": "string"
+          },
+          "id": {
+            "description": "Chosen by the operator console (a random UUID) because it is part of the signed text. Sending the same id twice is refused, so a request cannot be applied twice.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "note": {
+            "description": "Label shown in the list; never a secret.",
+            "maxLength": 200,
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why the invitation is issued (audit).",
+            "maxLength": 500,
+            "type": "string"
+          },
+          "validityDays": {
+            "default": 14,
+            "maximum": 90,
+            "minimum": 1,
+            "type": "number"
+          }
+        },
+        "required": [
+          "id",
+          "email"
+        ],
+        "type": "object"
+      },
+      "CreatedRegistrationInviteDto": {
+        "properties": {
+          "code": {
+            "description": "The registration code. Returned ONCE, here only; the server keeps just its SHA-256 and can never show it again.",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "email": {
+            "description": "The only address that can register with this invitation.",
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "issuedBy": {
+            "description": "Handle of the operator who issued it.",
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "revokedAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "object"
+          },
+          "status": {
+            "enum": [
+              "UNUSED",
+              "USED",
+              "EXPIRED",
+              "REVOKED"
+            ],
+            "type": "string"
+          },
+          "usedAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "status",
+          "note",
+          "issuedBy",
+          "createdAt",
+          "expiresAt",
+          "usedAt",
+          "revokedAt",
+          "code"
+        ],
+        "type": "object"
+      },
       "ErrorDetailDto": {
         "properties": {
           "field": {
@@ -402,6 +500,26 @@
         ],
         "type": "object"
       },
+      "OperatorIdentityDto": {
+        "properties": {
+          "displayName": {
+            "type": "string"
+          },
+          "handle": {
+            "type": "string"
+          },
+          "operatorId": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operatorId",
+          "handle",
+          "displayName"
+        ],
+        "type": "object"
+      },
       "ReadinessChecksDto": {
         "properties": {
           "database": {
@@ -653,6 +771,90 @@
         ],
         "type": "object"
       },
+      "RegistrationInviteDto": {
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "email": {
+            "description": "The only address that can register with this invitation.",
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "issuedBy": {
+            "description": "Handle of the operator who issued it.",
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "revokedAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "object"
+          },
+          "status": {
+            "enum": [
+              "UNUSED",
+              "USED",
+              "EXPIRED",
+              "REVOKED"
+            ],
+            "type": "string"
+          },
+          "usedAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "status",
+          "note",
+          "issuedBy",
+          "createdAt",
+          "expiresAt",
+          "usedAt",
+          "revokedAt"
+        ],
+        "type": "object"
+      },
+      "RegistrationInvitePageDto": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RegistrationInviteDto"
+            },
+            "type": "array"
+          },
+          "page": {
+            "type": "number"
+          },
+          "pageSize": {
+            "type": "number"
+          },
+          "total": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "items",
+          "page",
+          "pageSize",
+          "total"
+        ],
+        "type": "object"
+      },
       "ResetCodeDto": {
         "properties": {
           "code": {
@@ -688,6 +890,15 @@
           "code",
           "newPassword"
         ],
+        "type": "object"
+      },
+      "RevokeRegistrationInviteDto": {
+        "properties": {
+          "reason": {
+            "maxLength": 500,
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "SessionResponseDto": {
@@ -1823,6 +2034,369 @@
         "summary": "The signed-in person, their business and what their role may do",
         "tags": [
           "me"
+        ]
+      }
+    },
+    "/platform/operator/identity/{fingerprint}": {
+      "get": {
+        "description": "The console needs the operator id to build the signed text. Only an active operator is found; the answer holds public data only.",
+        "operationId": "OperatorApiController_identity",
+        "parameters": [
+          {
+            "description": "SHA-256 of the operator public key, 64 lower-case hex characters.",
+            "in": "path",
+            "name": "fingerprint",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorIdentityDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not found (also returned for records that belong to another business)."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Too many attempts. Wait and try again."
+          }
+        },
+        "summary": "Look up the operator id for a key fingerprint",
+        "tags": [
+          "platform-operator"
+        ]
+      }
+    },
+    "/platform/operator/registration-invites": {
+      "get": {
+        "description": "Needs the four X-Operator-* headers: a fresh signature made with an active operator key over the signed text described in docs/engineering/OPERATOR_API.md. A business sign-in token is not accepted.",
+        "operationId": "OperatorApiController_list",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "type": "number"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistrationInvitePageDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not signed in, or the credentials are wrong."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Too many attempts. Wait and try again."
+          }
+        },
+        "summary": "List registration invitations (newest first; never the codes)",
+        "tags": [
+          "platform-operator"
+        ]
+      },
+      "post": {
+        "description": "Needs the four X-Operator-* headers: a fresh signature made with an active operator key over the signed text described in docs/engineering/OPERATOR_API.md. A business sign-in token is not accepted. The code is in this response only and can never be retrieved again.",
+        "operationId": "OperatorApiController_create",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRegistrationInviteDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedRegistrationInviteDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not signed in, or the credentials are wrong."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Conflicts with existing data."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Too many attempts. Wait and try again."
+          }
+        },
+        "summary": "Generate a registration code for a new business owner",
+        "tags": [
+          "platform-operator"
+        ]
+      }
+    },
+    "/platform/operator/registration-invites/{id}": {
+      "get": {
+        "description": "Needs the four X-Operator-* headers: a fresh signature made with an active operator key over the signed text described in docs/engineering/OPERATOR_API.md. A business sign-in token is not accepted.",
+        "operationId": "OperatorApiController_detail",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistrationInviteDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not signed in, or the credentials are wrong."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not found (also returned for records that belong to another business)."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Too many attempts. Wait and try again."
+          }
+        },
+        "summary": "One registration invitation (never the code)",
+        "tags": [
+          "platform-operator"
+        ]
+      }
+    },
+    "/platform/operator/registration-invites/{id}/revoke": {
+      "post": {
+        "description": "Needs the four X-Operator-* headers: a fresh signature made with an active operator key over the signed text described in docs/engineering/OPERATOR_API.md. A business sign-in token is not accepted. Only an unused, unexpired invitation can be revoked.",
+        "operationId": "OperatorApiController_revoke",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevokeRegistrationInviteDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistrationInviteDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not signed in, or the credentials are wrong."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not found (also returned for records that belong to another business)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Conflicts with existing data."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Too many attempts. Wait and try again."
+          }
+        },
+        "summary": "Revoke an unused registration invitation",
+        "tags": [
+          "platform-operator"
         ]
       }
     },

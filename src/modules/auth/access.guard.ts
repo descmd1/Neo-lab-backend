@@ -48,7 +48,8 @@ export class AccessGuard implements CanActivate {
       );
       throw new ApiException('forbidden');
     }
-    if (requirement.kind === 'public') return true;
+    // public routes need nothing; operator routes prove identity with a signature in their handler
+    if (requirement.kind === 'public' || requirement.kind === 'operator') return true;
 
     const request = context.switchToHttp().getRequest<FastifyRequest>();
     const header = request.headers.authorization;

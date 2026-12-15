@@ -109,6 +109,12 @@ const sampleId = randomUUID();
 const EXPECTED_ACCESS: Record<string, AccessRequirement> = {
   'GET /health': { kind: 'public' },
   'GET /ready': { kind: 'public' },
+  // Platform Operator API: no business sign-in; each handler verifies an operator signature (operator-api.test.ts)
+  'GET /platform/operator/identity/:fingerprint': { kind: 'operator' },
+  'POST /platform/operator/registration-invites': { kind: 'operator' },
+  'GET /platform/operator/registration-invites': { kind: 'operator' },
+  'GET /platform/operator/registration-invites/:id': { kind: 'operator' },
+  'POST /platform/operator/registration-invites/:id/revoke': { kind: 'operator' },
   'POST /auth/login': { kind: 'public' },
   'POST /auth/refresh': { kind: 'public' },
   'POST /auth/logout': { kind: 'public' },
@@ -287,9 +293,25 @@ describe('every route declares who may call it (default deny)', () => {
     );
   });
 
+  it('the operator routes are exactly the Platform Operator API', () => {
+    const operatorRoutes = realRoutes()
+      .filter((r) => r.access?.kind === 'operator')
+      .map((r) => r.key)
+      .sort();
+    expect(operatorRoutes).toEqual(
+      [
+        'GET /platform/operator/identity/:fingerprint',
+        'GET /platform/operator/registration-invites',
+        'GET /platform/operator/registration-invites/:id',
+        'POST /platform/operator/registration-invites',
+        'POST /platform/operator/registration-invites/:id/revoke',
+      ].sort(),
+    );
+  });
+
   it('every protected route is covered by the request table below', () => {
     const protectedKeys = realRoutes()
-      .filter((r) => r.access?.kind !== 'public')
+      .filter((r) => r.access?.kind !== 'public' && r.access?.kind !== 'operator')
       .map((r) => r.key)
       .sort();
     expect(Object.keys(REQUESTS).sort()).toEqual(protectedKeys);

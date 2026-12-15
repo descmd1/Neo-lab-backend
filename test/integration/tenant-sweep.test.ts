@@ -21,7 +21,7 @@ import { discoverRoutes } from '../support/routes.js';
  * can neither see nor change another business's rows in any table that has a business_id column.
  */
 
-type Cls = 'public' | 'own-only' | 'list' | 'by-id' | 'write';
+type Cls = 'public' | 'operator' | 'own-only' | 'list' | 'by-id' | 'write';
 interface Spec {
   cls: Cls;
   /** why a route is excluded, or what it is */
@@ -301,6 +301,8 @@ function plan(b: Shop): Record<string, Spec> {
   const to = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
   const range = `from=${from}&to=${to}`;
   const pub = (why: string): Spec => ({ cls: 'public', why });
+  // Platform Operator routes: no business data at all (invitations are global); see operator-api.test.ts
+  const op = (why: string): Spec => ({ cls: 'operator', why });
   const own = (url: string, why: string, body?: unknown): Spec => ({
     cls: 'own-only',
     why,
@@ -321,6 +323,15 @@ function plan(b: Shop): Record<string, Spec> {
     'POST /auth/refresh': pub('own refresh token'),
     'POST /auth/logout': pub('own refresh token'),
     'POST /auth/register': pub('creates a new business'),
+    'GET /platform/operator/identity/:fingerprint': op(
+      'public operator identity, no business data',
+    ),
+    'POST /platform/operator/registration-invites': op('operator-signed; global invitations'),
+    'GET /platform/operator/registration-invites': op('operator-signed; global invitations'),
+    'GET /platform/operator/registration-invites/:id': op('operator-signed; global invitations'),
+    'POST /platform/operator/registration-invites/:id/revoke': op(
+      'operator-signed; global invitations',
+    ),
     'POST /auth/accept-invite': pub('a code identifies the business'),
     'POST /auth/reset-password': pub('a code identifies the user'),
     'POST /auth/change-password': own('/auth/change-password', 'acts on the caller only', {

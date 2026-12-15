@@ -42,7 +42,7 @@ export interface OperatorContext {
   key?: OperatorKey;
 }
 
-interface Actor {
+export interface Actor {
   id: string;
   handle: string;
   displayName: string;
@@ -76,7 +76,7 @@ async function inTransaction<T>(client: ClientBase, work: () => Promise<T>): Pro
 // audit and authentication
 // ------------------------------------------------------------------------------------------
 
-interface AuditEntry {
+export interface AuditEntry {
   action: string;
   reason: string;
   outcome: string;
@@ -89,7 +89,7 @@ interface AuditEntry {
 }
 
 /** The text an operator signs for an audit row. `verifyOperatorAudit` rebuilds and compares it. */
-function auditPayload(
+export function auditPayload(
   actor: Actor | null,
   entry: AuditEntry,
   at: Date,

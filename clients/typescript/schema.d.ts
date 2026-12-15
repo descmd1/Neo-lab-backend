@@ -279,6 +279,90 @@ export interface paths {
     readonly patch?: never;
     readonly trace?: never;
   };
+  readonly '/platform/operator/identity/{fingerprint}': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    /**
+     * Look up the operator id for a key fingerprint
+     * @description The console needs the operator id to build the signed text. Only an active operator is found; the answer holds public data only.
+     */
+    readonly get: operations['OperatorApiController_identity'];
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/platform/operator/registration-invites': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    /**
+     * List registration invitations (newest first; never the codes)
+     * @description Needs the four X-Operator-* headers: a fresh signature made with an active operator key over the signed text described in docs/engineering/OPERATOR_API.md. A business sign-in token is not accepted.
+     */
+    readonly get: operations['OperatorApiController_list'];
+    readonly put?: never;
+    /**
+     * Generate a registration code for a new business owner
+     * @description Needs the four X-Operator-* headers: a fresh signature made with an active operator key over the signed text described in docs/engineering/OPERATOR_API.md. A business sign-in token is not accepted. The code is in this response only and can never be retrieved again.
+     */
+    readonly post: operations['OperatorApiController_create'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/platform/operator/registration-invites/{id}': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    /**
+     * One registration invitation (never the code)
+     * @description Needs the four X-Operator-* headers: a fresh signature made with an active operator key over the signed text described in docs/engineering/OPERATOR_API.md. A business sign-in token is not accepted.
+     */
+    readonly get: operations['OperatorApiController_detail'];
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/platform/operator/registration-invites/{id}/revoke': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * Revoke an unused registration invitation
+     * @description Needs the four X-Operator-* headers: a fresh signature made with an active operator key over the signed text described in docs/engineering/OPERATOR_API.md. A business sign-in token is not accepted. Only an unused, unexpired invitation can be revoked.
+     */
+    readonly post: operations['OperatorApiController_revoke'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
   readonly '/products': {
     readonly parameters: {
       readonly query?: never;
@@ -1086,6 +1170,27 @@ export interface components {
        */
       readonly newPassword: string;
     };
+    readonly CreatedRegistrationInviteDto: {
+      /** @description The registration code. Returned ONCE, here only; the server keeps just its SHA-256 and can never show it again. */
+      readonly code: string;
+      /** Format: date-time */
+      readonly createdAt: string;
+      /** @description The only address that can register with this invitation. */
+      readonly email: string;
+      /** Format: date-time */
+      readonly expiresAt: string;
+      /** Format: uuid */
+      readonly id: string;
+      /** @description Handle of the operator who issued it. */
+      readonly issuedBy: string;
+      readonly note: string;
+      /** Format: date-time */
+      readonly revokedAt: Record<string, never> | null;
+      /** @enum {string} */
+      readonly status: 'UNUSED' | 'USED' | 'EXPIRED' | 'REVOKED';
+      /** Format: date-time */
+      readonly usedAt: Record<string, never> | null;
+    };
     readonly CreateInviteDto: {
       /** @example Amaka Obi */
       readonly inviteeName?: string;
@@ -1094,6 +1199,21 @@ export interface components {
        * @enum {string}
        */
       readonly role: 'manager' | 'attendant';
+    };
+    readonly CreateRegistrationInviteDto: {
+      /** @example amaka@example.com */
+      readonly email: string;
+      /**
+       * Format: uuid
+       * @description Chosen by the operator console (a random UUID) because it is part of the signed text. Sending the same id twice is refused, so a request cannot be applied twice.
+       */
+      readonly id: string;
+      /** @description Label shown in the list; never a secret. */
+      readonly note?: string;
+      /** @description Why the invitation is issued (audit). */
+      readonly reason?: string;
+      /** @default 14 */
+      readonly validityDays: number;
     };
     readonly ErrorDetailDto: {
       /**
@@ -1224,6 +1344,12 @@ export interface components {
       /** @enum {string} */
       readonly role: 'owner' | 'manager' | 'attendant';
     };
+    readonly OperatorIdentityDto: {
+      readonly displayName: string;
+      readonly handle: string;
+      /** Format: uuid */
+      readonly operatorId: string;
+    };
     readonly ReadinessChecksDto: {
       /** @enum {string} */
       readonly database: 'up' | 'down';
@@ -1326,6 +1452,31 @@ export interface components {
       readonly tokenType: 'Bearer';
       readonly user: components['schemas']['SessionUserDto'];
     };
+    readonly RegistrationInviteDto: {
+      /** Format: date-time */
+      readonly createdAt: string;
+      /** @description The only address that can register with this invitation. */
+      readonly email: string;
+      /** Format: date-time */
+      readonly expiresAt: string;
+      /** Format: uuid */
+      readonly id: string;
+      /** @description Handle of the operator who issued it. */
+      readonly issuedBy: string;
+      readonly note: string;
+      /** Format: date-time */
+      readonly revokedAt: Record<string, never> | null;
+      /** @enum {string} */
+      readonly status: 'UNUSED' | 'USED' | 'EXPIRED' | 'REVOKED';
+      /** Format: date-time */
+      readonly usedAt: Record<string, never> | null;
+    };
+    readonly RegistrationInvitePageDto: {
+      readonly items: readonly components['schemas']['RegistrationInviteDto'][];
+      readonly page: number;
+      readonly pageSize: number;
+      readonly total: number;
+    };
     readonly ResetCodeDto: {
       /** @description Shown once. Give it to the person; they use it at POST /auth/reset-password. */
       readonly code: string;
@@ -1340,6 +1491,9 @@ export interface components {
        * @description Not trimmed. Rejected if too short, too common or similar to the account.
        */
       readonly newPassword: string;
+    };
+    readonly RevokeRegistrationInviteDto: {
+      readonly reason?: string;
     };
     readonly SessionResponseDto: {
       /** @description Short-lived JWT; send as `Authorization: Bearer <token>`. */
@@ -2205,6 +2359,281 @@ export interface operations {
       };
       /** @description Missing, invalid or expired access token, or the session was ended. */
       readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly OperatorApiController_identity: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path: {
+        /** @description SHA-256 of the operator public key, 64 lower-case hex characters. */
+        readonly fingerprint: string;
+      };
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['OperatorIdentityDto'];
+        };
+      };
+      /** @description Not found (also returned for records that belong to another business). */
+      readonly 404: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Too many attempts. Wait and try again. */
+      readonly 429: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly OperatorApiController_list: {
+    readonly parameters: {
+      readonly query?: {
+        readonly page?: number;
+        readonly pageSize?: number;
+      };
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['RegistrationInvitePageDto'];
+        };
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not signed in, or the credentials are wrong. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Too many attempts. Wait and try again. */
+      readonly 429: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly OperatorApiController_create: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': components['schemas']['CreateRegistrationInviteDto'];
+      };
+    };
+    readonly responses: {
+      readonly 201: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['CreatedRegistrationInviteDto'];
+        };
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not signed in, or the credentials are wrong. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Conflicts with existing data. */
+      readonly 409: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Too many attempts. Wait and try again. */
+      readonly 429: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly OperatorApiController_detail: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path: {
+        readonly id: string;
+      };
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['RegistrationInviteDto'];
+        };
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not signed in, or the credentials are wrong. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not found (also returned for records that belong to another business). */
+      readonly 404: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Too many attempts. Wait and try again. */
+      readonly 429: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly OperatorApiController_revoke: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path: {
+        readonly id: string;
+      };
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': components['schemas']['RevokeRegistrationInviteDto'];
+      };
+    };
+    readonly responses: {
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['RegistrationInviteDto'];
+        };
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not signed in, or the credentials are wrong. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not found (also returned for records that belong to another business). */
+      readonly 404: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Conflicts with existing data. */
+      readonly 409: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Too many attempts. Wait and try again. */
+      readonly 429: {
         headers: {
           readonly [name: string]: unknown;
         };

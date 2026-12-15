@@ -67,6 +67,7 @@ const ALL_MIGRATIONS = [
   '0010_expired_stock_approval',
   '0011_alerts_push',
   '0012_report_indexes',
+  '0013_operator_api',
 ];
 
 const EXPECTED_TABLES = [
@@ -222,7 +223,7 @@ describe('migrations from an empty database', () => {
 });
 
 describe('upgrading a database that is at the 0009_count_review of main', () => {
-  it('applies the renumbered 0010 to 0012 on top, and reverts them, keeping count review intact', async () => {
+  it('applies the renumbered 0010 to 0013 on top, and reverts them, keeping count review intact', async () => {
     const db = await freshDb(false);
     const c = await db.ownerClient();
     try {
@@ -233,8 +234,10 @@ describe('upgrading a database that is at the 0009_count_review of main', () => 
         '0010_expired_stock_approval',
         '0011_alerts_push',
         '0012_report_indexes',
+        '0013_operator_api',
       ]);
-      expect(await migrateDown(c, dir, 3)).toEqual([
+      expect(await migrateDown(c, dir, 4)).toEqual([
+        '0013_operator_api',
         '0012_report_indexes',
         '0011_alerts_push',
         '0010_expired_stock_approval',
@@ -270,6 +273,7 @@ describe('rollback', () => {
     const db = await freshDb(true);
     const c = await db.ownerClient();
     try {
+      expect(await migrateDown(c, dir, 1)).toEqual(['0013_operator_api']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0012_report_indexes']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0011_alerts_push']);
       expect((await tableNames(c)).includes('alert')).toBe(false);
@@ -579,6 +583,7 @@ describe('migration 0006 on a database that already holds main 0005_sync_api dat
         '0010_expired_stock_approval',
         '0011_alerts_push',
         '0012_report_indexes',
+        '0013_operator_api',
       ]); // pinned at 0008 above
 
       // reverting 0008, 0007 and 0006 leaves main's 0005 schema and its data in place

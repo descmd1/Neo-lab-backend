@@ -274,6 +274,26 @@ export async function grantRuntimeRole(client: ClientBase, role: string): Promis
     );
     await client.query(`GRANT UPDATE (used_at, used_business_id) ON registration_invite TO ${r}`);
   }
+  // operator HTTP API (0013): the narrowest access the operator endpoints need. Column grants only;
+  // the row-level policies created by 0013 decide which rows (see that migration).
+  const operatorApi = await client.query<{ n: string }>(
+    `SELECT name AS n FROM schema_migrations WHERE name = '0013_operator_api'`,
+  );
+  if (operatorApi.rows.length === 1) {
+    await client.query(
+      `GRANT SELECT (id, handle, display_name, public_key, fingerprint, status) ON operator_account TO ${r}`,
+    );
+    await client.query(
+      `GRANT INSERT (created_at, operator, action, reason, metadata, operator_id, outcome, signed_payload, signature) ON operator_audit TO ${r}`,
+    );
+    await client.query(
+      `GRANT SELECT (note, created_by_operator, created_by_operator_id, created_at) ON registration_invite TO ${r}`,
+    );
+    await client.query(
+      `GRANT INSERT (id, token_hash, note, bound_email, created_by_operator, created_by_operator_id, created_at, expires_at) ON registration_invite TO ${r}`,
+    );
+    await client.query(`GRANT UPDATE (revoked_at) ON registration_invite TO ${r}`);
+  }
   const resolver = await client.query<{ f: string | null }>(
     `SELECT to_regprocedure('public.auth_resolve_login(text)') AS f`,
   );
