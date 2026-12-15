@@ -43,6 +43,7 @@ const ALLOWED: Record<string, string[]> = {
   'password.reset_completed': [],
   'session.refresh_reuse_detected': ['sessionId'],
   'sync.idempotency_conflict': ['eventId', 'eventType', 'deviceId'],
+  'sync.void_denied': ['eventId', 'saleEventId', 'deviceId', 'reason'],
   'sync.conflict_resolved': ['conflictId', 'kind', 'resolution', 'eventId'],
   'stock.expired_allocation_approved': [
     'approvalId',
@@ -207,6 +208,37 @@ describe('audit metadata holds no personal information', () => {
     const ev = stockIn(rice, 5);
     await pushEvents([ev]);
     await pushEvents([{ ...ev, payload: { ...ev.payload, qty: 6, qtyBase: 6 } }]);
+
+    // a refused attendant void (someone else's sale): audited as sync.void_denied. The attendant's
+    // old sessions ended with the password reset above, so sign in again with the new password.
+    const riceSale = {
+      id: randomUUID(),
+      type: 'sale',
+      productId: rice.id,
+      occurredAt: minutesAgo(5),
+      payload: { unitId: rice.unit, qty: 1, qtyBase: 1, unitPriceMinor: 500, totalMinor: 500 },
+    };
+    await pushEvents([riceSale]);
+    const attendantAgain = (await api.login(attendant.email, `${STRONG_PASSWORD}-reset`)).json<{
+      accessToken: string;
+    }>();
+    const refusedVoid = await call('POST', '/sync/events', {
+      token: attendantAgain.accessToken,
+      body: {
+        events: [
+          {
+            id: randomUUID(),
+            type: 'sale_void',
+            productId: rice.id,
+            occurredAt: minutesAgo(1),
+            payload: { saleEventId: riceSale.id },
+          },
+        ],
+      },
+    });
+    expect(refusedVoid.json<{ rejected: { code: string }[] }>().rejected[0]?.code).toBe(
+      'forbidden',
+    );
 
     // a negative-stock flag, resolved
     const beans = await mk('Audit beans');
