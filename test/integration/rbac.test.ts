@@ -109,7 +109,7 @@ const sampleId = randomUUID();
 const EXPECTED_ACCESS: Record<string, AccessRequirement> = {
   'GET /health': { kind: 'public' },
   'GET /ready': { kind: 'public' },
-  // Platform Operator API: no business sign-in; each handler verifies an operator signature (operator-api.test.ts)
+  // Platform Operator API: no business sign-in; the guard requires an operator session token (`ops.`) in one of the listed stages (operator-api.test.ts)
   'POST /platform/operator/auth/login': { kind: 'public' },
   'GET /platform/operator/me': {
     kind: 'operator',

@@ -789,6 +789,50 @@ describe('registration invitations through the dashboard', () => {
     ).toBe(400);
   });
 
+  it('a revoked invitation can never be un-revoked or have its revocation moved, by anyone (migration 0013 trigger)', async () => {
+    const op = await newActive();
+    const inv = (await create(op, uniqueEmail('stay-revoked'))).json<Invite>();
+    expect(
+      (await call('POST', `${INV}/${inv.id}/revoke`, { headers: opHeaders(op.token) })).statusCode,
+    ).toBe(200);
+    const read = () =>
+      ownerQuery<{ revoked_at: Date | null }>(
+        'SELECT revoked_at FROM registration_invite WHERE id = $1',
+        [inv.id],
+      );
+    const before = (await read())[0]?.revoked_at;
+    expect(before).toBeTruthy();
+
+    const attempts = [
+      'UPDATE registration_invite SET revoked_at = NULL WHERE id = $1',
+      "UPDATE registration_invite SET revoked_at = revoked_at + interval '1 day' WHERE id = $1",
+    ];
+    // the application role (the one the API runs as) and the schema owner are both refused by the database
+    const app = await api.db.appClient();
+    const owner = await api.db.ownerClient();
+    try {
+      for (const sql of attempts) {
+        await expect(app.query(sql, [inv.id]), `app role: ${sql}`).rejects.toMatchObject({
+          code: 'AF002',
+        });
+        await expect(owner.query(sql, [inv.id]), `owner: ${sql}`).rejects.toMatchObject({
+          code: 'AF002',
+        });
+      }
+    } finally {
+      await app.end();
+      await owner.end();
+    }
+    // nothing changed, and the code still cannot be redeemed
+    expect((await read())[0]?.revoked_at).toEqual(before);
+    expect((await register(inv.email, inv.code ?? '')).statusCode).toBe(400);
+    // an open invitation can still be revoked normally (the guard only protects a revoked one)
+    const open = (await create(op, uniqueEmail('still-revocable'))).json<Invite>();
+    expect(
+      (await call('POST', `${INV}/${open.id}/revoke`, { headers: opHeaders(op.token) })).statusCode,
+    ).toBe(200);
+  });
+
   it('lists with pagination, newest first, including codes issued by the command line', async () => {
     const op = await newActive();
     for (let i = 0; i < 3; i++) await create(op, uniqueEmail('page'));
