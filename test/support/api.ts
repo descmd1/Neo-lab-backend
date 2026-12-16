@@ -9,7 +9,7 @@ import { parseConfig, type AppConfig } from '../../src/platform/config/env.schem
 import { createTestDatabase, type TestDatabase } from './test-db.js';
 
 /** The operator the harness issues registration codes as (a separate key per test process). */
-const harnessOperator = newOperator('harness');
+export const harnessOperator = newOperator('harness');
 
 /** A clock tests can move, to exercise expiry without waiting. */
 export class FakeClock implements Clock {
@@ -96,6 +96,7 @@ export async function startApi(options: StartOptions = {}): Promise<Api> {
     AUTH_ARGON2_MEMORY_KIB: '1024',
     AUTH_ARGON2_PASSES: '1',
     AUTH_MAX_ATTEMPTS_PER_IP: '10000',
+    OPERATOR_MFA_KEY: randomBytes(32).toString('base64'),
     ...options.env,
   });
   const app = options.build

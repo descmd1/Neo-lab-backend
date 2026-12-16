@@ -67,6 +67,9 @@ const ALL_MIGRATIONS = [
   '0010_expired_stock_approval',
   '0011_alerts_push',
   '0012_report_indexes',
+  '0013_operator_api',
+  '0014_operator_web_auth',
+  '0015_operator_credential_reset',
 ];
 
 const EXPECTED_TABLES = [
@@ -90,7 +93,10 @@ const EXPECTED_TABLES = [
   'mutation_receipt',
   'operator_account',
   'operator_audit',
+  'operator_credential',
+  'operator_credential_reset',
   'operator_request',
+  'operator_session',
   'password_reset',
   'product',
   'purchase_order',
@@ -157,7 +163,7 @@ describe('migrations from an empty database', () => {
         WHERE n.nspname = 'public' AND c.relkind = 'r'
           AND c.relname NOT IN (
             'currency', 'schema_migrations', 'login_identity', 'operator_audit', 'registration_invite',
-            'operator_account', 'operator_request'
+            'operator_account', 'operator_request', 'operator_credential', 'operator_session', 'operator_credential_reset'
           )
         ORDER BY 1`);
       // 29: 20 before 0009, +2 for 0009 count_review (DEF-028), +1 for 0010 expired_stock_approval,
@@ -184,7 +190,13 @@ describe('migrations from an empty database', () => {
       );
       expect(oa.rows[0]).toEqual({ relrowsecurity: true, relforcerowsecurity: false });
       // operator accounts and two-person requests are global too, with the same protection
-      for (const t of ['operator_account', 'operator_request']) {
+      for (const t of [
+        'operator_account',
+        'operator_request',
+        'operator_credential',
+        'operator_credential_reset',
+        'operator_session',
+      ]) {
         const g = await c.query<{ relrowsecurity: boolean; relforcerowsecurity: boolean }>(
           'SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE relname = $1',
           [t],
@@ -210,7 +222,7 @@ describe('migrations from an empty database', () => {
         SELECT t.table_name FROM information_schema.tables t
         WHERE t.table_schema = 'public' AND t.table_name NOT IN (
           'currency', 'schema_migrations', 'business', 'registration_invite', 'operator_audit',
-          'operator_account', 'operator_request'
+          'operator_account', 'operator_request', 'operator_credential', 'operator_session', 'operator_credential_reset'
         )
           AND NOT EXISTS (SELECT 1 FROM information_schema.columns c
             WHERE c.table_schema = 'public' AND c.table_name = t.table_name AND c.column_name = 'business_id')`);
@@ -222,7 +234,7 @@ describe('migrations from an empty database', () => {
 });
 
 describe('upgrading a database that is at the 0009_count_review of main', () => {
-  it('applies the renumbered 0010 to 0012 on top, and reverts them, keeping count review intact', async () => {
+  it('applies the renumbered 0010 to 0014 on top, and reverts them, keeping count review intact', async () => {
     const db = await freshDb(false);
     const c = await db.ownerClient();
     try {
@@ -233,8 +245,14 @@ describe('upgrading a database that is at the 0009_count_review of main', () => 
         '0010_expired_stock_approval',
         '0011_alerts_push',
         '0012_report_indexes',
+        '0013_operator_api',
+        '0014_operator_web_auth',
+        '0015_operator_credential_reset',
       ]);
-      expect(await migrateDown(c, dir, 3)).toEqual([
+      expect(await migrateDown(c, dir, 6)).toEqual([
+        '0015_operator_credential_reset',
+        '0014_operator_web_auth',
+        '0013_operator_api',
         '0012_report_indexes',
         '0011_alerts_push',
         '0010_expired_stock_approval',
@@ -270,6 +288,9 @@ describe('rollback', () => {
     const db = await freshDb(true);
     const c = await db.ownerClient();
     try {
+      expect(await migrateDown(c, dir, 1)).toEqual(['0015_operator_credential_reset']);
+      expect(await migrateDown(c, dir, 1)).toEqual(['0014_operator_web_auth']);
+      expect(await migrateDown(c, dir, 1)).toEqual(['0013_operator_api']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0012_report_indexes']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0011_alerts_push']);
       expect((await tableNames(c)).includes('alert')).toBe(false);
@@ -579,6 +600,9 @@ describe('migration 0006 on a database that already holds main 0005_sync_api dat
         '0010_expired_stock_approval',
         '0011_alerts_push',
         '0012_report_indexes',
+        '0013_operator_api',
+        '0014_operator_web_auth',
+        '0015_operator_credential_reset',
       ]); // pinned at 0008 above
 
       // reverting 0008, 0007 and 0006 leaves main's 0005 schema and its data in place
@@ -867,6 +891,37 @@ describe('migration 0009 (count review, DEF-028)', () => {
         `SELECT 1 FROM pg_indexes WHERE indexname = 'stock_event_one_count_per_review_line'`,
       );
       expect(idx.rowCount).toBe(0);
+    } finally {
+      await c.end();
+    }
+  });
+});
+
+describe('migration 0015 once credential resets exist', () => {
+  it('refuses to roll back past signed history, and rolls back cleanly when none exists', async () => {
+    const db = await freshDb(true);
+    const c = await db.ownerClient();
+    try {
+      // nothing used yet: 0015 reverts and re-applies
+      expect(await migrateDown(c, dir, 1)).toEqual(['0015_operator_credential_reset']);
+      expect(await migrateUp(c, dir)).toEqual(['0015_operator_credential_reset']);
+      // a credential-reset request exists (written directly here): the down migration must refuse
+      const op = await c.query<{ id: string }>(
+        `INSERT INTO operator_account (handle, display_name, public_key, fingerprint, created_at, added_via)
+         VALUES ('down.test', 'Down Test', 'MCowBQYDK2VwAyEA' || repeat('A', 43) || '=', repeat('a', 64), now(), 'bootstrap') RETURNING id`,
+      );
+      const id = op.rows[0]?.id ?? '';
+      await c.query(
+        `INSERT INTO operator_request (kind, requester_id, created_at, expires_at, reason, verification_channel, target_operator_id, requester_payload, requester_signature)
+         VALUES ('credential_reset', $1, now(), now() + interval '1 day', 'r', 'call', $1, 'p', 's')`,
+        [id],
+      );
+      await expect(migrateDown(c, dir, 1)).rejects.toMatchObject({ code: 'AF002' });
+      // the refusal left the schema and the history intact
+      expect((await migrationStatus(c, dir)).applied.at(-1)).toBe('0015_operator_credential_reset');
+      expect(
+        (await c.query("SELECT 1 FROM operator_request WHERE kind = 'credential_reset'")).rowCount,
+      ).toBe(1);
     } finally {
       await c.end();
     }

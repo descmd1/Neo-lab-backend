@@ -5,6 +5,7 @@ import { DisabledPush, PUSH_PORT, type PushPort } from './modules/alerts/push/pu
 import { AuthModule } from './modules/auth/auth.module.js';
 import { CatalogueModule } from './modules/catalogue/catalogue.module.js';
 import { InventoryModule } from './modules/inventory/inventory.module.js';
+import { OperatorApiModule } from './modules/operator-api/operator-api.module.js';
 import { TenancyModule } from './modules/tenancy/tenancy.module.js';
 import { CLOCK, systemClock, type Clock } from './platform/clock.js';
 import { APP_CONFIG, type AppConfig } from './platform/config/config.js';
@@ -50,6 +51,7 @@ export class AppModule {
         HealthModule,
         AuthModule,
         TenancyModule,
+        OperatorApiModule,
         InventoryModule,
         CatalogueModule,
         AlertsModule,

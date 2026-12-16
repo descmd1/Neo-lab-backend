@@ -5,6 +5,7 @@ import { AuditService } from './audit.service.js';
 import { AuthController } from './auth.controller.js';
 import { AuthService } from './auth.service.js';
 import { CostRedactionInterceptor } from './cost-redaction.interceptor.js';
+import { OperatorSessionService } from './operator-session.service.js';
 import { PasswordService } from './password.service.js';
 import { RateLimitService } from './rate-limit.service.js';
 import { SessionService } from './session.service.js';
@@ -21,11 +22,18 @@ import { TokenService } from './token.service.js';
     PasswordService,
     TokenService,
     SessionService,
+    OperatorSessionService,
     AuditService,
     RateLimitService,
     { provide: APP_GUARD, useClass: AccessGuard },
     { provide: APP_INTERCEPTOR, useClass: CostRedactionInterceptor },
   ],
-  exports: [PasswordService, SessionService, AuditService, RateLimitService],
+  exports: [
+    PasswordService,
+    SessionService,
+    OperatorSessionService,
+    AuditService,
+    RateLimitService,
+  ],
 })
 export class AuthModule {}

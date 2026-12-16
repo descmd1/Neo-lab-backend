@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { ClientBase } from 'pg';
 import { generateCode } from '../modules/auth/codes.js';
 import { isEmail, normalizeEmail } from '../modules/auth/identifiers.js';
@@ -40,9 +40,11 @@ export interface OperatorContext {
   now: () => Date;
   /** the operator's own signing key (absent only for the one-time bootstrap and read-only checks) */
   key?: OperatorKey;
+  /** Argon2id hashing for dashboard passwords (the command line builds it from the same PasswordService) */
+  hashPassword?: (password: string) => Promise<string>;
 }
 
-interface Actor {
+export interface Actor {
   id: string;
   handle: string;
   displayName: string;
@@ -76,7 +78,7 @@ async function inTransaction<T>(client: ClientBase, work: () => Promise<T>): Pro
 // audit and authentication
 // ------------------------------------------------------------------------------------------
 
-interface AuditEntry {
+export interface AuditEntry {
   action: string;
   reason: string;
   outcome: string;
@@ -89,7 +91,7 @@ interface AuditEntry {
 }
 
 /** The text an operator signs for an audit row. `verifyOperatorAudit` rebuilds and compares it. */
-function auditPayload(
+export function auditPayload(
   actor: Actor | null,
   entry: AuditEntry,
   at: Date,
@@ -333,6 +335,12 @@ export async function disableOperator(
     );
     const target = res.rows[0];
     if (target === undefined) throw new OperatorError('No active operator has that handle.');
+    // dashboard sessions end at once (the API also re-checks the account on every request)
+    await ctx.client.query(
+      `UPDATE operator_session SET revoked_at = $2, revoked_reason = 'operator_disabled'
+        WHERE operator_id = $1 AND revoked_at IS NULL`,
+      [target.id, ctx.now()],
+    );
     await record(ctx, actor, {
       action: 'operator.account_disabled',
       reason,
@@ -342,13 +350,94 @@ export async function disableOperator(
   });
 }
 
+/**
+ * Gives an operator dashboard sign-in (D-071), or resets it: sets the email and a TEMPORARY password
+ * (printed once by the caller, never stored in plaintext), clears any authenticator and recovery codes,
+ * and ends every dashboard session. The operator must choose their own password and enrol a new
+ * authenticator at their next sign-in. This one command covers first provisioning, a forgotten password
+ * and a lost authenticator. It is run by an authenticated operator (their key signs the audit row); the
+ * target may be themselves (first provisioning) or a colleague. Resetting a COLLEAGUE is recorded with
+ * both identities; see D-071 for why that is an accepted, documented risk.
+ */
+export async function setOperatorCredentials(
+  ctx: OperatorContext,
+  input: { handle: string; email: string; reason: string },
+): Promise<{ temporaryPassword: string; operatorId: string; reset: boolean }> {
+  const actor = await authenticate(ctx);
+  const reason = requireText('reason', input.reason, MAX_REASON);
+  const email = normalizeEmail(requireText('email', input.email, 254));
+  if (!isEmail(email)) throw new OperatorError('email is not a valid email address.');
+  if (ctx.hashPassword === undefined) throw new OperatorError('Password hashing is not available.');
+  const temporaryPassword = `Tmp-${randomBytes(15).toString('base64url')}`;
+  const hash = await ctx.hashPassword(temporaryPassword);
+  const now = ctx.now();
+  return inTransaction(ctx.client, async () => {
+    // First-time provisioning of YOUR OWN dashboard sign-in only (your key proves who you are). Giving a colleague
+    // credentials, or resetting anyone's existing credentials (including your own), needs a second operator:
+    // request-credential-reset, approve-credential-reset (a different operator), claim-credentials (the target).
+    if (input.handle !== actor.handle) {
+      throw new OperatorError(
+        'set-credentials is only for your own first sign-in. Credentials for another operator need two operators: ' +
+          'account request-credential-reset, then a DIFFERENT operator runs account approve-credential-reset, ' +
+          'then the target runs account claim-credentials.',
+      );
+    }
+    const target = { id: actor.id };
+    const existing = await ctx.client.query(
+      'SELECT 1 FROM operator_credential WHERE operator_id = $1',
+      [target.id],
+    );
+    const reset = existing.rowCount === 1;
+    if (reset) {
+      throw new OperatorError(
+        'You already have dashboard credentials. Resetting them needs a second operator: ' +
+          'account request-credential-reset, then a DIFFERENT operator runs account approve-credential-reset, ' +
+          'then you run account claim-credentials.',
+      );
+    }
+    try {
+      await ctx.client.query(
+        `INSERT INTO operator_credential (operator_id, email, password_hash, must_change_password, password_changed_at, created_at, updated_at)
+         VALUES ($1, $2, $3, true, $4, $4, $4)
+         ON CONFLICT (operator_id) DO UPDATE SET email = EXCLUDED.email, password_hash = EXCLUDED.password_hash,
+           must_change_password = true, password_changed_at = EXCLUDED.password_changed_at, totp_secret_enc = NULL,
+           totp_enrolled_at = NULL, totp_last_step = NULL, recovery_code_hashes = '{}', updated_at = EXCLUDED.updated_at`,
+        [target.id, email, hash, now],
+      );
+    } catch (error) {
+      if ((error as { code?: string }).code === '23505') {
+        throw new OperatorError('Another operator already uses that email address.');
+      }
+      throw error;
+    }
+    await ctx.client.query(
+      `UPDATE operator_session SET revoked_at = $2, revoked_reason = 'credentials_reset'
+        WHERE operator_id = $1 AND revoked_at IS NULL`,
+      [target.id, now],
+    );
+    await record(ctx, actor, {
+      action: 'operator.credentials_set',
+      reason,
+      outcome: 'success',
+      metadata: {
+        targetOperatorId: target.id,
+        handle: input.handle,
+        email,
+        firstTime: true,
+      },
+    });
+    return { temporaryPassword, operatorId: target.id, reset: false };
+  });
+}
+
 // ------------------------------------------------------------------------------------------
 // two-person requests (shared plumbing)
 // ------------------------------------------------------------------------------------------
 
 interface RequestRow {
   id: string;
-  kind: 'owner_recovery' | 'add_operator';
+  kind: 'owner_recovery' | 'add_operator' | 'credential_reset';
+  target_operator_id: string | null;
   requester_id: string;
   created_at: Date;
   expires_at: Date;
@@ -369,7 +458,7 @@ interface RequestRow {
 
 const REQUEST_COLUMNS = `id, kind, requester_id, created_at, expires_at, reason, business_id, owner_user_id,
   owner_email, verification_channel, new_handle, new_display_name, new_public_key, new_fingerprint,
-  requester_payload, requester_signature, status, decided_by`;
+  target_operator_id, requester_payload, requester_signature, status, decided_by`;
 
 async function lockRequest(ctx: OperatorContext, id: string): Promise<RequestRow> {
   const res = await ctx.client.query<RequestRow>(
@@ -383,6 +472,19 @@ async function lockRequest(ctx: OperatorContext, id: string): Promise<RequestRow
 
 /** What the requester signed, rebuilt from the stored columns (so tampering with either shows). */
 function requestPayloadOf(row: RequestRow): Record<string, unknown> {
+  if (row.kind === 'credential_reset') {
+    return {
+      v: 1,
+      kind: row.kind,
+      requestId: row.id,
+      requesterId: row.requester_id,
+      targetOperatorId: row.target_operator_id,
+      channel: row.verification_channel,
+      reason: row.reason,
+      createdAt: row.created_at,
+      expiresAt: row.expires_at,
+    };
+  }
   return row.kind === 'owner_recovery'
     ? {
         v: 1,
@@ -624,6 +726,306 @@ export async function approveAddOperator(
   const added = all.find((o) => o.handle === row.new_handle);
   if (added === undefined) throw new OperatorError('Approval failed.');
   return added;
+}
+
+// ------------------------------------------------------------------------------------------
+// resetting an operator's dashboard credentials (two operators must agree; D-072)
+// ------------------------------------------------------------------------------------------
+
+/** How long the target has to claim an approved reset. */
+export const CREDENTIAL_CLAIM_HOURS = 24;
+
+/**
+ * Step 1: any active operator asks for the dashboard credentials of an operator (possibly themselves) to be
+ * reset or first created. Nothing changes yet. `channel` says how the target's identity was confirmed.
+ */
+export async function requestCredentialReset(
+  ctx: OperatorContext,
+  input: { handle: string; channel: string; reason: string },
+): Promise<{
+  requestId: string;
+  expiresAt: Date;
+  targetHandle: string;
+  otherActiveOperators: number;
+}> {
+  const actor = await authenticate(ctx);
+  const reason = requireText('reason', input.reason, MAX_REASON);
+  const channel = requireText('channel', input.channel, MAX_TEXT);
+  if (ctx.key === undefined) throw new OperatorError('This command needs an operator key.');
+  const target = (
+    await ctx.client.query<{ id: string }>(
+      `SELECT id FROM operator_account WHERE handle = $1 AND status = 'active'`,
+      [input.handle],
+    )
+  ).rows[0];
+  if (target === undefined) throw new OperatorError('No active operator has that handle.');
+  const now = ctx.now();
+  const expiresAt = new Date(now.getTime() + REQUEST_TTL_HOURS * 3_600_000);
+  const requestId = randomUUID();
+  const payload = canonicalJson({
+    v: 1,
+    kind: 'credential_reset',
+    requestId,
+    requesterId: actor.id,
+    targetOperatorId: target.id,
+    channel,
+    reason,
+    createdAt: now,
+    expiresAt,
+  });
+  const signature = signText(ctx.key, payload);
+  try {
+    await inTransaction(ctx.client, async () => {
+      await ctx.client.query(
+        `INSERT INTO operator_request
+           (id, kind, requester_id, created_at, expires_at, reason, verification_channel, target_operator_id,
+            requester_payload, requester_signature)
+         VALUES ($1, 'credential_reset', $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [requestId, actor.id, now, expiresAt, reason, channel, target.id, payload, signature],
+      );
+      await record(ctx, actor, {
+        action: 'operator.credential_reset_requested',
+        reason,
+        outcome: 'pending',
+        requestId,
+        channel,
+        metadata: { targetOperatorId: target.id, handle: input.handle, expiresAt },
+      });
+    });
+  } catch (error) {
+    if ((error as { code?: string }).code === '23505') {
+      throw new OperatorError('A credential reset for that operator is already pending.');
+    }
+    throw error;
+  }
+  const others = await ctx.client.query<{ n: string }>(
+    `SELECT count(*) AS n FROM operator_account WHERE status = 'active' AND id <> $1`,
+    [actor.id],
+  );
+  return {
+    requestId,
+    expiresAt,
+    targetHandle: input.handle,
+    otherActiveOperators: Number(others.rows[0]?.n ?? 0),
+  };
+}
+
+/**
+ * Step 2: a DIFFERENT active operator approves. No password exists yet and nobody is shown one: approval only
+ * opens a one-time claim that the target operator alone can use with their own key.
+ */
+export async function approveCredentialReset(
+  ctx: OperatorContext,
+  input: { requestId: string; note: string },
+): Promise<{ targetHandle: string; claimUntil: Date; requestedBy: string }> {
+  const actor = await authenticate(ctx);
+  const note = requireText('note', input.note, MAX_REASON);
+  if (ctx.key === undefined) throw new OperatorError('This command needs an operator key.');
+  const key = ctx.key;
+  await ctx.client.query('BEGIN');
+  const row = await lockRequest(ctx, input.requestId).catch(async (e: unknown) => {
+    await ctx.client.query('ROLLBACK');
+    throw e;
+  });
+  await checkDecidable(
+    ctx,
+    actor,
+    row,
+    'credential_reset',
+    'operator.credential_reset_approval_refused',
+  );
+  try {
+    const target = (
+      await ctx.client.query<{ handle: string; status: string }>(
+        'SELECT handle, status FROM operator_account WHERE id = $1',
+        [row.target_operator_id],
+      )
+    ).rows[0];
+    if (target === undefined || target.status !== 'active') {
+      throw new OperatorError('The target is no longer an active operator.');
+    }
+    const requester = (
+      await ctx.client.query<{ handle: string }>(
+        'SELECT handle FROM operator_account WHERE id = $1',
+        [row.requester_id],
+      )
+    ).rows[0];
+    const now = ctx.now();
+    const claimUntil = new Date(now.getTime() + CREDENTIAL_CLAIM_HOURS * 3_600_000);
+    const payload = decisionPayload(row, 'approved', actor, now);
+    await ctx.client.query(
+      `UPDATE operator_request SET status = 'approved', decided_by = $2, decided_at = $3,
+              decision_note = $4, decision_payload = $5, decision_signature = $6 WHERE id = $1`,
+      [row.id, actor.id, now, note, payload, signText(key, payload)],
+    );
+    await ctx.client.query(
+      `INSERT INTO operator_credential_reset (request_id, target_operator_id, approved_at, expires_at)
+       VALUES ($1, $2, $3, $4)`,
+      [row.id, row.target_operator_id, now, claimUntil],
+    );
+    await record(ctx, actor, {
+      action: 'operator.credential_reset_approved',
+      reason: note,
+      outcome: 'success',
+      requestId: row.id,
+      coOperatorId: row.requester_id,
+      ...(row.verification_channel === null ? {} : { channel: row.verification_channel }),
+      metadata: { targetOperatorId: row.target_operator_id, handle: target.handle, claimUntil },
+    });
+    await ctx.client.query('COMMIT');
+    return { targetHandle: target.handle, claimUntil, requestedBy: requester?.handle ?? '' };
+  } catch (error) {
+    await ctx.client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  }
+}
+
+/**
+ * Step 3: the TARGET operator, with their own key, claims the approved reset once. The password and the
+ * authenticator are replaced, every dashboard session is ended, and a temporary password is returned (printed
+ * once on the target's own terminal). A claim cannot be repeated, used by anyone else, or used after it expires.
+ */
+export async function claimCredentialReset(
+  ctx: OperatorContext,
+  input: { requestId: string; email?: string },
+): Promise<{ temporaryPassword: string; requestedBy: string; approvedBy: string }> {
+  const actor = await authenticate(ctx);
+  if (ctx.hashPassword === undefined) throw new OperatorError('Password hashing is not available.');
+  const temporaryPassword = `Tmp-${randomBytes(15).toString('base64url')}`;
+  const hash = await ctx.hashPassword(temporaryPassword);
+  const supplied = input.email === undefined ? undefined : normalizeEmail(input.email);
+  if (supplied !== undefined && !isEmail(supplied))
+    throw new OperatorError('email is not a valid email address.');
+  await ctx.client.query('BEGIN');
+  try {
+    const found = await ctx.client.query<{
+      target_operator_id: string;
+      expires_at: Date;
+      claimed_at: Date | null;
+    }>(
+      'SELECT target_operator_id, expires_at, claimed_at FROM operator_credential_reset WHERE request_id = $1 FOR UPDATE',
+      [input.requestId],
+    );
+    const reset = found.rows[0];
+    const row = await lockRequest(ctx, input.requestId).catch(() => undefined);
+    const now = ctx.now();
+    const why =
+      reset === undefined || row === undefined
+        ? 'not_approved'
+        : reset.target_operator_id !== actor.id
+          ? 'not_target'
+          : reset.claimed_at !== null
+            ? 'already_claimed'
+            : reset.expires_at <= now
+              ? 'claim_expired'
+              : row.status !== 'approved' || row.kind !== 'credential_reset'
+                ? 'not_approved'
+                : undefined;
+    if (why !== undefined) {
+      await ctx.client.query('ROLLBACK');
+      return await refuse(
+        ctx,
+        actor,
+        {
+          action: 'operator.credentials_claim_refused',
+          reason: `Request ${input.requestId}`,
+          outcome: 'refused',
+          ...(row === undefined ? {} : { requestId: row.id }),
+          metadata: { why },
+        },
+        why === 'not_target'
+          ? 'That reset belongs to a different operator. Only the target can claim it.'
+          : why === 'already_claimed'
+            ? 'That reset was already claimed. Start a new request.'
+            : why === 'claim_expired'
+              ? 'The claim window has passed. Start a new request.'
+              : 'There is no approved credential reset with that id.',
+      );
+    }
+    if (reset === undefined || row === undefined) throw new OperatorError('Claim failed.');
+    // the request and its approval must still verify against the operators' registered keys
+    const keys = await ctx.client.query<{ id: string; public_key: string; handle: string }>(
+      'SELECT id, public_key, handle FROM operator_account WHERE id = ANY($1::uuid[])',
+      [[row.requester_id, row.decided_by ?? row.requester_id]],
+    );
+    const keyOf = (id: string | null) => keys.rows.find((k) => k.id === id);
+    const requester = keyOf(row.requester_id);
+    const decider = keyOf(row.decided_by);
+    const decision = (
+      await ctx.client.query<{ decision_payload: string; decision_signature: string }>(
+        'SELECT decision_payload, decision_signature FROM operator_request WHERE id = $1',
+        [row.id],
+      )
+    ).rows[0];
+    if (
+      requester === undefined ||
+      decider === undefined ||
+      decision === undefined ||
+      row.requester_payload !== canonicalJson(requestPayloadOf(row)) ||
+      !verifyText(requester.public_key, row.requester_payload, row.requester_signature) ||
+      !verifyText(decider.public_key, decision.decision_payload, decision.decision_signature) ||
+      !decision.decision_payload.includes(sha256Hex(row.requester_payload))
+    ) {
+      throw new OperatorError('The approval does not verify; the reset was not applied.');
+    }
+    // single use, atomically: a second claim updates no row
+    const claimed = await ctx.client.query(
+      `UPDATE operator_credential_reset SET claimed_at = $2
+        WHERE request_id = $1 AND claimed_at IS NULL AND expires_at > $2 RETURNING request_id`,
+      [row.id, now],
+    );
+    if (claimed.rowCount !== 1) throw new OperatorError('That reset was already claimed.');
+    const existing = await ctx.client.query<{ email: string }>(
+      'SELECT email FROM operator_credential WHERE operator_id = $1',
+      [actor.id],
+    );
+    const email = supplied ?? existing.rows[0]?.email;
+    if (email === undefined) {
+      throw new OperatorError(
+        'This is your first dashboard sign-in: pass --email with the address you will sign in with.',
+      );
+    }
+    try {
+      await ctx.client.query(
+        `INSERT INTO operator_credential (operator_id, email, password_hash, must_change_password, password_changed_at, created_at, updated_at)
+         VALUES ($1, $2, $3, true, $4, $4, $4)
+         ON CONFLICT (operator_id) DO UPDATE SET email = EXCLUDED.email, password_hash = EXCLUDED.password_hash,
+           must_change_password = true, password_changed_at = EXCLUDED.password_changed_at, totp_secret_enc = NULL,
+           totp_enrolled_at = NULL, totp_last_step = NULL, recovery_code_hashes = '{}', updated_at = EXCLUDED.updated_at`,
+        [actor.id, email, hash, now],
+      );
+    } catch (error) {
+      if ((error as { code?: string }).code === '23505') {
+        throw new OperatorError('Another operator already uses that email address.');
+      }
+      throw error;
+    }
+    await ctx.client.query(
+      `UPDATE operator_session SET revoked_at = $2, revoked_reason = 'credentials_reset'
+        WHERE operator_id = $1 AND revoked_at IS NULL`,
+      [actor.id, now],
+    );
+    await record(ctx, actor, {
+      action: 'operator.credentials_reset_claimed',
+      reason: `Credential reset ${row.id} claimed by the operator it was approved for`,
+      outcome: 'success',
+      requestId: row.id,
+      ...(decider.id === actor.id ? {} : { coOperatorId: decider.id }),
+      ...(row.verification_channel === null ? {} : { channel: row.verification_channel }),
+      metadata: {
+        targetOperatorId: actor.id,
+        requestedBy: requester.id,
+        approvedBy: decider.id,
+        mfaCleared: true,
+        sessionsEnded: true,
+      },
+    });
+    await ctx.client.query('COMMIT');
+    return { temporaryPassword, requestedBy: requester.handle, approvedBy: decider.handle };
+  } catch (error) {
+    await ctx.client.query('ROLLBACK').catch(() => undefined);
+    throw error;
+  }
 }
 
 // ------------------------------------------------------------------------------------------
@@ -1111,7 +1513,7 @@ export async function decideRequest(
 
 export interface RequestSummary {
   id: string;
-  kind: 'owner_recovery' | 'add_operator';
+  kind: 'owner_recovery' | 'add_operator' | 'credential_reset';
   status: 'pending' | 'approved' | 'rejected' | 'cancelled' | 'expired';
   requestedBy: string;
   decidedBy: string | null;
@@ -1126,7 +1528,7 @@ export async function listRequests(ctx: OperatorContext): Promise<RequestSummary
   await authenticate(ctx);
   const res = await ctx.client.query<{
     id: string;
-    kind: 'owner_recovery' | 'add_operator';
+    kind: 'owner_recovery' | 'add_operator' | 'credential_reset';
     status: 'pending' | 'approved' | 'rejected' | 'cancelled';
     requested_by: string;
     decided_by: string | null;
@@ -1136,10 +1538,11 @@ export async function listRequests(ctx: OperatorContext): Promise<RequestSummary
     verification_channel: string | null;
   }>(
     `SELECT r.id, r.kind, r.status, a.handle AS requested_by, d.handle AS decided_by,
-            r.created_at, r.expires_at, coalesce(r.owner_email, r.new_handle) AS subject, r.verification_channel
+            r.created_at, r.expires_at, coalesce(r.owner_email, r.new_handle, t.handle) AS subject, r.verification_channel
        FROM operator_request r
        JOIN operator_account a ON a.id = r.requester_id
        LEFT JOIN operator_account d ON d.id = r.decided_by
+       LEFT JOIN operator_account t ON t.id = r.target_operator_id
       ORDER BY r.created_at DESC LIMIT 100`,
   );
   const now = ctx.now();

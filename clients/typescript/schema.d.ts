@@ -279,6 +279,230 @@ export interface paths {
     readonly patch?: never;
     readonly trace?: never;
   };
+  readonly '/platform/operator/auth/login': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * Operator sign-in, step 1: email and password
+     * @description Returns a PENDING session token and what to do next: change the temporary password, enrol an authenticator, or enter a code. The token works only for that step. Rate limited with progressive delays.
+     */
+    readonly post: operations['OperatorAuthController_login'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/platform/operator/auth/logout': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * End this session
+     * @description Needs an operator session token: `Authorization: Bearer ops.…`. A business access token is not accepted.
+     */
+    readonly post: operations['OperatorAuthController_logout'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/platform/operator/auth/mfa/enrol': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * Start authenticator enrolment
+     * @description Needs an operator session token: `Authorization: Bearer ops.…`. A business access token is not accepted. Returns the TOTP secret and otpauth URI once. Calling again replaces the unconfirmed secret.
+     */
+    readonly post: operations['OperatorAuthController_startEnrolment'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/platform/operator/auth/mfa/enrol/confirm': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * Confirm enrolment with a code from the authenticator
+     * @description Needs an operator session token: `Authorization: Bearer ops.…`. A business access token is not accepted. Activates MFA, returns the ACTIVE session token (replacing the pending one) and one-time recovery codes, shown once.
+     */
+    readonly post: operations['OperatorAuthController_confirmEnrolment'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/platform/operator/auth/mfa/verify': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * Operator sign-in, step 2: authenticator code or recovery code
+     * @description Needs an operator session token: `Authorization: Bearer ops.…`. A business access token is not accepted. Returns the ACTIVE session token. A code works once; five wrong codes end the pending session. A RECOVERY code instead returns status mfa_enrolment_required: the authenticator is discarded and a new one must be enrolled.
+     */
+    readonly post: operations['OperatorAuthController_verifyMfa'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/platform/operator/auth/password/change': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * Change the operator password
+     * @description Needs an operator session token: `Authorization: Bearer ops.…`. A business access token is not accepted. Ends every session of this operator: sign in again with the new password.
+     */
+    readonly post: operations['OperatorAuthController_changePassword'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/platform/operator/auth/sessions/revoke-all': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * End every session of this operator, including this one
+     * @description Needs an operator session token: `Authorization: Bearer ops.…`. A business access token is not accepted.
+     */
+    readonly post: operations['OperatorAuthController_revokeAll'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/platform/operator/me': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    /**
+     * The signed-in operator and how far the sign-in has got
+     * @description Needs an operator session token: `Authorization: Bearer ops.…`. A business access token is not accepted.
+     */
+    readonly get: operations['OperatorAuthController_me'];
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/platform/operator/registration-invites': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    /**
+     * List registration invitations (newest first; never the codes)
+     * @description Needs an operator session token: `Authorization: Bearer ops.…`. A business access token is not accepted.
+     */
+    readonly get: operations['OperatorInvitesController_list'];
+    readonly put?: never;
+    /**
+     * Generate a registration code for a new business owner
+     * @description Needs an operator session token: `Authorization: Bearer ops.…`. A business access token is not accepted. The code is in this response only (Cache-Control: no-store) and can never be retrieved again.
+     */
+    readonly post: operations['OperatorInvitesController_create'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/platform/operator/registration-invites/{id}': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    /**
+     * One registration invitation (never the code)
+     * @description Needs an operator session token: `Authorization: Bearer ops.…`. A business access token is not accepted.
+     */
+    readonly get: operations['OperatorInvitesController_detail'];
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/platform/operator/registration-invites/{id}/revoke': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * Revoke an unused registration invitation
+     * @description Needs an operator session token: `Authorization: Bearer ops.…`. A business access token is not accepted. Only an unused, unexpired invitation can be revoked (409 otherwise).
+     */
+    readonly post: operations['OperatorInvitesController_revoke'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
   readonly '/products': {
     readonly parameters: {
       readonly query?: never;
@@ -1086,6 +1310,27 @@ export interface components {
        */
       readonly newPassword: string;
     };
+    readonly CreatedRegistrationInviteDto: {
+      /** @description The registration code. Returned ONCE, here only (Cache-Control: no-store); the server keeps just its SHA-256 and can never show it again. If it is lost, create a new invitation and revoke this one. */
+      readonly code: string;
+      /** Format: date-time */
+      readonly createdAt: string;
+      /** @description The only address that can register with this invitation. */
+      readonly email: string;
+      /** Format: date-time */
+      readonly expiresAt: string;
+      /** Format: uuid */
+      readonly id: string;
+      /** @description Handle of the operator who issued it. */
+      readonly issuedBy: string;
+      readonly note: string;
+      /** Format: date-time */
+      readonly revokedAt: Record<string, never> | null;
+      /** @enum {string} */
+      readonly status: 'UNUSED' | 'USED' | 'EXPIRED' | 'REVOKED';
+      /** Format: date-time */
+      readonly usedAt: Record<string, never> | null;
+    };
     readonly CreateInviteDto: {
       /** @example Amaka Obi */
       readonly inviteeName?: string;
@@ -1094,6 +1339,14 @@ export interface components {
        * @enum {string}
        */
       readonly role: 'manager' | 'attendant';
+    };
+    readonly CreateRegistrationInviteDto: {
+      /** @example amaka@example.com */
+      readonly email: string;
+      /** @description Label shown in the list; never a secret. */
+      readonly note?: string;
+      /** @default 14 */
+      readonly validityDays: number;
     };
     readonly ErrorDetailDto: {
       /**
@@ -1224,6 +1477,119 @@ export interface components {
       /** @enum {string} */
       readonly role: 'owner' | 'manager' | 'attendant';
     };
+    readonly OperatorChangePasswordDto: {
+      /**
+       * @description Required once an authenticator is enrolled (any active session): the current 6-digit code. Send this OR recoveryCode.
+       * @example 123456
+       */
+      readonly code?: string;
+      /** Format: password */
+      readonly currentPassword: string;
+      /**
+       * Format: password
+       * @description Same policy as business passwords.
+       */
+      readonly newPassword: string;
+      /**
+       * @description A one-time recovery code, instead of code.
+       * @example a1b2-c3d4-e5f6
+       */
+      readonly recoveryCode?: string;
+    };
+    readonly OperatorEnrolmentConfirmedDto: {
+      /**
+       * Format: date-time
+       * @description Hard end of the session.
+       */
+      readonly expiresAt: string;
+      /**
+       * Format: date-time
+       * @description Ends sooner if the session is idle; each request extends it.
+       */
+      readonly idleExpiresAt: string;
+      /** @description One-time recovery codes. Shown only now; store them safely. */
+      readonly recoveryCodes: readonly string[];
+      /** @description The new, fully authenticated session token. Replaces the pending token. */
+      readonly sessionToken: string;
+      /** @enum {string} */
+      readonly status: 'active';
+    };
+    readonly OperatorLoginDto: {
+      /** @example amaka@example.com */
+      readonly email: string;
+      /** Format: password */
+      readonly password: string;
+    };
+    readonly OperatorLoginResponseDto: {
+      /**
+       * Format: date-time
+       * @description This pending step must be finished before this time.
+       */
+      readonly expiresAt: string;
+      /** @description Opaque bearer token (`ops.` + 43 characters). Send as `Authorization: Bearer <token>`. */
+      readonly sessionToken: string;
+      /**
+       * @description What the operator must do next. The token only works for that step.
+       * @enum {string}
+       */
+      readonly status: 'password_change_required' | 'mfa_enrolment_required' | 'mfa_required';
+    };
+    readonly OperatorMeDto: {
+      readonly displayName: string;
+      /** Format: date-time */
+      readonly expiresAt: string;
+      readonly handle: string;
+      /** Format: date-time */
+      readonly idleExpiresAt: string;
+      /** Format: uuid */
+      readonly operatorId: string;
+      /** @enum {string} */
+      readonly stage: 'password_change' | 'mfa_enrolment' | 'mfa_required' | 'active';
+    };
+    readonly OperatorMfaEnrolmentDto: {
+      /** @description otpauth:// URI for an authenticator app or a QR code. Shown only now. */
+      readonly otpauthUri: string;
+      /** @description Base32 secret for manual entry. Shown only now. */
+      readonly secret: string;
+    };
+    readonly OperatorMfaVerifyDto: {
+      /**
+       * @description The 6-digit code. Send this OR recoveryCode.
+       * @example 123456
+       */
+      readonly code?: string;
+      /**
+       * @description One of the one-time recovery codes. Send this OR code.
+       * @example a1b2-c3d4-e5f6
+       */
+      readonly recoveryCode?: string;
+    };
+    readonly OperatorMfaVerifyResponseDto: {
+      /**
+       * Format: date-time
+       * @description Hard end of this session or step.
+       */
+      readonly expiresAt: string;
+      /**
+       * Format: date-time
+       * @description Idle end (the same as expiresAt for a pending step).
+       */
+      readonly idleExpiresAt: string;
+      /** @description The new session token. Replaces the pending token. */
+      readonly sessionToken: string;
+      /**
+       * @description active after an authenticator code. mfa_enrolment_required after a RECOVERY code: the authenticator was discarded, so enrol a new one (POST /auth/mfa/enrol, then /auth/mfa/enrol/confirm) before using the dashboard.
+       * @enum {string}
+       */
+      readonly status: 'active' | 'mfa_enrolment_required';
+    };
+    readonly OperatorTotpCodeDto: {
+      /**
+       * @description The 6-digit code from the authenticator app.
+       * @example 123456
+       */
+      readonly code: string;
+    };
     readonly ReadinessChecksDto: {
       /** @enum {string} */
       readonly database: 'up' | 'down';
@@ -1325,6 +1691,31 @@ export interface components {
       /** @enum {string} */
       readonly tokenType: 'Bearer';
       readonly user: components['schemas']['SessionUserDto'];
+    };
+    readonly RegistrationInviteDto: {
+      /** Format: date-time */
+      readonly createdAt: string;
+      /** @description The only address that can register with this invitation. */
+      readonly email: string;
+      /** Format: date-time */
+      readonly expiresAt: string;
+      /** Format: uuid */
+      readonly id: string;
+      /** @description Handle of the operator who issued it. */
+      readonly issuedBy: string;
+      readonly note: string;
+      /** Format: date-time */
+      readonly revokedAt: Record<string, never> | null;
+      /** @enum {string} */
+      readonly status: 'UNUSED' | 'USED' | 'EXPIRED' | 'REVOKED';
+      /** Format: date-time */
+      readonly usedAt: Record<string, never> | null;
+    };
+    readonly RegistrationInvitePageDto: {
+      readonly items: readonly components['schemas']['RegistrationInviteDto'][];
+      readonly page: number;
+      readonly pageSize: number;
+      readonly total: number;
     };
     readonly ResetCodeDto: {
       /** @description Shown once. Give it to the person; they use it at POST /auth/reset-password. */
@@ -2205,6 +2596,582 @@ export interface operations {
       };
       /** @description Missing, invalid or expired access token, or the session was ended. */
       readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly OperatorAuthController_login: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': components['schemas']['OperatorLoginDto'];
+      };
+    };
+    readonly responses: {
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['OperatorLoginResponseDto'];
+        };
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not signed in, or the credentials are wrong. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not allowed. */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Too many attempts. Wait and try again. */
+      readonly 429: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Error. */
+      readonly 503: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly OperatorAuthController_logout: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      /** @description Signed out. */
+      readonly 204: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Not signed in, or the credentials are wrong. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly OperatorAuthController_startEnrolment: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['OperatorMfaEnrolmentDto'];
+        };
+      };
+      /** @description Not signed in, or the credentials are wrong. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Error. */
+      readonly 503: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly OperatorAuthController_confirmEnrolment: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': components['schemas']['OperatorTotpCodeDto'];
+      };
+    };
+    readonly responses: {
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['OperatorEnrolmentConfirmedDto'];
+        };
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not signed in, or the credentials are wrong. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Conflicts with existing data. */
+      readonly 409: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Too many attempts. Wait and try again. */
+      readonly 429: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Error. */
+      readonly 503: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly OperatorAuthController_verifyMfa: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': components['schemas']['OperatorMfaVerifyDto'];
+      };
+    };
+    readonly responses: {
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['OperatorMfaVerifyResponseDto'];
+        };
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not signed in, or the credentials are wrong. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Conflicts with existing data. */
+      readonly 409: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Too many attempts. Wait and try again. */
+      readonly 429: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Error. */
+      readonly 503: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly OperatorAuthController_changePassword: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': components['schemas']['OperatorChangePasswordDto'];
+      };
+    };
+    readonly responses: {
+      /** @description Changed; all sessions ended. */
+      readonly 204: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not signed in, or the credentials are wrong. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Too many attempts. Wait and try again. */
+      readonly 429: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly OperatorAuthController_revokeAll: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      /** @description All sessions ended. */
+      readonly 204: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description Not signed in, or the credentials are wrong. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly OperatorAuthController_me: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['OperatorMeDto'];
+        };
+      };
+      /** @description Not signed in, or the credentials are wrong. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly OperatorInvitesController_list: {
+    readonly parameters: {
+      readonly query?: {
+        readonly page?: number;
+        readonly pageSize?: number;
+      };
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['RegistrationInvitePageDto'];
+        };
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not signed in, or the credentials are wrong. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly OperatorInvitesController_create: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': components['schemas']['CreateRegistrationInviteDto'];
+      };
+    };
+    readonly responses: {
+      readonly 201: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['CreatedRegistrationInviteDto'];
+        };
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not signed in, or the credentials are wrong. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Too many attempts. Wait and try again. */
+      readonly 429: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly OperatorInvitesController_detail: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path: {
+        readonly id: string;
+      };
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['RegistrationInviteDto'];
+        };
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not signed in, or the credentials are wrong. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not found (also returned for records that belong to another business). */
+      readonly 404: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly OperatorInvitesController_revoke: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path: {
+        readonly id: string;
+      };
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['RegistrationInviteDto'];
+        };
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not signed in, or the credentials are wrong. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not found (also returned for records that belong to another business). */
+      readonly 404: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Conflicts with existing data. */
+      readonly 409: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Too many attempts. Wait and try again. */
+      readonly 429: {
         headers: {
           readonly [name: string]: unknown;
         };

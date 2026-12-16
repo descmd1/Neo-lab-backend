@@ -1,17 +1,24 @@
 import { Injectable, Logger, type CanActivate, type ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import type { FastifyRequest } from 'fastify';
-import { ACCESS_METADATA, type AccessRequirement } from '../../platform/http/access.js';
+import {
+  ACCESS_METADATA,
+  type AccessRequirement,
+  type OperatorStage,
+} from '../../platform/http/access.js';
 import { ApiException } from '../../platform/http/errors.js';
 import { requestContext } from '../../platform/logging/request-context.js';
 import { AUDIT_DENIED_METADATA, type AuditDeniedRule } from './access.decorators.js';
 import { AuditService } from './audit.service.js';
 import type { AuthContext } from './auth-context.js';
 import { can, isPermission } from './rbac/permissions.js';
+import { OperatorSessionService } from './operator-session.service.js';
 import { SessionService } from './session.service.js';
 import { TokenService } from './token.service.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const OPERATOR_BEARER_RE = /^Bearer (ops\.[A-Za-z0-9_-]{43})$/;
 
 const BEARER_RE = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/i;
 
@@ -34,6 +41,7 @@ export class AccessGuard implements CanActivate {
     private readonly tokens: TokenService,
     private readonly sessions: SessionService,
     private readonly audit: AuditService,
+    private readonly operatorSessions: OperatorSessionService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -49,6 +57,8 @@ export class AccessGuard implements CanActivate {
       throw new ApiException('forbidden');
     }
     if (requirement.kind === 'public') return true;
+    if (requirement.kind === 'operator')
+      return this.authenticateOperator(context, requirement.stages);
 
     const request = context.switchToHttp().getRequest<FastifyRequest>();
     const header = request.headers.authorization;
@@ -79,6 +89,25 @@ export class AccessGuard implements CanActivate {
         throw new ApiException('forbidden');
       }
     }
+    return true;
+  }
+
+  /**
+   * Platform Operator routes: an `ops.` bearer token for a live session in an allowed stage. A business
+   * access token is not even looked at (it is a JWT, an operator token is not), so neither kind of
+   * credential can ever open the other's routes.
+   */
+  private async authenticateOperator(
+    context: ExecutionContext,
+    stages: readonly OperatorStage[],
+  ): Promise<boolean> {
+    const request = context.switchToHttp().getRequest<FastifyRequest>();
+    const header = request.headers.authorization;
+    const token = typeof header === 'string' ? OPERATOR_BEARER_RE.exec(header)?.[1] : undefined;
+    if (token === undefined) throw new ApiException('unauthenticated');
+    const operator = await this.operatorSessions.authenticate(token, stages);
+    if (operator === undefined) throw new ApiException('unauthenticated');
+    request.operator = operator;
     return true;
   }
 

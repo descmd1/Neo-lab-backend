@@ -58,6 +58,17 @@ describe('OpenAPI document and generated client', () => {
       '/categories/{id}',
       '/health',
       '/me',
+      '/platform/operator/auth/login',
+      '/platform/operator/auth/logout',
+      '/platform/operator/auth/mfa/enrol',
+      '/platform/operator/auth/mfa/enrol/confirm',
+      '/platform/operator/auth/mfa/verify',
+      '/platform/operator/auth/password/change',
+      '/platform/operator/auth/sessions/revoke-all',
+      '/platform/operator/me',
+      '/platform/operator/registration-invites',
+      '/platform/operator/registration-invites/{id}',
+      '/platform/operator/registration-invites/{id}/revoke',
       '/products',
       '/products/from-catalogue',
       '/products/{id}',
@@ -229,6 +240,8 @@ describe('OpenAPI document and generated client', () => {
     for (const [name, schema] of Object.entries(schemas)) {
       if (/^(Login|Register|ChangePassword|ResetPassword|AcceptInvite|Refresh)Dto$/.test(name))
         continue; // request bodies legitimately carry passwords
+      // the one-time TOTP secret returned to the authenticated operator during enrolment (shown once)
+      if (name === 'OperatorMfaEnrolmentDto') continue;
       expect(
         Object.keys((schema as { properties?: object }).properties ?? {}).filter((k) =>
           forbidden.test(k),

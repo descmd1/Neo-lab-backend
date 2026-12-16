@@ -431,6 +431,42 @@ export interface OperatorAuditTable {
   signature: string | null;
 }
 
+export interface OperatorCredentialTable {
+  operator_id: string;
+  email: string;
+  password_hash: string;
+  must_change_password: Generated<boolean>;
+  password_changed_at: Date;
+  totp_secret_enc: string | null;
+  totp_enrolled_at: Date | null;
+  totp_last_step: string | null;
+  recovery_code_hashes: Generated<string[]>;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export interface OperatorCredentialResetTable {
+  request_id: string;
+  target_operator_id: string;
+  approved_at: Date;
+  expires_at: Date;
+  claimed_at: Date | null;
+}
+
+export interface OperatorSessionTable {
+  id: Generated<string>;
+  operator_id: string;
+  token_hash: string;
+  stage: 'password_change' | 'mfa_enrolment' | 'mfa_required' | 'active';
+  created_at: Date;
+  expires_at: Date;
+  idle_expires_at: Date;
+  last_seen_at: Date;
+  mfa_failures: Generated<number>;
+  revoked_at: Date | null;
+  revoked_reason: string | null;
+}
+
 export interface OperatorAccountTable {
   id: Generated<string>;
   handle: string;
@@ -446,7 +482,8 @@ export interface OperatorAccountTable {
 
 export interface OperatorRequestTable {
   id: Generated<string>;
-  kind: 'owner_recovery' | 'add_operator';
+  kind: 'owner_recovery' | 'add_operator' | 'credential_reset';
+  target_operator_id: string | null;
   requester_id: string;
   created_at: Date;
   expires_at: Date;
@@ -507,6 +544,9 @@ export interface DB {
   registration_invite: RegistrationInviteTable;
   operator_audit: OperatorAuditTable;
   operator_account: OperatorAccountTable;
+  operator_credential: OperatorCredentialTable;
+  operator_session: OperatorSessionTable;
+  operator_credential_reset: OperatorCredentialResetTable;
   operator_request: OperatorRequestTable;
   purchase_order: PurchaseOrderTable;
   sync_conflict: SyncConflictTable;

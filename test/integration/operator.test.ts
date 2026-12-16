@@ -1057,10 +1057,16 @@ describe('owner password recovery needs two different, authenticated operators',
   it('the application role cannot read or write operator accounts, requests or the audit', async () => {
     const app = await db.appClient();
     try {
-      for (const table of ['operator_account', 'operator_request', 'operator_audit']) {
+      // requests and the audit are unreadable; accounts expose public identity columns only (0013)
+      for (const table of ['operator_request', 'operator_audit']) {
         await expect(app.query(`SELECT 1 FROM ${table}`)).rejects.toMatchObject({ code: '42501' });
+      }
+      for (const table of ['operator_account', 'operator_request', 'operator_audit']) {
         await expect(app.query(`DELETE FROM ${table}`)).rejects.toMatchObject({ code: '42501' });
       }
+      await expect(app.query('SELECT * FROM operator_account')).rejects.toMatchObject({
+        code: '42501',
+      });
       await expect(
         app.query(`UPDATE operator_account SET status = 'active'`),
       ).rejects.toMatchObject({ code: '42501' });

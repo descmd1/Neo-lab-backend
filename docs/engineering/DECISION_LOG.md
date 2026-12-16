@@ -651,3 +651,48 @@ _Options and consequences._
 **Online and offline are told apart** by comparing the void's device time with the server's receipt time. The server cannot know whether a phone really was offline, so the offline allowance is a bounded, flagged concession, not proof.
 
 **Known limits.** (a) An Attendant on the same device can backdate a void within 24 hours of the sale and have it accepted (and flagged) as an offline void, once, without a prior refusal. (b) A genuinely offline Attendant for more than 24 hours needs a Manager. (c) The refusal memory reads the audit log; repeated refused attempts each add an audit row. (d) The `server_window` refusal reason is reachable only when the sale's own device time was in the future (an honest online void after the window is refused earlier, as `device_window`). (e) No migration; the PWA is unchanged.
+
+### D-070 Platform Operator registration invitations over HTTP (2026-12-15) — **authentication part superseded by D-071 (2026-12-16); the invitation endpoints and migration 0013 remain**
+
+**Decision (approved by the owner).** Operators issue, list and revoke registration invitations through `POST/GET /platform/operator/registration-invites` and `POST .../:id/revoke`, authenticated by an Ed25519 signature per request (no password, token or stored secret), using the existing operator identities and signed audit. Full contract: `OPERATOR_API.md`. **Database (approved "Option 1"):** migration `0013_operator_api` plus column grants in `grantRuntimeRole` give the application role the narrowest access; no database-owner credential is used by the API. **Unchanged:** the invitation format and rules, `POST /auth/register`, the CLI. **Known limits:** see `OPERATOR_API.md`.
+
+### D-071 Platform Operator dashboard sign-in: password + TOTP sessions for routine work; signed commands kept for provisioning and recovery (2026-12-16)
+
+**Status.** Proposed by the owner on 2026-12-16 as a formal amendment of D-045, implemented on branch `feature/operator-session-auth`; not yet reviewed or merged. D-070 (signed HTTP requests) was never merged; this entry replaces its authentication part.
+
+**Why D-045 existed.** On 2026-12-06 the owner required that typed names are not proof of identity, that Owner recovery involve two genuinely distinct, independently authenticated operators, and that the shared database-owner credential is not identity (D-043). The engineer designed Ed25519 operator identities: a private key on the operator's own machine, signed commands, signed append-only audit, and chose them over passwords or TOTP because "the secret would have to be stored where the database credential can read it".
+
+**Why routine dashboard work is simplified.** A browser console would need the operator's encrypted key file, scrypt in the browser and hand-built request signing, which is heavy for the other team's frontend and for the operator, and is not needed for low-frequency routine actions (issue, list, revoke a registration invitation). Owner recovery and operator lifecycle are different: they are rare, high-impact, and need non-repudiation.
+
+**The decision (hybrid).**
+
+1. **Routine dashboard actions** use dedicated operator accounts: email + password (Argon2id, the existing `PasswordService`), then mandatory TOTP, then a server-side operator session (opaque `ops.` token, SHA-256 stored, 15 min idle, 8 h hard limit, 5 min for pending steps), revocable, re-checked against the database on every request.
+2. **The signed Ed25519 command line stays** for: first operator bootstrap, adding operators (two-person), disabling operators, Owner recovery (two distinct operators; the requester can never approve; disabled operators cannot approve), and provisioning or resetting dashboard credentials (`operator account set-credentials`). Its audit rows remain signed and `operator audit-verify` still verifies them.
+3. **Invitation rules unchanged** (256-bit code, hash only, email-bound, 1 to 90 days, single use, revocable, shown once). New: `Cache-Control: no-store` on every operator response.
+4. **Database (migration `0014_operator_web_auth`).** `operator_credential` (password hash, TOTP secret encrypted with an environment key, recovery-code hashes, replay step), `operator_session`, an unsigned-audit insert policy limited to listed actions, and a deferred trigger that refuses to commit an invitation or revocation without its audit row. The application role cannot create or delete credentials.
+
+**How D-043 is preserved.** Nothing about Owner recovery changed: it is still two distinct signed operators through `operator_request`, enforced by command, trigger and CHECK.
+
+**Auditability and accountability.** Every sign-in event, MFA state change, password change, logout, session revocation, invitation creation and revocation records the operator id in `operator_audit`, in the same transaction as the action (no audit row, no action). Credential provisioning and reset are signed by the acting operator and record the target.
+
+**Trade-offs that remain (accepted knowingly).**
+
+- Dashboard audit rows are server-written, not signed by the operator: they show what the server recorded, not cryptographic proof. A party holding the database-owner credential or a fully compromised application server (which also holds `OPERATOR_MFA_KEY`) can impersonate an operator in the dashboard. The Ed25519 properties still hold for recovery and lifecycle.
+- A deferred trigger makes "no invitation without audit row" a consistency guarantee; it cannot stop a compromised application from writing both rows.
+- `set-credentials` for a **colleague** lets any active operator take over that colleague's dashboard identity (reset password, enrol their own authenticator). It is signed and recorded with both identities, but it is not two-person. Recommended: keep the number of operators small, use it only for self-provisioning and lost-device recovery, and review these audit rows. OPEN: whether to require two operators for resetting another operator's credentials.
+- Rate limits are in memory: a single API instance only. Shared limiting is required before running more than one instance.
+- The TOTP secret must be recoverable by the server, so it is encrypted (AES-256-GCM, bound to the operator id) with `OPERATOR_MFA_KEY`, an environment key separate from the database credentials. No KMS or managed secret store exists in this project; rotation uses `OPERATOR_MFA_KEY_PREVIOUS` (secrets are re-encrypted on use) and is documented in the runbook.
+
+**What of D-045 is superseded and what remains.** Superseded: "every operator command is authenticated by a signature", for the three registration-invitation dashboard actions only, and the statement that passwords/TOTP were rejected, for that use only. Remains in force: Ed25519 identities and `operator_account`, signed audit and `operator audit-verify`, two-person Owner recovery, two-person operator addition, the command-line invitation commands, and the rule that the shared database credential is not identity.
+
+**Not decided here.** Email delivery of registration codes (needs a separate provider decision); shared rate limiting (needed before scaling out).
+
+### D-072 Resetting another operator's dashboard credentials needs two operators; password change needs MFA (2026-12-16)
+
+**Status.** Decided by the owner on 2026-12-16 (resolves the open item in D-071); implemented on `feature/operator-session-auth`, not yet reviewed or merged. Migration `0015_operator_credential_reset`.
+
+**Decisions.** (1) Giving a colleague dashboard credentials, or resetting anyone's existing credentials, needs a second, distinct, active operator. (2) An operator changing their own password must present the current password **and** a current authenticator code (or a recovery code). (3) A reset is attributable to the requester, the approver and the target. D-043 (two-person Owner recovery), the signed command line and the dashboard password + TOTP model are unchanged.
+
+**Mechanism.** A third kind of two-person request, `credential_reset`, uses the same machinery as Owner recovery and adding an operator: the requester signs the request, a different active operator signs the approval, and the database refuses an approval by the requester (CHECK) and requires both to be active (trigger). Approval shows nobody a password: it opens a one-time, 24-hour claim (`operator_credential_reset`) that only the **target** can use, with their own Ed25519 key. The claim replaces the password, clears the authenticator and recovery codes, ends all the target's dashboard sessions, and prints the temporary password once on the target's terminal. A claim is one atomic update, so it cannot be replayed; it fails for anyone but the target, before approval, and after expiry; every refusal is recorded. `operator account set-credentials` now works only for your own first-time provisioning. No HTTP endpoint creates or resets operators.
+
+**Trade-offs.** If the target also lost their signing key, credentials cannot be reset (disable and add a new operator by the two-person procedure). With only two operators, the target may be the approver of a reset someone else requested (they are distinct from the requester). A party with the database-owner credential can still write credentials directly (the shared credential is not identity, D-045); such a write carries no valid signed request and is not in the audit.

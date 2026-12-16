@@ -123,6 +123,93 @@
         ],
         "type": "object"
       },
+      "CreateRegistrationInviteDto": {
+        "properties": {
+          "email": {
+            "example": "amaka@example.com",
+            "maxLength": 254,
+            "type": "string"
+          },
+          "note": {
+            "description": "Label shown in the list; never a secret.",
+            "maxLength": 200,
+            "type": "string"
+          },
+          "validityDays": {
+            "default": 14,
+            "maximum": 90,
+            "minimum": 1,
+            "type": "number"
+          }
+        },
+        "required": [
+          "email"
+        ],
+        "type": "object"
+      },
+      "CreatedRegistrationInviteDto": {
+        "properties": {
+          "code": {
+            "description": "The registration code. Returned ONCE, here only (Cache-Control: no-store); the server keeps just its SHA-256 and can never show it again. If it is lost, create a new invitation and revoke this one.",
+            "type": "string"
+          },
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "email": {
+            "description": "The only address that can register with this invitation.",
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "issuedBy": {
+            "description": "Handle of the operator who issued it.",
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "revokedAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "object"
+          },
+          "status": {
+            "enum": [
+              "UNUSED",
+              "USED",
+              "EXPIRED",
+              "REVOKED"
+            ],
+            "type": "string"
+          },
+          "usedAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "status",
+          "note",
+          "issuedBy",
+          "createdAt",
+          "expiresAt",
+          "usedAt",
+          "revokedAt",
+          "code"
+        ],
+        "type": "object"
+      },
       "ErrorDetailDto": {
         "properties": {
           "field": {
@@ -402,6 +489,241 @@
         ],
         "type": "object"
       },
+      "OperatorChangePasswordDto": {
+        "properties": {
+          "code": {
+            "description": "Required once an authenticator is enrolled (any active session): the current 6-digit code. Send this OR recoveryCode.",
+            "example": "123456",
+            "type": "string"
+          },
+          "currentPassword": {
+            "format": "password",
+            "maxLength": 128,
+            "type": "string"
+          },
+          "newPassword": {
+            "description": "Same policy as business passwords.",
+            "format": "password",
+            "maxLength": 128,
+            "minLength": 10,
+            "type": "string"
+          },
+          "recoveryCode": {
+            "description": "A one-time recovery code, instead of code.",
+            "example": "a1b2-c3d4-e5f6",
+            "type": "string"
+          }
+        },
+        "required": [
+          "currentPassword",
+          "newPassword"
+        ],
+        "type": "object"
+      },
+      "OperatorEnrolmentConfirmedDto": {
+        "properties": {
+          "expiresAt": {
+            "description": "Hard end of the session.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "idleExpiresAt": {
+            "description": "Ends sooner if the session is idle; each request extends it.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "recoveryCodes": {
+            "description": "One-time recovery codes. Shown only now; store them safely.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sessionToken": {
+            "description": "The new, fully authenticated session token. Replaces the pending token.",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "active"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "sessionToken",
+          "expiresAt",
+          "idleExpiresAt",
+          "recoveryCodes"
+        ],
+        "type": "object"
+      },
+      "OperatorLoginDto": {
+        "properties": {
+          "email": {
+            "example": "amaka@example.com",
+            "maxLength": 254,
+            "type": "string"
+          },
+          "password": {
+            "format": "password",
+            "maxLength": 128,
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "password"
+        ],
+        "type": "object"
+      },
+      "OperatorLoginResponseDto": {
+        "properties": {
+          "expiresAt": {
+            "description": "This pending step must be finished before this time.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "sessionToken": {
+            "description": "Opaque bearer token (`ops.` + 43 characters). Send as `Authorization: Bearer <token>`.",
+            "type": "string"
+          },
+          "status": {
+            "description": "What the operator must do next. The token only works for that step.",
+            "enum": [
+              "password_change_required",
+              "mfa_enrolment_required",
+              "mfa_required"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "sessionToken",
+          "expiresAt"
+        ],
+        "type": "object"
+      },
+      "OperatorMeDto": {
+        "properties": {
+          "displayName": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "handle": {
+            "type": "string"
+          },
+          "idleExpiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "operatorId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "stage": {
+            "enum": [
+              "password_change",
+              "mfa_enrolment",
+              "mfa_required",
+              "active"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "operatorId",
+          "handle",
+          "displayName",
+          "stage",
+          "expiresAt",
+          "idleExpiresAt"
+        ],
+        "type": "object"
+      },
+      "OperatorMfaEnrolmentDto": {
+        "properties": {
+          "otpauthUri": {
+            "description": "otpauth:// URI for an authenticator app or a QR code. Shown only now.",
+            "type": "string"
+          },
+          "secret": {
+            "description": "Base32 secret for manual entry. Shown only now.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "secret",
+          "otpauthUri"
+        ],
+        "type": "object"
+      },
+      "OperatorMfaVerifyDto": {
+        "properties": {
+          "code": {
+            "description": "The 6-digit code. Send this OR recoveryCode.",
+            "example": "123456",
+            "type": "string"
+          },
+          "recoveryCode": {
+            "description": "One of the one-time recovery codes. Send this OR code.",
+            "example": "a1b2-c3d4-e5f6",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "OperatorMfaVerifyResponseDto": {
+        "properties": {
+          "expiresAt": {
+            "description": "Hard end of this session or step.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "idleExpiresAt": {
+            "description": "Idle end (the same as expiresAt for a pending step).",
+            "format": "date-time",
+            "type": "string"
+          },
+          "sessionToken": {
+            "description": "The new session token. Replaces the pending token.",
+            "type": "string"
+          },
+          "status": {
+            "description": "active after an authenticator code. mfa_enrolment_required after a RECOVERY code: the authenticator was discarded, so enrol a new one (POST /auth/mfa/enrol, then /auth/mfa/enrol/confirm) before using the dashboard.",
+            "enum": [
+              "active",
+              "mfa_enrolment_required"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "sessionToken",
+          "expiresAt",
+          "idleExpiresAt"
+        ],
+        "type": "object"
+      },
+      "OperatorTotpCodeDto": {
+        "properties": {
+          "code": {
+            "description": "The 6-digit code from the authenticator app.",
+            "example": "123456",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "type": "object"
+      },
       "ReadinessChecksDto": {
         "properties": {
           "database": {
@@ -650,6 +972,90 @@
           "deviceId",
           "user",
           "business"
+        ],
+        "type": "object"
+      },
+      "RegistrationInviteDto": {
+        "properties": {
+          "createdAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "email": {
+            "description": "The only address that can register with this invitation.",
+            "type": "string"
+          },
+          "expiresAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "issuedBy": {
+            "description": "Handle of the operator who issued it.",
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "revokedAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "object"
+          },
+          "status": {
+            "enum": [
+              "UNUSED",
+              "USED",
+              "EXPIRED",
+              "REVOKED"
+            ],
+            "type": "string"
+          },
+          "usedAt": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "status",
+          "note",
+          "issuedBy",
+          "createdAt",
+          "expiresAt",
+          "usedAt",
+          "revokedAt"
+        ],
+        "type": "object"
+      },
+      "RegistrationInvitePageDto": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RegistrationInviteDto"
+            },
+            "type": "array"
+          },
+          "page": {
+            "type": "number"
+          },
+          "pageSize": {
+            "type": "number"
+          },
+          "total": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "items",
+          "page",
+          "pageSize",
+          "total"
         ],
         "type": "object"
       },
@@ -1823,6 +2229,709 @@
         "summary": "The signed-in person, their business and what their role may do",
         "tags": [
           "me"
+        ]
+      }
+    },
+    "/platform/operator/auth/login": {
+      "post": {
+        "description": "Returns a PENDING session token and what to do next: change the temporary password, enrol an authenticator, or enter a code. The token works only for that step. Rate limited with progressive delays.",
+        "operationId": "OperatorAuthController_login",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OperatorLoginDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorLoginResponseDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not signed in, or the credentials are wrong."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not allowed."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Too many attempts. Wait and try again."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "summary": "Operator sign-in, step 1: email and password",
+        "tags": [
+          "platform-operator"
+        ]
+      }
+    },
+    "/platform/operator/auth/logout": {
+      "post": {
+        "description": "Needs an operator session token: `Authorization: Bearer ops.…`. A business access token is not accepted.",
+        "operationId": "OperatorAuthController_logout",
+        "parameters": [],
+        "responses": {
+          "204": {
+            "description": "Signed out."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not signed in, or the credentials are wrong."
+          }
+        },
+        "summary": "End this session",
+        "tags": [
+          "platform-operator"
+        ]
+      }
+    },
+    "/platform/operator/auth/mfa/enrol": {
+      "post": {
+        "description": "Needs an operator session token: `Authorization: Bearer ops.…`. A business access token is not accepted. Returns the TOTP secret and otpauth URI once. Calling again replaces the unconfirmed secret.",
+        "operationId": "OperatorAuthController_startEnrolment",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorMfaEnrolmentDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not signed in, or the credentials are wrong."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "summary": "Start authenticator enrolment",
+        "tags": [
+          "platform-operator"
+        ]
+      }
+    },
+    "/platform/operator/auth/mfa/enrol/confirm": {
+      "post": {
+        "description": "Needs an operator session token: `Authorization: Bearer ops.…`. A business access token is not accepted. Activates MFA, returns the ACTIVE session token (replacing the pending one) and one-time recovery codes, shown once.",
+        "operationId": "OperatorAuthController_confirmEnrolment",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OperatorTotpCodeDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorEnrolmentConfirmedDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not signed in, or the credentials are wrong."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Conflicts with existing data."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Too many attempts. Wait and try again."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "summary": "Confirm enrolment with a code from the authenticator",
+        "tags": [
+          "platform-operator"
+        ]
+      }
+    },
+    "/platform/operator/auth/mfa/verify": {
+      "post": {
+        "description": "Needs an operator session token: `Authorization: Bearer ops.…`. A business access token is not accepted. Returns the ACTIVE session token. A code works once; five wrong codes end the pending session. A RECOVERY code instead returns status mfa_enrolment_required: the authenticator is discarded and a new one must be enrolled.",
+        "operationId": "OperatorAuthController_verifyMfa",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OperatorMfaVerifyDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorMfaVerifyResponseDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not signed in, or the credentials are wrong."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Conflicts with existing data."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Too many attempts. Wait and try again."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "summary": "Operator sign-in, step 2: authenticator code or recovery code",
+        "tags": [
+          "platform-operator"
+        ]
+      }
+    },
+    "/platform/operator/auth/password/change": {
+      "post": {
+        "description": "Needs an operator session token: `Authorization: Bearer ops.…`. A business access token is not accepted. Ends every session of this operator: sign in again with the new password.",
+        "operationId": "OperatorAuthController_changePassword",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OperatorChangePasswordDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Changed; all sessions ended."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not signed in, or the credentials are wrong."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Too many attempts. Wait and try again."
+          }
+        },
+        "summary": "Change the operator password",
+        "tags": [
+          "platform-operator"
+        ]
+      }
+    },
+    "/platform/operator/auth/sessions/revoke-all": {
+      "post": {
+        "description": "Needs an operator session token: `Authorization: Bearer ops.…`. A business access token is not accepted.",
+        "operationId": "OperatorAuthController_revokeAll",
+        "parameters": [],
+        "responses": {
+          "204": {
+            "description": "All sessions ended."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not signed in, or the credentials are wrong."
+          }
+        },
+        "summary": "End every session of this operator, including this one",
+        "tags": [
+          "platform-operator"
+        ]
+      }
+    },
+    "/platform/operator/me": {
+      "get": {
+        "description": "Needs an operator session token: `Authorization: Bearer ops.…`. A business access token is not accepted.",
+        "operationId": "OperatorAuthController_me",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorMeDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not signed in, or the credentials are wrong."
+          }
+        },
+        "summary": "The signed-in operator and how far the sign-in has got",
+        "tags": [
+          "platform-operator"
+        ]
+      }
+    },
+    "/platform/operator/registration-invites": {
+      "get": {
+        "description": "Needs an operator session token: `Authorization: Bearer ops.…`. A business access token is not accepted.",
+        "operationId": "OperatorInvitesController_list",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "type": "number"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "number"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistrationInvitePageDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not signed in, or the credentials are wrong."
+          }
+        },
+        "summary": "List registration invitations (newest first; never the codes)",
+        "tags": [
+          "platform-operator"
+        ]
+      },
+      "post": {
+        "description": "Needs an operator session token: `Authorization: Bearer ops.…`. A business access token is not accepted. The code is in this response only (Cache-Control: no-store) and can never be retrieved again.",
+        "operationId": "OperatorInvitesController_create",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRegistrationInviteDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedRegistrationInviteDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not signed in, or the credentials are wrong."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Too many attempts. Wait and try again."
+          }
+        },
+        "summary": "Generate a registration code for a new business owner",
+        "tags": [
+          "platform-operator"
+        ]
+      }
+    },
+    "/platform/operator/registration-invites/{id}": {
+      "get": {
+        "description": "Needs an operator session token: `Authorization: Bearer ops.…`. A business access token is not accepted.",
+        "operationId": "OperatorInvitesController_detail",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistrationInviteDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not signed in, or the credentials are wrong."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not found (also returned for records that belong to another business)."
+          }
+        },
+        "summary": "One registration invitation (never the code)",
+        "tags": [
+          "platform-operator"
+        ]
+      }
+    },
+    "/platform/operator/registration-invites/{id}/revoke": {
+      "post": {
+        "description": "Needs an operator session token: `Authorization: Bearer ops.…`. A business access token is not accepted. Only an unused, unexpired invitation can be revoked (409 otherwise).",
+        "operationId": "OperatorInvitesController_revoke",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegistrationInviteDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not signed in, or the credentials are wrong."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not found (also returned for records that belong to another business)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Conflicts with existing data."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Too many attempts. Wait and try again."
+          }
+        },
+        "summary": "Revoke an unused registration invitation",
+        "tags": [
+          "platform-operator"
         ]
       }
     },
