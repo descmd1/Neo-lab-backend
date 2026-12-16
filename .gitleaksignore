@@ -1,0 +1,10 @@
+# Gitleaks: exact fingerprints of three reviewed false positives (PR #9). Nothing else is suppressed.
+# Each fingerprint is <commit>:<file>:<rule>:<line>, so it matches one line in one commit only.
+# Investigation and evidence: docs/engineering/PR_9_GITLEAKS_INVESTIGATION.md
+#
+# RFC 6238 appendix B public test key (decodes to the published ASCII test key), used by the TOTP unit tests:
+3f280ad21341a3c7bd927980815f5dc83ed30ac4:src/modules/auth/operator-mfa.test.ts:generic-api-key:15
+#
+# Disposable integration-test password fixtures (throwaway operator accounts in test databases the harness drops):
+3f280ad21341a3c7bd927980815f5dc83ed30ac4:test/integration/operator-api.test.ts:generic-api-key:174
+3f280ad21341a3c7bd927980815f5dc83ed30ac4:test/integration/operator-api.test.ts:generic-api-key:179
