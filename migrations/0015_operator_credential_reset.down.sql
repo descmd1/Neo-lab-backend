@@ -9,6 +9,7 @@ BEGIN
 END $$;
 
 DROP TABLE operator_credential_reset;
+DROP FUNCTION operator_credential_reset_requires_approval();
 DROP FUNCTION operator_credential_reset_guard();
 
 DROP INDEX operator_request_one_pending_credential_reset;

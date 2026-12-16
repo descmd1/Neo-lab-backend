@@ -897,6 +897,37 @@ describe('migration 0009 (count review, DEF-028)', () => {
   });
 });
 
+describe('migration 0015 once credential resets exist', () => {
+  it('refuses to roll back past signed history, and rolls back cleanly when none exists', async () => {
+    const db = await freshDb(true);
+    const c = await db.ownerClient();
+    try {
+      // nothing used yet: 0015 reverts and re-applies
+      expect(await migrateDown(c, dir, 1)).toEqual(['0015_operator_credential_reset']);
+      expect(await migrateUp(c, dir)).toEqual(['0015_operator_credential_reset']);
+      // a credential-reset request exists (written directly here): the down migration must refuse
+      const op = await c.query<{ id: string }>(
+        `INSERT INTO operator_account (handle, display_name, public_key, fingerprint, created_at, added_via)
+         VALUES ('down.test', 'Down Test', 'MCowBQYDK2VwAyEA' || repeat('A', 43) || '=', repeat('a', 64), now(), 'bootstrap') RETURNING id`,
+      );
+      const id = op.rows[0]?.id ?? '';
+      await c.query(
+        `INSERT INTO operator_request (kind, requester_id, created_at, expires_at, reason, verification_channel, target_operator_id, requester_payload, requester_signature)
+         VALUES ('credential_reset', $1, now(), now() + interval '1 day', 'r', 'call', $1, 'p', 's')`,
+        [id],
+      );
+      await expect(migrateDown(c, dir, 1)).rejects.toMatchObject({ code: 'AF002' });
+      // the refusal left the schema and the history intact
+      expect((await migrationStatus(c, dir)).applied.at(-1)).toBe('0015_operator_credential_reset');
+      expect(
+        (await c.query("SELECT 1 FROM operator_request WHERE kind = 'credential_reset'")).rowCount,
+      ).toBe(1);
+    } finally {
+      await c.end();
+    }
+  });
+});
+
 describe('migration safety', () => {
   it('detects a migration edited after it was applied', async () => {
     const db = await freshDb(true);

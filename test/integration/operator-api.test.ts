@@ -335,26 +335,160 @@ describe('MFA at sign-in', () => {
     expect(right.statusCode).toBe(401);
   });
 
-  it('accepts a recovery code once', async () => {
+  it('a recovery code works once and forces a NEW authenticator to be enrolled', async () => {
     const op = await newActive();
-    const verify = async (recoveryCode: string) => {
-      const login = await call('POST', `${BASE}/auth/login`, {
-        body: { email: op.email, password: op.password },
-      });
-      return call('POST', `${BASE}/auth/mfa/verify`, {
-        headers: opHeaders(login.json<{ sessionToken: string }>().sessionToken),
-        body: { recoveryCode },
-      });
-    };
+    const login = () =>
+      call('POST', `${BASE}/auth/login`, { body: { email: op.email, password: op.password } });
     const first = op.recoveryCodes[0] ?? '';
-    expect((await verify(first)).statusCode).toBe(200);
-    expect((await verify(first)).statusCode).toBe(400);
-    expect((await verify((op.recoveryCodes[1] ?? '').toUpperCase())).statusCode).toBe(200);
-    const [row] = await ownerQuery<{ n: number }>(
-      'SELECT cardinality(recovery_code_hashes) n FROM operator_credential WHERE operator_id = $1',
+    const pending = (await login()).json<{ status: string; sessionToken: string }>();
+    expect(pending.status).toBe('mfa_required');
+    const used = await call('POST', `${BASE}/auth/mfa/verify`, {
+      headers: opHeaders(pending.sessionToken),
+      body: { recoveryCode: first.toUpperCase() },
+    });
+    expect(used.statusCode, used.body).toBe(200);
+    const reenrol = used.json<{ status: string; sessionToken: string }>();
+    // not active: the dashboard stays closed until a new authenticator is confirmed
+    expect(reenrol.status).toBe('mfa_enrolment_required');
+    expect((await call('GET', INV, { headers: opHeaders(reenrol.sessionToken) })).statusCode).toBe(
+      401,
+    );
+    // the old authenticator and every remaining recovery code were discarded
+    const [row] = await ownerQuery<{
+      totp_enrolled_at: Date | null;
+      totp_secret_enc: string | null;
+      n: number;
+    }>(
+      'SELECT totp_enrolled_at, totp_secret_enc, cardinality(recovery_code_hashes) n FROM operator_credential WHERE operator_id = $1',
       [op.operatorId],
     );
-    expect(row?.n).toBe(8);
+    expect(row).toEqual({ totp_enrolled_at: null, totp_secret_enc: null, n: 0 });
+    const audit = await ownerQuery<{ metadata: { method: string; reenrolmentRequired: boolean } }>(
+      `SELECT metadata FROM operator_audit WHERE operator_id = $1 AND action = 'operator.mfa_verified' AND metadata->>'method' = 'recovery'`,
+      [op.operatorId],
+    );
+    expect(audit).toHaveLength(1);
+    expect(audit[0]?.metadata.reenrolmentRequired).toBe(true);
+    // the recovery code cannot be used again, and the next sign-in goes to enrolment, not to a code prompt
+    const next = (await login()).json<{ status: string; sessionToken: string }>();
+    expect(next.status).toBe('mfa_enrolment_required');
+    expect(
+      (
+        await call('POST', `${BASE}/auth/mfa/verify`, {
+          headers: opHeaders(next.sessionToken),
+          body: { recoveryCode: first },
+        })
+      ).statusCode,
+    ).toBe(401);
+    // enrol a new authenticator: a different secret, a new active session and a NEW set of recovery codes
+    const start2 = await call('POST', `${BASE}/auth/mfa/enrol`, {
+      headers: opHeaders(reenrol.sessionToken),
+    });
+    const { secret } = start2.json<{ secret: string }>();
+    expect(secret).not.toBe(op.totpSecret);
+    api.clock.advanceSeconds(31);
+    const done = await call('POST', `${BASE}/auth/mfa/enrol/confirm`, {
+      headers: opHeaders(reenrol.sessionToken),
+      body: { code: totpNow(secret, api.clock.now()) },
+    });
+    expect(done.statusCode, done.body).toBe(200);
+    const fresh = done.json<{ sessionToken: string; recoveryCodes: string[] }>();
+    expect(fresh.recoveryCodes).toHaveLength(10);
+    for (const old of op.recoveryCodes) expect(fresh.recoveryCodes).not.toContain(old);
+    expect((await call('GET', INV, { headers: opHeaders(fresh.sessionToken) })).statusCode).toBe(
+      200,
+    );
+    // an old recovery code no longer works
+    const again = (await login()).json<{ status: string; sessionToken: string }>();
+    expect(again.status).toBe('mfa_required');
+    expect(
+      (
+        await call('POST', `${BASE}/auth/mfa/verify`, {
+          headers: opHeaders(again.sessionToken),
+          body: { recoveryCode: op.recoveryCodes[1] },
+        })
+      ).statusCode,
+    ).toBe(400);
+  });
+
+  it('a recovery code can also authorise a password change; it is consumed and MFA stays on', async () => {
+    const op = await newActive();
+    const code = op.recoveryCodes[2] ?? '';
+    const res = await call('POST', `${BASE}/auth/password/change`, {
+      headers: opHeaders(op.token),
+      body: {
+        currentPassword: op.password,
+        newPassword: 'Recovery-Path-Unusual-Phrase-31',
+        recoveryCode: code,
+      },
+    });
+    expect(res.statusCode, res.body).toBe(204);
+    const [row] = await ownerQuery<{ totp_enrolled_at: Date | null; n: number }>(
+      'SELECT totp_enrolled_at, cardinality(recovery_code_hashes) n FROM operator_credential WHERE operator_id = $1',
+      [op.operatorId],
+    );
+    expect(row?.totp_enrolled_at).toBeTruthy();
+    expect(row?.n).toBe(9);
+  });
+
+  it('keeps working after the encryption key is rotated: the previous key decrypts, the secret is re-encrypted', async () => {
+    const op = await newActive();
+    const oldKey = api.config.auth.operator.mfaKey;
+    expect(oldKey).toBeDefined();
+    const newKey = testMfaKey();
+    const rotated = await startApi({
+      db: api.db,
+      clock: api.clock, // the same fake clock, so authenticator steps line up with the stored replay guard
+      env: {
+        OPERATOR_MFA_KEY: newKey,
+        OPERATOR_MFA_KEY_PREVIOUS: (oldKey as Buffer).toString('base64'),
+      },
+    });
+    try {
+      const [before] = await ownerQuery<{ totp_secret_enc: string }>(
+        'SELECT totp_secret_enc FROM operator_credential WHERE operator_id = $1',
+        [op.operatorId],
+      );
+      const login = await rotated.call('POST', `${BASE}/auth/login`, {
+        body: { email: op.email, password: op.password },
+        ip: '10.55.0.1',
+      });
+      api.clock.advanceSeconds(31);
+      const verify = await rotated.call('POST', `${BASE}/auth/mfa/verify`, {
+        headers: opHeaders(login.json<{ sessionToken: string }>().sessionToken),
+        body: { code: totpNow(op.totpSecret, api.clock.now()) },
+        ip: '10.55.0.1',
+      });
+      expect(verify.statusCode, verify.body).toBe(200);
+      const [after] = await ownerQuery<{ totp_secret_enc: string }>(
+        'SELECT totp_secret_enc FROM operator_credential WHERE operator_id = $1',
+        [op.operatorId],
+      );
+      expect(after?.totp_secret_enc).not.toBe(before?.totp_secret_enc); // re-encrypted under the new key
+    } finally {
+      await rotated.close();
+    }
+    // with only the new key (the previous one removed) the re-encrypted secret still works
+    const only = await startApi({
+      db: api.db,
+      clock: api.clock,
+      env: { OPERATOR_MFA_KEY: newKey },
+    });
+    try {
+      const login = await only.call('POST', `${BASE}/auth/login`, {
+        body: { email: op.email, password: op.password },
+        ip: '10.55.0.2',
+      });
+      api.clock.advanceSeconds(120);
+      const verify = await only.call('POST', `${BASE}/auth/mfa/verify`, {
+        headers: opHeaders(login.json<{ sessionToken: string }>().sessionToken),
+        body: { code: totpNow(op.totpSecret, api.clock.now()) },
+        ip: '10.55.0.2',
+      });
+      expect(verify.statusCode, verify.body).toBe(200);
+    } finally {
+      await only.close();
+    }
   });
 
   it('wants exactly one of code and recoveryCode', async () => {

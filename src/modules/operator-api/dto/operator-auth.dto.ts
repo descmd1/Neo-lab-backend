@@ -140,6 +140,28 @@ export class OperatorSessionDto {
   idleExpiresAt!: string;
 }
 
+export class OperatorMfaVerifyResponseDto {
+  @ApiProperty({
+    enum: ['active', 'mfa_enrolment_required'],
+    description:
+      'active after an authenticator code. mfa_enrolment_required after a RECOVERY code: the authenticator was ' +
+      'discarded, so enrol a new one (POST /auth/mfa/enrol, then /auth/mfa/enrol/confirm) before using the dashboard.',
+  })
+  status!: 'active' | 'mfa_enrolment_required';
+
+  @ApiProperty({ description: 'The new session token. Replaces the pending token.' })
+  sessionToken!: string;
+
+  @ApiProperty({ format: 'date-time', description: 'Hard end of this session or step.' })
+  expiresAt!: string;
+
+  @ApiProperty({
+    format: 'date-time',
+    description: 'Idle end (the same as expiresAt for a pending step).',
+  })
+  idleExpiresAt!: string;
+}
+
 export class OperatorEnrolmentConfirmedDto extends OperatorSessionDto {
   @ApiProperty({
     type: [String],

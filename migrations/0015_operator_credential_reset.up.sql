@@ -90,6 +90,26 @@ CREATE TABLE operator_credential_reset (
   CHECK (claimed_at IS NULL OR claimed_at >= approved_at)
 );
 
+-- A claimable reset may exist only for a request that really was approved, for that target, by someone other than
+-- the requester (the same idea as password_reset_requires_approval for Owner recovery). Written by the signed command
+-- in one transaction with the approval, and enforced here so a direct insert cannot invent one.
+CREATE FUNCTION operator_credential_reset_requires_approval() RETURNS trigger
+  LANGUAGE plpgsql AS $$
+DECLARE
+  req operator_request%ROWTYPE;
+BEGIN
+  SELECT * INTO req FROM operator_request WHERE id = NEW.request_id;
+  IF NOT FOUND OR req.kind <> 'credential_reset' OR req.status <> 'approved'
+     OR req.decided_by IS NULL OR req.decided_by = req.requester_id
+     OR req.target_operator_id IS DISTINCT FROM NEW.target_operator_id THEN
+    RAISE EXCEPTION 'a credential reset needs an approved two-person request for this operator'
+      USING ERRCODE = 'AF002';
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER operator_credential_reset_requires_approval BEFORE INSERT ON operator_credential_reset
+  FOR EACH ROW EXECUTE FUNCTION operator_credential_reset_requires_approval();
+
 CREATE FUNCTION operator_credential_reset_guard() RETURNS trigger
   LANGUAGE plpgsql AS $$
 BEGIN

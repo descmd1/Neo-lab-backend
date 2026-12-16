@@ -55,8 +55,10 @@ disabled); **429** `rate_limited` (progressive delay; show "wait and try again")
   for manual entry). Then `POST /platform/operator/auth/mfa/enrol/confirm` `{ code: "123456" }` -> **200** `{ status: 'active', sessionToken, expiresAt, idleExpiresAt, recoveryCodes: string[10] }`.
   **Show the recovery codes once** and make the operator save them; they cannot be retrieved again. 400 `invalid_code` for a wrong code (retry allowed).
 - `mfa_required`: `POST /platform/operator/auth/mfa/verify` with `{ code: "123456" }` **or** `{ recoveryCode: "a1b2-c3d4-e5f6" }` (exactly one) -> **200**
-  `{ status: 'active', sessionToken, expiresAt, idleExpiresAt }`. 400 `invalid_code` for a wrong code. A code works once; a second use inside the same 30 seconds is refused, so tell the user to wait for the next code.
+  `{ status, sessionToken, expiresAt, idleExpiresAt }`. 400 `invalid_code` for a wrong code. A code works once; a second use inside the same 30 seconds is refused, so tell the user to wait for the next code.
   **Five wrong codes end the pending session** (the next call returns 401): send the user back to the password step.
+  - With an authenticator `code`: `status` is `'active'` and the token is the active session.
+  - **With a `recoveryCode` (recovery behaviour):** the code is consumed and `status` is **`'mfa_enrolment_required'`**, not active. The old authenticator and all remaining recovery codes are discarded, so show the enrolment screen: `POST /platform/operator/auth/mfa/enrol` then `/mfa/enrol/confirm` with the token from this response. Confirming returns the active session and **10 new recovery codes**. Tell the user clearly that using a recovery code replaces their authenticator. The dashboard stays closed (401) until enrolment is confirmed.
 
 The `sessionToken` returned by the last step is the **active** token. It **replaces** the pending token (the pending one stops working).
 

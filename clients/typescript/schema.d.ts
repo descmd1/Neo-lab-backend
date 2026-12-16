@@ -370,7 +370,7 @@ export interface paths {
     readonly put?: never;
     /**
      * Operator sign-in, step 2: authenticator code or recovery code
-     * @description Needs an operator session token: `Authorization: Bearer ops.…`. A business access token is not accepted. Returns the ACTIVE session token. A code works once; five wrong codes end the pending session.
+     * @description Needs an operator session token: `Authorization: Bearer ops.…`. A business access token is not accepted. Returns the ACTIVE session token. A code works once; five wrong codes end the pending session. A RECOVERY code instead returns status mfa_enrolment_required: the authenticator is discarded and a new one must be enrolled.
      */
     readonly post: operations['OperatorAuthController_verifyMfa'];
     readonly delete?: never;
@@ -1564,21 +1564,24 @@ export interface components {
        */
       readonly recoveryCode?: string;
     };
-    readonly OperatorSessionDto: {
+    readonly OperatorMfaVerifyResponseDto: {
       /**
        * Format: date-time
-       * @description Hard end of the session.
+       * @description Hard end of this session or step.
        */
       readonly expiresAt: string;
       /**
        * Format: date-time
-       * @description Ends sooner if the session is idle; each request extends it.
+       * @description Idle end (the same as expiresAt for a pending step).
        */
       readonly idleExpiresAt: string;
-      /** @description The new, fully authenticated session token. Replaces the pending token. */
+      /** @description The new session token. Replaces the pending token. */
       readonly sessionToken: string;
-      /** @enum {string} */
-      readonly status: 'active';
+      /**
+       * @description active after an authenticator code. mfa_enrolment_required after a RECOVERY code: the authenticator was discarded, so enrol a new one (POST /auth/mfa/enrol, then /auth/mfa/enrol/confirm) before using the dashboard.
+       * @enum {string}
+       */
+      readonly status: 'active' | 'mfa_enrolment_required';
     };
     readonly OperatorTotpCodeDto: {
       /**
@@ -2820,7 +2823,7 @@ export interface operations {
           readonly [name: string]: unknown;
         };
         content: {
-          readonly 'application/json': components['schemas']['OperatorSessionDto'];
+          readonly 'application/json': components['schemas']['OperatorMfaVerifyResponseDto'];
         };
       };
       /** @description The request was not valid (see `code` and `details`). */

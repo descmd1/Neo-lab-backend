@@ -144,6 +144,8 @@ If the target has lost their **signing key** as well, credentials cannot be rese
 
 **Changing your own password.** In the dashboard, with your current password **and a current authenticator code (or a recovery code)**. It ends all your sessions.
 
+**Lost authenticator, still have a recovery code.** Sign in with the password and a recovery code. That consumes the code, **discards the old authenticator and all remaining recovery codes**, and takes you straight to enrolling a new authenticator, which issues 10 new recovery codes (save them). If you have neither the authenticator nor a recovery code, ask for a credential reset (two operators, above).
+
 **Disabling an operator.** `operator account disable --key <key file> --handle <handle> --reason <text>` (existing command) now also ends their dashboard sessions at once; they cannot sign in again.
 
 **Rotating `OPERATOR_MFA_KEY`.** 1) set `OPERATOR_MFA_KEY_PREVIOUS` to the current key and `OPERATOR_MFA_KEY` to a new one; restart. 2) Each operator's secret is re-encrypted with the new key the next time they complete a code check. 3) After every operator has signed in once (or been reset), remove `OPERATOR_MFA_KEY_PREVIOUS`. If the key is lost, nobody can sign in to the dashboard until credentials are reset with `set-credentials`; no business data is affected.

@@ -64,7 +64,7 @@ Invitation: `{id, email, status: UNUSED|USED|EXPIRED|REVOKED, note, issuedBy, cr
   one step of clock drift accepted. Secret stored AES-256-GCM encrypted, bound to the operator id, with `OPERATOR_MFA_KEY`
   (32 random bytes, base64) which is **not** in the database. This does not protect against a fully compromised application
   server, which holds both key and ciphertext.
-- Recovery codes: 10 one-time codes, only SHA-256 stored, each works once.
+- Recovery codes: 10 one-time codes, only SHA-256 stored, each works once. **Signing in with a recovery code forces re-enrolment**: the code is consumed, the old authenticator and every remaining recovery code are discarded, the session becomes `mfa_enrolment_required`, and confirming a new authenticator issues 10 new codes. (A recovery code used to authorise a password change is consumed but does not discard the authenticator.)
 - Brute force: the shared `RateLimitService` (per account+address with progressive delays, per account, per address) plus five wrong MFA
   codes end the pending session. Limits are in memory: **one API instance only**; shared limiting is needed before scaling out.
 - Audit: every sign-in event and every invitation create/revoke writes an `operator_audit` row in the **same transaction** as the action

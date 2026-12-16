@@ -30,7 +30,7 @@ import {
   OperatorMeDto,
   OperatorMfaEnrolmentDto,
   OperatorMfaVerifyDto,
-  OperatorSessionDto,
+  OperatorMfaVerifyResponseDto,
   OperatorTotpCodeDto,
 } from './dto/operator-auth.dto.js';
 import {
@@ -139,15 +139,15 @@ export class OperatorAuthController {
   @HttpCode(200)
   @ApiOperation({
     summary: 'Operator sign-in, step 2: authenticator code or recovery code',
-    description: `${SESSION} Returns the ACTIVE session token. A code works once; five wrong codes end the pending session.`,
+    description: `${SESSION} Returns the ACTIVE session token. A code works once; five wrong codes end the pending session. A RECOVERY code instead returns status mfa_enrolment_required: the authenticator is discarded and a new one must be enrolled.`,
   })
-  @ApiOkResponse({ type: OperatorSessionDto })
+  @ApiOkResponse({ type: OperatorMfaVerifyResponseDto })
   @ApiErrors(400, 401, 409, 429, 503)
   verifyMfa(
     @Req() request: FastifyRequest,
     @Ip() ip: string,
     @Body() dto: OperatorMfaVerifyDto,
-  ): Promise<OperatorSessionDto> {
+  ): Promise<OperatorMfaVerifyResponseDto> {
     return this.auth.verifyMfa(operatorOf(request), ip, dto);
   }
 

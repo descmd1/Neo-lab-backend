@@ -26,6 +26,7 @@ import type {
   OperatorLoginResponseDto,
   OperatorMeDto,
   OperatorMfaEnrolmentDto,
+  OperatorMfaVerifyResponseDto,
   OperatorSessionDto,
 } from './dto/operator-auth.dto.js';
 import { OperatorAuditService, type OperatorWebAction } from './operator-audit.service.js';
@@ -329,7 +330,7 @@ export class OperatorAuthService {
     operator: OperatorContext,
     ip: string,
     dto: { code?: string; recoveryCode?: string },
-  ): Promise<OperatorSessionDto> {
+  ): Promise<OperatorMfaVerifyResponseDto> {
     const keys = this.keys();
     if ((dto.code === undefined) === (dto.recoveryCode === undefined)) {
       throw new ApiException('validation_failed', 'Send either code or recoveryCode.');
@@ -343,19 +344,50 @@ export class OperatorAuthService {
     const session = await this.db.withBusiness(randomUUID(), async (trx) => {
       const factor = await this.consumeSecondFactor(trx, operator.operatorId, cred, keys, dto, now);
       if (!factor.ok) return undefined;
-      const next = await this.sessions.promote(trx, operator.sessionId, 'active');
+      // A recovery code means the authenticator is unavailable (lost, replaced or compromised). It signs the
+      // operator in only far enough to enrol a NEW authenticator: the old secret and every remaining recovery
+      // code are discarded, and fresh recovery codes are issued when the new authenticator is confirmed.
+      const reenrol = factor.method === 'recovery';
+      if (reenrol) {
+        await trx
+          .updateTable('operator_credential')
+          .set({
+            totp_secret_enc: null,
+            totp_enrolled_at: null,
+            totp_last_step: null,
+            recovery_code_hashes: [],
+            updated_at: now,
+          })
+          .where('operator_id', '=', operator.operatorId)
+          .execute();
+      }
+      const next = await this.sessions.promote(
+        trx,
+        operator.sessionId,
+        reenrol ? 'mfa_enrolment' : 'active',
+      );
       await this.audit.record(trx, {
         operatorId: operator.operatorId,
         action: 'operator.mfa_verified',
         outcome: 'success',
-        reason: 'Operator completed sign-in',
-        metadata: { method: factor.method },
+        reason: reenrol
+          ? 'Operator signed in with a recovery code; a new authenticator must be enrolled'
+          : 'Operator completed sign-in',
+        metadata: { method: factor.method, reenrolmentRequired: reenrol },
       });
-      return next;
+      return { next, reenrol };
     });
     if (session === undefined) return this.mfaFailed(operator, ip);
     this.rate.clearSignInFailures('operator-mfa', operator.operatorId, ip);
-    return this.active(session);
+    if (session.reenrol) {
+      return {
+        status: 'mfa_enrolment_required',
+        sessionToken: session.next.token,
+        expiresAt: session.next.expiresAt.toISOString(),
+        idleExpiresAt: session.next.idleExpiresAt.toISOString(),
+      };
+    }
+    return this.active(session.next);
   }
 
   /**

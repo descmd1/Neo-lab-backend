@@ -409,6 +409,36 @@ describe('the database enforces the two-person rule and keeps the resets away fr
     });
   });
 
+  it('a claimable reset cannot be invented: it needs an approved request for that operator', async () => {
+    const target = await provisionWebOperator(api);
+    await withDb(async (c) => {
+      const a = await operator(c, 'inv1');
+      const b = await operator(c, 'inv2');
+      const insert = (requestId: string, targetId: string) =>
+        c.query(
+          `INSERT INTO operator_credential_reset (request_id, target_operator_id, approved_at, expires_at) VALUES ($1, $2, now(), now() + interval '1 day')`,
+          [requestId, targetId],
+        );
+      const req = await request(c, a, target.handle);
+      // still pending
+      await expect(insert(req.requestId, target.operatorId)).rejects.toMatchObject({
+        code: 'AF002',
+      });
+      await approveCredentialReset(ctxOf(c, b), { requestId: req.requestId, note: 'ok' });
+      // approved, but for a different target than the request names
+      await expect(
+        c.query('DELETE FROM operator_credential_reset WHERE request_id = $1', [req.requestId]),
+      ).rejects.toMatchObject({ code: 'AF002' });
+      await expect(insert(req.requestId, a.id)).rejects.toMatchObject({
+        code: expect.stringMatching(/^(AF002|23505)$/) as string,
+      });
+      // an unknown request id, and a request of another kind
+      await expect(insert(randomUUID(), target.operatorId)).rejects.toMatchObject({
+        code: expect.stringMatching(/^(AF002|23503)$/) as string,
+      });
+    });
+  });
+
   it('the application role cannot read or write credential resets, and no route creates operators', async () => {
     const app = await api.db.appClient();
     try {
