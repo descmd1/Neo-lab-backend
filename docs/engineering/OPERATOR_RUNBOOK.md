@@ -119,15 +119,30 @@ The web dashboard uses email + password + authenticator app (TOTP). The signed c
 
 **Setup (once per server).** Generate a key with `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"` and set it as `OPERATOR_MFA_KEY` in the host's secret store (Render environment). Never commit it and never put it in the database. Without it, operator sign-in answers 503.
 
-**Bootstrap the first dashboard operator.** The operator already exists (`account bootstrap`, section 6). Then, with their key:
+**Your own first dashboard sign-in (once).** The operator already exists (`account bootstrap`, section 6). With their own key:
 
 ```
-operator account set-credentials --key <key file> --handle <handle> --email <email> --reason <text>
+operator account set-credentials --key <key file> --handle <your handle> --email <email> --reason <text>
 ```
 
-It prints a **temporary password once** (stdout). Give it to the operator privately. At first sign-in they must change it and enrol an authenticator, and they receive 10 one-time recovery codes (shown once). The command also works for a colleague: it is signed and recorded with both identities (see D-071 for the risk).
+It prints a **temporary password once** (stdout) to the person who ran it. At first sign-in they must change it, enrol an authenticator and save the 10 one-time recovery codes (shown once). `set-credentials` works **only for your own handle and only the first time**. It refuses any other handle and refuses an operator who already has credentials.
 
-**Forgotten password or lost authenticator.** Run the same `set-credentials` command for that handle (an operator other than the person themselves, or the person if they still hold their key). It replaces the password, clears the authenticator and recovery codes, and ends all their dashboard sessions; they repeat the first sign-in. A recovery code (kept safely) also gets them in once without the authenticator; afterwards they should re-enrol via a reset.
+**Credentials for another operator, or any reset (forgotten password, lost authenticator, first sign-in for a colleague): two operators (D-072).** The target is the person whose dashboard sign-in changes.
+
+```
+# 1. any active operator (the target may ask for their own) - nothing changes yet
+operator account request-credential-reset --key <key file> --handle <target handle> --channel "<how you confirmed it is them>" --reason <text>
+# 2. a DIFFERENT active operator (never the one who asked); no password exists yet
+operator account approve-credential-reset --key <key file> --request-id <id> --note <text>
+# 3. the target, with their OWN key, within 24 hours, once
+operator account claim-credentials --key <key file> --request-id <id> [--email <email>]
+```
+
+The temporary password is printed **only** to the target in step 3; neither the requester nor the approver ever sees it. Step 3 replaces the password, clears the authenticator and recovery codes, and ends every dashboard session of the target. `--email` is needed only when the target has no dashboard credentials yet. A request lasts 24 hours; the approved claim lasts 24 hours and can be used once. To refuse or withdraw: `operator account reject-request` (a different operator) or `cancel-request` (the requester) with `--request-id` and `--note`. `operator requests --key <key file>` lists them. Each step is signed with that operator's key and `operator audit-verify` checks them: the audit shows the requester, the approver and the target.
+
+If the target has lost their **signing key** as well, credentials cannot be reset: disable the operator and add a new one by the two-person add procedure (section 6).
+
+**Changing your own password.** In the dashboard, with your current password **and a current authenticator code (or a recovery code)**. It ends all your sessions.
 
 **Disabling an operator.** `operator account disable --key <key file> --handle <handle> --reason <text>` (existing command) now also ends their dashboard sessions at once; they cannot sign in again.
 

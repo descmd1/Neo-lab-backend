@@ -5,6 +5,9 @@ import { ConfigError, parseConfig } from '../src/platform/config/env.schema.js';
 import { PasswordService } from '../src/modules/auth/password.service.js';
 import {
   approveAddOperator,
+  approveCredentialReset,
+  claimCredentialReset,
+  requestCredentialReset,
   approveOwnerRecovery,
   bootstrapOperator,
   createRegistrationInvite,
@@ -39,7 +42,11 @@ import {
  *   operator account request-add --key <file> --handle H --name N --public-key K --fingerprint F --reason R
  *   operator account approve-add --key <file> --request-id ID --fingerprint F --note N
  *   operator account disable --key <file> --handle H --reason R
- *   operator account set-credentials --key <file> --handle H --email E --reason R   (dashboard sign-in; D-071)
+ *   operator account set-credentials --key <file> --handle H --email E --reason R   (YOUR OWN first dashboard sign-in; D-071)
+ *   operator account request-credential-reset --key <file> --handle H --channel C --reason R   (D-072)
+ *   operator account approve-credential-reset --key <file> --request-id ID --note N   (a DIFFERENT operator)
+ *   operator account claim-credentials --key <file> --request-id ID [--email E]   (the target operator, once)
+ *   operator account reject-request|cancel-request --key <file> --request-id ID --note N
  *   operator owner-reset request --key <file> --email E --channel C --reason R
  *   operator owner-reset approve --key <file> --request-id ID --note N      (a DIFFERENT operator)
  *   operator owner-reset reject|cancel --key <file> --request-id ID --note N
@@ -273,6 +280,49 @@ async function main(): Promise<void> {
         'The temporary password below is shown once. Give it to the operator privately; they must change it at first sign-in and enrol an authenticator.',
       );
       process.stdout.write(`${r.temporaryPassword}\n`);
+    } else if (group === 'account' && sub === 'request-credential-reset') {
+      const r = await requestCredentialReset(ctx, {
+        handle: text('handle'),
+        channel: text('channel'),
+        reason: text('reason'),
+      });
+      info(
+        `Credential reset requested for ${r.targetHandle}. Request ${r.requestId}, open until ${r.expiresAt.toISOString()}.`,
+      );
+      info(
+        'A DIFFERENT operator must approve it: account approve-credential-reset --request-id ...',
+      );
+      if (r.otherActiveOperators === 0)
+        info('WARNING: there is no other active operator. The request will wait and then expire.');
+    } else if (group === 'account' && sub === 'approve-credential-reset') {
+      const r = await approveCredentialReset(ctx, {
+        requestId: text('request-id'),
+        note: text('note'),
+      });
+      info(`Approved (requested by ${r.requestedBy}). No password exists yet.`);
+      info(
+        `${r.targetHandle} must run account claim-credentials --request-id ... with their own key before ${r.claimUntil.toISOString()}.`,
+      );
+    } else if (group === 'account' && sub === 'claim-credentials') {
+      const email = f.get('email');
+      const r = await claimCredentialReset(ctx, {
+        requestId: text('request-id'),
+        ...(email === undefined ? {} : { email }),
+      });
+      info(
+        `Credentials reset (requested by ${r.requestedBy}, approved by ${r.approvedBy}). Your authenticator and sessions were cleared.`,
+      );
+      info(
+        'The temporary password below is shown once, only to you. Change it at your first sign-in and enrol a new authenticator.',
+      );
+      process.stdout.write(`${r.temporaryPassword}\n`);
+    } else if (group === 'account' && (sub === 'reject-request' || sub === 'cancel-request')) {
+      await decideRequest(ctx, {
+        requestId: text('request-id'),
+        decision: sub === 'reject-request' ? 'rejected' : 'cancelled',
+        note: text('note'),
+      });
+      info(`Request ${sub === 'reject-request' ? 'rejected' : 'cancelled'}.`);
     } else if (group === 'account' && sub === 'disable') {
       await disableOperator(ctx, { handle: text('handle'), reason: text('reason') });
       info('Operator disabled. This cannot be undone; a new key must be registered.');

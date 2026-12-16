@@ -192,11 +192,22 @@ export class OperatorAuthService {
   async changePassword(
     operator: OperatorContext,
     ip: string,
-    dto: { currentPassword: string; newPassword: string },
+    dto: { currentPassword: string; newPassword: string; code?: string; recoveryCode?: string },
   ): Promise<void> {
     this.rate.hitIp('operator-login', ip);
     this.rate.assertSignInAllowed('operator-password', operator.operatorId, ip);
     const cred = await this.credential(operator.operatorId);
+    // Once an authenticator is enrolled, changing the password also needs a fresh code (D-072): a stolen
+    // session or a shoulder-surfed password alone cannot take the account over. A first sign-in with a
+    // temporary password has no authenticator yet, so only the current password applies there.
+    const needsFactor = cred.totp_enrolled_at !== null;
+    if (needsFactor && (dto.code === undefined) === (dto.recoveryCode === undefined)) {
+      throw new ApiException(
+        'validation_failed',
+        'Send your authenticator code (code) or a recoveryCode.',
+      );
+    }
+    if (needsFactor) this.rate.assertSignInAllowed('operator-mfa', operator.operatorId, ip);
     if (!(await this.passwords.verify(dto.currentPassword, cred.password_hash))) {
       this.rate.recordSignInFailure('operator-password', operator.operatorId, ip);
       throw new ApiException('invalid_credentials');
@@ -214,7 +225,19 @@ export class OperatorAuthService {
     }
     const hash = await this.passwords.hash(dto.newPassword);
     const now = this.clock.now();
-    await this.db.withBusiness(randomUUID(), async (trx) => {
+    const keys = needsFactor ? this.keys() : undefined;
+    const changed = await this.db.withBusiness(randomUUID(), async (trx) => {
+      if (needsFactor && keys !== undefined) {
+        const factor = await this.consumeSecondFactor(
+          trx,
+          operator.operatorId,
+          cred,
+          keys,
+          dto,
+          now,
+        );
+        if (!factor.ok) return false;
+      }
       await trx
         .updateTable('operator_credential')
         .set({
@@ -232,7 +255,10 @@ export class OperatorAuthService {
         outcome: 'success',
         reason: 'Operator changed their password',
       });
+      return true;
     });
+    if (!changed) return this.mfaFailed(operator, ip);
+    this.rate.clearSignInFailures('operator-mfa', operator.operatorId, ip);
   }
 
   /** Step 1 of enrolment: a fresh secret, stored encrypted, not yet active. Calling again replaces it. */
@@ -314,63 +340,74 @@ export class OperatorAuthService {
       throw new ApiException('conflict', 'Authenticator is not enrolled.');
     }
     const now = this.clock.now();
-    let method: 'totp' | 'recovery' = 'totp';
-    let accepted = false;
-    let reencrypt: string | undefined;
-    let step: number | undefined;
-    if (dto.code !== undefined) {
-      const secret = decryptSecret(keys, operator.operatorId, cred.totp_secret_enc);
-      step = secret === undefined ? undefined : matchTotp(secret.secret, dto.code, now);
-      if (secret?.usedPrevious === true)
-        reencrypt = encryptSecret(keys.current, operator.operatorId, secret.secret);
-    } else {
-      method = 'recovery';
-    }
     const session = await this.db.withBusiness(randomUUID(), async (trx) => {
-      if (method === 'totp' && step !== undefined) {
-        // atomic replay guard: the step must be newer than the last accepted one
-        const used = await trx
-          .updateTable('operator_credential')
-          .set({
-            totp_last_step: String(step),
-            updated_at: now,
-            ...(reencrypt === undefined ? {} : { totp_secret_enc: reencrypt }),
-          })
-          .where('operator_id', '=', operator.operatorId)
-          .where((eb) =>
-            eb.or([eb('totp_last_step', 'is', null), eb('totp_last_step', '<', String(step))]),
-          )
-          .returning('operator_id')
-          .executeTakeFirst();
-        accepted = used !== undefined;
-      } else if (method === 'recovery') {
-        const hash = hashRecoveryCode(dto.recoveryCode ?? '');
-        const used = await trx
-          .updateTable('operator_credential')
-          .set({
-            recovery_code_hashes: sql<string[]>`array_remove(recovery_code_hashes, ${hash})`,
-            updated_at: now,
-          })
-          .where('operator_id', '=', operator.operatorId)
-          .where(sql<boolean>`${hash} = any(recovery_code_hashes)`)
-          .returning('operator_id')
-          .executeTakeFirst();
-        accepted = used !== undefined;
-      }
-      if (!accepted) return undefined;
+      const factor = await this.consumeSecondFactor(trx, operator.operatorId, cred, keys, dto, now);
+      if (!factor.ok) return undefined;
       const next = await this.sessions.promote(trx, operator.sessionId, 'active');
       await this.audit.record(trx, {
         operatorId: operator.operatorId,
         action: 'operator.mfa_verified',
         outcome: 'success',
         reason: 'Operator completed sign-in',
-        metadata: { method },
+        metadata: { method: factor.method },
       });
       return next;
     });
     if (session === undefined) return this.mfaFailed(operator, ip);
     this.rate.clearSignInFailures('operator-mfa', operator.operatorId, ip);
     return this.active(session);
+  }
+
+  /**
+   * Checks one authenticator code or one recovery code and CONSUMES it in the caller's transaction: a TOTP step
+   * is accepted once (atomic replay guard) and a recovery code once. Used at sign-in and before a password change.
+   */
+  private async consumeSecondFactor(
+    trx: Tx,
+    operatorId: string,
+    cred: { totp_secret_enc: string | null },
+    keys: MfaKeys,
+    dto: { code?: string; recoveryCode?: string },
+    now: Date,
+  ): Promise<{ ok: boolean; method: 'totp' | 'recovery' }> {
+    if (dto.code !== undefined) {
+      const secret =
+        cred.totp_secret_enc === null
+          ? undefined
+          : decryptSecret(keys, operatorId, cred.totp_secret_enc);
+      const step = secret === undefined ? undefined : matchTotp(secret.secret, dto.code, now);
+      if (secret === undefined || step === undefined) return { ok: false, method: 'totp' };
+      const reencrypt = secret.usedPrevious
+        ? encryptSecret(keys.current, operatorId, secret.secret)
+        : undefined;
+      // atomic replay guard: the step must be newer than the last accepted one
+      const used = await trx
+        .updateTable('operator_credential')
+        .set({
+          totp_last_step: String(step),
+          updated_at: now,
+          ...(reencrypt === undefined ? {} : { totp_secret_enc: reencrypt }),
+        })
+        .where('operator_id', '=', operatorId)
+        .where((eb) =>
+          eb.or([eb('totp_last_step', 'is', null), eb('totp_last_step', '<', String(step))]),
+        )
+        .returning('operator_id')
+        .executeTakeFirst();
+      return { ok: used !== undefined, method: 'totp' };
+    }
+    const hash = hashRecoveryCode(dto.recoveryCode ?? '');
+    const used = await trx
+      .updateTable('operator_credential')
+      .set({
+        recovery_code_hashes: sql<string[]>`array_remove(recovery_code_hashes, ${hash})`,
+        updated_at: now,
+      })
+      .where('operator_id', '=', operatorId)
+      .where(sql<boolean>`${hash} = any(recovery_code_hashes)`)
+      .returning('operator_id')
+      .executeTakeFirst();
+    return { ok: used !== undefined, method: 'recovery' };
   }
 
   /** Counts the failure durably (its own transaction), then refuses. Ends the session after too many. */

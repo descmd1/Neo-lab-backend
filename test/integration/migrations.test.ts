@@ -69,6 +69,7 @@ const ALL_MIGRATIONS = [
   '0012_report_indexes',
   '0013_operator_api',
   '0014_operator_web_auth',
+  '0015_operator_credential_reset',
 ];
 
 const EXPECTED_TABLES = [
@@ -93,6 +94,7 @@ const EXPECTED_TABLES = [
   'operator_account',
   'operator_audit',
   'operator_credential',
+  'operator_credential_reset',
   'operator_request',
   'operator_session',
   'password_reset',
@@ -161,7 +163,7 @@ describe('migrations from an empty database', () => {
         WHERE n.nspname = 'public' AND c.relkind = 'r'
           AND c.relname NOT IN (
             'currency', 'schema_migrations', 'login_identity', 'operator_audit', 'registration_invite',
-            'operator_account', 'operator_request', 'operator_credential', 'operator_session'
+            'operator_account', 'operator_request', 'operator_credential', 'operator_session', 'operator_credential_reset'
           )
         ORDER BY 1`);
       // 29: 20 before 0009, +2 for 0009 count_review (DEF-028), +1 for 0010 expired_stock_approval,
@@ -192,6 +194,7 @@ describe('migrations from an empty database', () => {
         'operator_account',
         'operator_request',
         'operator_credential',
+        'operator_credential_reset',
         'operator_session',
       ]) {
         const g = await c.query<{ relrowsecurity: boolean; relforcerowsecurity: boolean }>(
@@ -219,7 +222,7 @@ describe('migrations from an empty database', () => {
         SELECT t.table_name FROM information_schema.tables t
         WHERE t.table_schema = 'public' AND t.table_name NOT IN (
           'currency', 'schema_migrations', 'business', 'registration_invite', 'operator_audit',
-          'operator_account', 'operator_request', 'operator_credential', 'operator_session'
+          'operator_account', 'operator_request', 'operator_credential', 'operator_session', 'operator_credential_reset'
         )
           AND NOT EXISTS (SELECT 1 FROM information_schema.columns c
             WHERE c.table_schema = 'public' AND c.table_name = t.table_name AND c.column_name = 'business_id')`);
@@ -244,8 +247,10 @@ describe('upgrading a database that is at the 0009_count_review of main', () => 
         '0012_report_indexes',
         '0013_operator_api',
         '0014_operator_web_auth',
+        '0015_operator_credential_reset',
       ]);
-      expect(await migrateDown(c, dir, 5)).toEqual([
+      expect(await migrateDown(c, dir, 6)).toEqual([
+        '0015_operator_credential_reset',
         '0014_operator_web_auth',
         '0013_operator_api',
         '0012_report_indexes',
@@ -283,6 +288,7 @@ describe('rollback', () => {
     const db = await freshDb(true);
     const c = await db.ownerClient();
     try {
+      expect(await migrateDown(c, dir, 1)).toEqual(['0015_operator_credential_reset']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0014_operator_web_auth']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0013_operator_api']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0012_report_indexes']);
@@ -596,6 +602,7 @@ describe('migration 0006 on a database that already holds main 0005_sync_api dat
         '0012_report_indexes',
         '0013_operator_api',
         '0014_operator_web_auth',
+        '0015_operator_credential_reset',
       ]); // pinned at 0008 above
 
       // reverting 0008, 0007 and 0006 leaves main's 0005 schema and its data in place

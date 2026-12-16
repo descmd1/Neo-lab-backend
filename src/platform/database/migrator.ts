@@ -254,6 +254,8 @@ export async function grantRuntimeRole(client: ClientBase, role: string): Promis
     // operator web sign-in (0014): credentials are created only by the signed command; sessions never deleted
     ['operator_credential', 'ALL'],
     ['operator_session', 'ALL'],
+    // two-person credential resets (0015): only the signed command line reads or writes them
+    ['operator_credential_reset', 'ALL'],
     // count review (0009, DEF-028): a review is only ever decided (one UPDATE), never deleted; its
     // lines are written once and never changed
     ['count_review', 'DELETE, TRUNCATE'],

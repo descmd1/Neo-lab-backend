@@ -52,6 +52,15 @@ describe('report query plans', () => {
             `INSERT INTO product (id, business_id, name) VALUES ($1, $2, 'Perf item')`,
             [productId, businessId],
           );
+        // Seeding is not what this test measures, and it was ~90 of its ~100 seconds. A probe (100k rows) showed
+        // ~80% of the insert time is the five foreign-key checks per row (26 s with them, 5 s without), not the
+        // indexes. Every id used below is a real, existing row, which is verified after seeding, so the checks are
+        // skipped for the seed statement only (needs a superuser; otherwise the normal, slower insert is used).
+        await c.query('BEGIN');
+        await c.query('SET LOCAL session_replication_role = replica').catch(async () => {
+          await c.query('ROLLBACK');
+          await c.query('BEGIN');
+        });
         await c.query(
           `INSERT INTO stock_event (id, business_id, client_event_id, device_id, user_id, type, product_id, payload, occurred_at, seq, reverses_event_id)
            SELECT g, $1, g, $2, $3,
@@ -65,6 +74,7 @@ describe('report query plans', () => {
              FROM (SELECT gen_random_uuid() AS g, n FROM generate_series(1, ${n}) n) x`,
           [businessId, dev?.id, dev?.uid, productId, unitId],
         );
+        await c.query('COMMIT');
       };
       const pid = randomUUID();
       const uid = randomUUID();
@@ -91,9 +101,20 @@ describe('report query plans', () => {
         },
       });
       expect(created.statusCode).toBe(204);
+      // phase timings are printed so a slow run shows WHICH phase was slow (seeding, replay or the queries)
+      const tSeed = Date.now();
       await seed(mine.businessId, 300_000, { productId: pid, unitId: uid });
       await seed(other.businessId, 50_000);
       await c.query('ANALYZE stock_event');
+      console.log(`--- seeding 350000 events and ANALYZE: ${Date.now() - tSeed} ms`);
+      // the skipped foreign-key checks must still hold: no event points at a missing device, user or product
+      const dangling = await c.query<{ n: string }>(
+        `SELECT count(*) AS n FROM stock_event e
+          WHERE NOT EXISTS (SELECT 1 FROM device d WHERE d.business_id = e.business_id AND d.id = e.device_id)
+             OR NOT EXISTS (SELECT 1 FROM app_user u WHERE u.business_id = e.business_id AND u.id = e.user_id)
+             OR NOT EXISTS (SELECT 1 FROM product p WHERE p.business_id = e.business_id AND p.id = e.product_id)`,
+      );
+      expect(Number(dangling.rows[0]?.n)).toBe(0);
 
       // the replay behind slow movers, reorder and the stock list reads the whole history
       const t0 = Date.now();

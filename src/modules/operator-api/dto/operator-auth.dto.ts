@@ -31,6 +31,27 @@ export class OperatorChangePasswordDto {
   @IsNotEmpty()
   @MaxLength(128)
   newPassword!: string;
+
+  @ApiPropertyOptional({
+    example: '123456',
+    description:
+      'Required once an authenticator is enrolled (any active session): the current 6-digit code. Send this OR recoveryCode.',
+  })
+  @IsOptional()
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.replace(/\s/g, '') : value,
+  )
+  @Matches(/^[0-9]{6}$/)
+  code?: string;
+
+  @ApiPropertyOptional({
+    example: 'a1b2-c3d4-e5f6',
+    description: 'A one-time recovery code, instead of code.',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(30)
+  recoveryCode?: string;
 }
 
 export class OperatorTotpCodeDto {

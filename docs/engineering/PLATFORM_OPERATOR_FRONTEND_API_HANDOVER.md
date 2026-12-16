@@ -49,7 +49,7 @@ disabled); **429** `rate_limited` (progressive delay; show "wait and try again")
 ### 2.2 Depending on `status`
 
 - `password_change_required` (first sign-in with a temporary password): `POST /platform/operator/auth/password/change` with the pending token and
-  `{ currentPassword, newPassword }` -> **204**. This ends every session: **sign in again** with the new password. Password rules are the same as business passwords (min 10 characters, not common,
+  `{ currentPassword, newPassword }` -> **204**. (Later, from the dashboard with an ACTIVE session, the same endpoint also needs `code` (the current 6-digit authenticator code) or `recoveryCode`; without one the answer is 400, a wrong one 400 `invalid_code`.) This ends every session: **sign in again** with the new password. Password rules are the same as business passwords (min 10 characters, not common,
   not similar to the email); 400 `validation_failed` with `details[]` on failure; 401 for a wrong current password.
 - `mfa_enrolment_required`: `POST /platform/operator/auth/mfa/enrol` (pending token, no body) -> **200** `{ secret: string, otpauthUri: string }`. Show a QR code of `otpauthUri` (and the `secret`
   for manual entry). Then `POST /platform/operator/auth/mfa/enrol/confirm` `{ code: "123456" }` -> **200** `{ status: 'active', sessionToken, expiresAt, idleExpiresAt, recoveryCodes: string[10] }`.
@@ -178,9 +178,9 @@ area from business navigation anyway. Attendants must never see cost or margin i
 
 Yours: operator login, password change, MFA enrolment (QR) and code screens, recovery-code display, the operator dashboard shell and route separation, invitation form,
 list, detail and revoke confirmation, one-time code display and copy, the registration page and its error states, API integration (use the generated types), client-side validation, frontend tests and deployment.
-Not yours: any backend change, creating operators, the encryption key, the database.
+Not yours: any backend change, creating or resetting operators (two operators through the backend command line, D-072; there is no endpoint), the encryption key, the database.
 
 ## 8. Local demo (backend)
 
-An operator needs credentials first, from the command line (backend side): `operator account set-credentials --key <key file> --handle <handle> --email <email> --reason <text>` prints a one-time temporary password.
+An operator needs credentials first, from the command line (backend side): `operator account set-credentials --key <key file> --handle <own handle> --email <email> --reason <text>` (the operator's own first time) prints a one-time temporary password.
 Set `OPERATOR_MFA_KEY` in the backend environment (see `OPERATOR_API.md`); without it operator login answers 503. CORS: your origin must be listed in the backend's `CORS_ORIGINS`.

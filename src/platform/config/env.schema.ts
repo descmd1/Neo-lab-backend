@@ -146,6 +146,13 @@ function decodeKey(raw: string | undefined, name: string, problems: string[]): B
     problems.push(`${name}: must be exactly 32 random bytes, base64 encoded`);
     return undefined;
   }
+  // an obviously non-random key (all zero bytes, a repeated pattern) is refused: it would protect nothing
+  if (new Set(key).size < 8) {
+    problems.push(
+      `${name}: does not look random; generate it with a cryptographic random generator`,
+    );
+    return undefined;
+  }
   return key;
 }
 

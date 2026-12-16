@@ -445,6 +445,14 @@ export interface OperatorCredentialTable {
   updated_at: Date;
 }
 
+export interface OperatorCredentialResetTable {
+  request_id: string;
+  target_operator_id: string;
+  approved_at: Date;
+  expires_at: Date;
+  claimed_at: Date | null;
+}
+
 export interface OperatorSessionTable {
   id: Generated<string>;
   operator_id: string;
@@ -474,7 +482,8 @@ export interface OperatorAccountTable {
 
 export interface OperatorRequestTable {
   id: Generated<string>;
-  kind: 'owner_recovery' | 'add_operator';
+  kind: 'owner_recovery' | 'add_operator' | 'credential_reset';
+  target_operator_id: string | null;
   requester_id: string;
   created_at: Date;
   expires_at: Date;
@@ -537,6 +546,7 @@ export interface DB {
   operator_account: OperatorAccountTable;
   operator_credential: OperatorCredentialTable;
   operator_session: OperatorSessionTable;
+  operator_credential_reset: OperatorCredentialResetTable;
   operator_request: OperatorRequestTable;
   purchase_order: PurchaseOrderTable;
   sync_conflict: SyncConflictTable;

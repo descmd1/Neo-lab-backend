@@ -491,6 +491,11 @@
       },
       "OperatorChangePasswordDto": {
         "properties": {
+          "code": {
+            "description": "Required once an authenticator is enrolled (any active session): the current 6-digit code. Send this OR recoveryCode.",
+            "example": "123456",
+            "type": "string"
+          },
           "currentPassword": {
             "format": "password",
             "maxLength": 128,
@@ -501,6 +506,11 @@
             "format": "password",
             "maxLength": 128,
             "minLength": 10,
+            "type": "string"
+          },
+          "recoveryCode": {
+            "description": "A one-time recovery code, instead of code.",
+            "example": "a1b2-c3d4-e5f6",
             "type": "string"
           }
         },

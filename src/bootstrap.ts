@@ -71,6 +71,12 @@ export async function createApp(
     // every log line written while this request is in flight carries its correlation id
     requestContext.run({ requestId: req.id }, done);
   });
+  // Platform Operator responses carry tokens, secrets and one-time codes. They are never cached, and that includes
+  // error responses produced before a handler runs (a 401 from the guard, a 429), so it is set here for the whole prefix.
+  fastify.addHook('onSend', (req, reply, payload, done) => {
+    if (req.url.startsWith('/platform/operator')) void reply.header('Cache-Control', 'no-store');
+    done(null, payload);
+  });
   fastify.addHook('onResponse', (req, reply, done) => {
     req.log.info(
       {

@@ -1478,6 +1478,11 @@ export interface components {
       readonly role: 'owner' | 'manager' | 'attendant';
     };
     readonly OperatorChangePasswordDto: {
+      /**
+       * @description Required once an authenticator is enrolled (any active session): the current 6-digit code. Send this OR recoveryCode.
+       * @example 123456
+       */
+      readonly code?: string;
       /** Format: password */
       readonly currentPassword: string;
       /**
@@ -1485,6 +1490,11 @@ export interface components {
        * @description Same policy as business passwords.
        */
       readonly newPassword: string;
+      /**
+       * @description A one-time recovery code, instead of code.
+       * @example a1b2-c3d4-e5f6
+       */
+      readonly recoveryCode?: string;
     };
     readonly OperatorEnrolmentConfirmedDto: {
       /**

@@ -1,11 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import {
-  disableOperator,
-  setOperatorCredentials,
-  verifyOperatorAudit,
-} from '../../src/operator/commands.js';
+import { disableOperator, setOperatorCredentials } from '../../src/operator/commands.js';
 import { PasswordService } from '../../src/modules/auth/password.service.js';
+import { parseConfig } from '../../src/platform/config/env.schema.js';
 import { startApi, STRONG_PASSWORD, uniqueEmail, type Api } from '../support/api.js';
 import { insertOperator, newOperator } from '../support/operators.js';
 import {
@@ -14,6 +11,7 @@ import {
   opHeaders,
   provisionWebOperator,
   signIn,
+  testMfaKey,
   totpNow,
   type ActiveOperator,
 } from '../support/operator-web.js';
@@ -185,14 +183,60 @@ describe('operator sign-in: provisioning, password, authenticator', () => {
     const op = await newActive();
     const second = await signIn(api, op, nextIp());
     expect((await call('GET', INV, { headers: opHeaders(second) })).statusCode).toBe(200);
+    api.clock.advanceSeconds(31);
     const change = await call('POST', `${BASE}/auth/password/change`, {
       headers: opHeaders(second),
-      body: { currentPassword: op.password, newPassword: 'Another-Long-Unusual-Phrase-88' },
+      body: {
+        currentPassword: op.password,
+        newPassword: 'Another-Long-Unusual-Phrase-88',
+        code: totpNow(op.totpSecret, api.clock.now()),
+      },
     });
-    expect(change.statusCode).toBe(204);
+    expect(change.statusCode, change.body).toBe(204);
     for (const token of [op.token, second]) {
       expect((await call('GET', INV, { headers: opHeaders(token) })).statusCode).toBe(401);
     }
+  });
+
+  it('changing the password needs the current password AND a current authenticator code (D-072)', async () => {
+    const op = await newActive();
+    const change = (body: Record<string, unknown>) =>
+      call('POST', `${BASE}/auth/password/change`, { headers: opHeaders(op.token), body });
+    const next = 'Yet-Another-Long-Unusual-Phrase-55';
+    // no code at all
+    const none = await change({ currentPassword: op.password, newPassword: next });
+    expect(none.statusCode).toBe(400);
+    // the right password with a wrong code
+    const wrong = await change({ currentPassword: op.password, newPassword: next, code: '000000' });
+    expect(wrong.statusCode).toBe(400);
+    expect(wrong.json<{ code: string }>().code).toBe('invalid_code');
+    // a right code with the wrong current password
+    api.clock.advanceSeconds(31);
+    const code = totpNow(op.totpSecret, api.clock.now());
+    expect(
+      (await change({ currentPassword: 'not-the-password-1', newPassword: next, code })).statusCode,
+    ).toBe(401);
+    // nothing changed: the old password still signs in
+    expect(
+      (
+        await call('POST', `${BASE}/auth/login`, {
+          body: { email: op.email, password: op.password },
+        })
+      ).statusCode,
+    ).toBe(200);
+    // both right: changed, and the code cannot be used again (replay)
+    const ok = await change({ currentPassword: op.password, newPassword: next, code });
+    expect(ok.statusCode, ok.body).toBe(204);
+    const again = await call('POST', `${BASE}/auth/login`, {
+      body: { email: op.email, password: next },
+    });
+    const pending = again.json<{ sessionToken: string; status: string }>();
+    expect(pending.status).toBe('mfa_required');
+    const replay = await call('POST', `${BASE}/auth/mfa/verify`, {
+      headers: opHeaders(pending.sessionToken),
+      body: { code },
+    });
+    expect(replay.statusCode).toBe(400);
   });
 
   it('rejects a wrong confirmation code and leaves MFA off; enrolment cannot be skipped', async () => {
@@ -330,6 +374,67 @@ describe('MFA at sign-in', () => {
         })
       ).statusCode,
     ).toBe(400);
+  });
+});
+
+describe('no-store, concurrency and key validation', () => {
+  it('marks every operator response no-store, including refusals from the guard and the limiter', async () => {
+    const op = await newActive();
+    const cases = [
+      await call('GET', INV), // 401 from the guard
+      await call('POST', `${BASE}/auth/login`, {
+        body: { email: 'x@ops.example.test', password: 'wrong-password-1' },
+      }), // 401
+      await call('POST', `${BASE}/auth/login`, { body: {} }), // 400
+      await call('GET', INV, { headers: opHeaders(op.token) }), // 200
+      await call('GET', `${INV}/${randomUUID()}`, { headers: opHeaders(op.token) }), // 404
+    ];
+    for (const res of cases)
+      expect(res.headers['cache-control'], String(res.statusCode)).toBe('no-store');
+    // business routes are not affected
+    expect((await call('GET', '/health')).headers['cache-control']).not.toBe('no-store');
+  });
+
+  it('two simultaneous sign-ins with the same authenticator code: exactly one succeeds', async () => {
+    const op = await newActive();
+    const logins = await Promise.all(
+      [0, 1].map(() =>
+        call('POST', `${BASE}/auth/login`, { body: { email: op.email, password: op.password } }),
+      ),
+    );
+    api.clock.advanceSeconds(31);
+    const code = totpNow(op.totpSecret, api.clock.now());
+    const results = await Promise.all(
+      logins.map((l) =>
+        call('POST', `${BASE}/auth/mfa/verify`, {
+          headers: opHeaders(l.json<{ sessionToken: string }>().sessionToken),
+          body: { code },
+        }),
+      ),
+    );
+    expect(results.map((r) => r.statusCode).sort()).toEqual([200, 400]);
+  });
+
+  it('refuses an encryption key that is malformed or obviously not random, without echoing it', () => {
+    const base = { APP_ENV: 'test', DATABASE_URL: 'postgres://u:p@localhost:5432/x_test' };
+    for (const bad of [
+      'short',
+      Buffer.alloc(32).toString('base64'),
+      Buffer.alloc(16, 7).toString('base64'),
+    ]) {
+      let message = '';
+      try {
+        parseConfig({ ...base, OPERATOR_MFA_KEY: bad });
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message, bad).toMatch(/OPERATOR_MFA_KEY/);
+      expect(message).not.toContain(bad);
+    }
+    expect(() => parseConfig({ ...base, OPERATOR_MFA_KEY: testMfaKey() })).not.toThrow();
+    expect(() => parseConfig({ ...base, OPERATOR_MFA_KEY_PREVIOUS: testMfaKey() })).toThrow(
+      /needs OPERATOR_MFA_KEY/,
+    );
   });
 });
 
@@ -809,51 +914,6 @@ describe('throttling and configuration', () => {
 });
 
 describe('the command line: credentials, reset, disable (signed, unchanged identity model)', () => {
-  it('a reset clears the authenticator, ends sessions and is signed audit that verifies', async () => {
-    const op = await newActive();
-    const c = await api.db.ownerClient();
-    try {
-      const passwords = new PasswordService(api.config);
-      const ctx = {
-        client: c,
-        origin: 'test-host',
-        now: () => api.clock.now(),
-        key: op.key.key,
-        hashPassword: (p: string) => passwords.hash(p),
-      };
-      const reset = await setOperatorCredentials(ctx, {
-        handle: op.handle,
-        email: op.email,
-        reason: 'lost phone',
-      });
-      expect(reset.reset).toBe(true);
-      const [row] = (
-        await c.query<{ totp_enrolled_at: Date | null; totp_secret_enc: string | null; n: number }>(
-          'SELECT totp_enrolled_at, totp_secret_enc, cardinality(recovery_code_hashes) n FROM operator_credential WHERE operator_id = $1',
-          [op.operatorId],
-        )
-      ).rows;
-      expect(row).toEqual({ totp_enrolled_at: null, totp_secret_enc: null, n: 0 });
-      expect((await call('GET', INV, { headers: opHeaders(op.token) })).statusCode).toBe(401);
-      const old = await call('POST', `${BASE}/auth/login`, {
-        body: { email: op.email, password: op.password },
-      });
-      expect(old.statusCode).toBe(401);
-      const fresh = await call('POST', `${BASE}/auth/login`, {
-        body: { email: op.email, password: reset.temporaryPassword },
-      });
-      expect(fresh.json<{ status: string }>().status).toBe('password_change_required');
-      expect((await verifyOperatorAudit(c)).problems).toEqual([]);
-      const signed = await c.query(
-        `SELECT 1 FROM operator_audit WHERE action = 'operator.credentials_reset' AND operator_id = $1`,
-        [op.operatorId],
-      );
-      expect(signed.rowCount).toBe(1);
-    } finally {
-      await c.end();
-    }
-  });
-
   it('refuses an email already used by another operator, and an unknown target', async () => {
     const a = await provisionWebOperator(api);
     const b = newOperator(`web.other${Date.now().toString(36)}`);
@@ -873,7 +933,7 @@ describe('the command line: credentials, reset, disable (signed, unchanged ident
       ).rejects.toThrow(/already uses that email/);
       await expect(
         setOperatorCredentials(ctx, { handle: 'nobody.ops', email: uniqueEmail('n'), reason: 'x' }),
-      ).rejects.toThrow(/No active operator/);
+      ).rejects.toThrow(/only for your own first sign-in/);
     } finally {
       await c.end();
     }
