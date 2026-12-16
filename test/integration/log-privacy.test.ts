@@ -9,6 +9,7 @@ import { createApp } from '../../src/bootstrap.js';
 import { AllExceptionsFilter } from '../../src/platform/http/all-exceptions.filter.js';
 import { createRootLogger } from '../../src/platform/logging/logger.js';
 import { startApi, STRONG_PASSWORD, type Api } from '../support/api.js';
+import { firstSignIn, provisionWebOperator } from '../support/operator-web.js';
 
 /**
  * Prompt 9, Group 1: personal information and credentials must not reach the application logs.
@@ -261,6 +262,36 @@ describe('application logs during a realistic session', () => {
     await api.call('POST', '/auth/logout', {
       body: { refreshToken: r1.json<{ refreshToken: string }>().refreshToken },
     });
+
+    // Platform Operator dashboard: password, authenticator secret, recovery codes, session token and
+    // the one-time registration code must not reach the log either (D-071)
+    const op = await firstSignIn(
+      api,
+      await provisionWebOperator(api, { email: `canary.operator.${tag}@pii-canary.test` }),
+      `Canary-Operator-Password-${tag}`,
+      '10.9.8.1',
+    );
+    const invitee = `canary.invitee.${tag}@pii-canary.test`;
+    const issued = await api.call('POST', '/platform/operator/registration-invites', {
+      headers: { authorization: `Bearer ${op.token}` },
+      body: { email: invitee },
+      ip: '10.9.8.2',
+    });
+    expect(issued.statusCode, issued.body).toBe(201);
+    await api.call('POST', '/platform/operator/auth/login', {
+      body: { email: op.email, password: `${CANARY.wrongPassword}-op` },
+      ip: '10.9.8.3',
+    });
+    secrets.push(
+      op.temporaryPassword,
+      op.password,
+      op.totpSecret,
+      op.token,
+      ...op.recoveryCodes,
+      issued.json<{ code: string }>().code,
+      op.email,
+      invitee,
+    );
 
     // the whole log, at debug level, must contain none of it
     const log = sink.text();

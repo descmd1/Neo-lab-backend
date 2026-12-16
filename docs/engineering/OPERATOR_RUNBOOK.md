@@ -112,3 +112,25 @@ SELECT a.created_at, a.action, a.outcome, o.handle AS operator, c.handle AS with
 - **Where the code lives:** it is printed once and never stored; the database keeps only a SHA-256. If it is lost, request and approve again (which cancels the first).
 - **Single instance.** The application's rate limiting is in memory, so one API instance only (D-030). The operator commands are unaffected.
 - **Not covered by automated tests:** the interactive passphrase prompt and key-file handling in the command-line wrapper run only on a real terminal; the key, signing, verification and command logic underneath are tested.
+
+## 8. Dashboard sign-in for operators (D-071)
+
+The web dashboard uses email + password + authenticator app (TOTP). The signed command line above is unchanged and still governs adding operators and Owner recovery.
+
+**Setup (once per server).** Generate a key with `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"` and set it as `OPERATOR_MFA_KEY` in the host's secret store (Render environment). Never commit it and never put it in the database. Without it, operator sign-in answers 503.
+
+**Bootstrap the first dashboard operator.** The operator already exists (`account bootstrap`, section 6). Then, with their key:
+
+```
+operator account set-credentials --key <key file> --handle <handle> --email <email> --reason <text>
+```
+
+It prints a **temporary password once** (stdout). Give it to the operator privately. At first sign-in they must change it and enrol an authenticator, and they receive 10 one-time recovery codes (shown once). The command also works for a colleague: it is signed and recorded with both identities (see D-071 for the risk).
+
+**Forgotten password or lost authenticator.** Run the same `set-credentials` command for that handle (an operator other than the person themselves, or the person if they still hold their key). It replaces the password, clears the authenticator and recovery codes, and ends all their dashboard sessions; they repeat the first sign-in. A recovery code (kept safely) also gets them in once without the authenticator; afterwards they should re-enrol via a reset.
+
+**Disabling an operator.** `operator account disable --key <key file> --handle <handle> --reason <text>` (existing command) now also ends their dashboard sessions at once; they cannot sign in again.
+
+**Rotating `OPERATOR_MFA_KEY`.** 1) set `OPERATOR_MFA_KEY_PREVIOUS` to the current key and `OPERATOR_MFA_KEY` to a new one; restart. 2) Each operator's secret is re-encrypted with the new key the next time they complete a code check. 3) After every operator has signed in once (or been reset), remove `OPERATOR_MFA_KEY_PREVIOUS`. If the key is lost, nobody can sign in to the dashboard until credentials are reset with `set-credentials`; no business data is affected.
+
+**Sessions.** 15 minutes idle, 8 hours at most; an operator can end all their sessions from the dashboard. **Audit.** Dashboard events are in `operator_audit` (unsigned; session-attributed); command-line events are signed (`operator audit-verify`). **Limits.** Rate limiting is in memory: run one API instance only.

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { ClientBase } from 'pg';
 import { generateCode } from '../modules/auth/codes.js';
 import { isEmail, normalizeEmail } from '../modules/auth/identifiers.js';
@@ -40,6 +40,8 @@ export interface OperatorContext {
   now: () => Date;
   /** the operator's own signing key (absent only for the one-time bootstrap and read-only checks) */
   key?: OperatorKey;
+  /** Argon2id hashing for dashboard passwords (the command line builds it from the same PasswordService) */
+  hashPassword?: (password: string) => Promise<string>;
 }
 
 export interface Actor {
@@ -333,12 +335,88 @@ export async function disableOperator(
     );
     const target = res.rows[0];
     if (target === undefined) throw new OperatorError('No active operator has that handle.');
+    // dashboard sessions end at once (the API also re-checks the account on every request)
+    await ctx.client.query(
+      `UPDATE operator_session SET revoked_at = $2, revoked_reason = 'operator_disabled'
+        WHERE operator_id = $1 AND revoked_at IS NULL`,
+      [target.id, ctx.now()],
+    );
     await record(ctx, actor, {
       action: 'operator.account_disabled',
       reason,
       outcome: 'success',
       metadata: { operatorId: target.id, handle: input.handle, fingerprint: target.fingerprint },
     });
+  });
+}
+
+/**
+ * Gives an operator dashboard sign-in (D-071), or resets it: sets the email and a TEMPORARY password
+ * (printed once by the caller, never stored in plaintext), clears any authenticator and recovery codes,
+ * and ends every dashboard session. The operator must choose their own password and enrol a new
+ * authenticator at their next sign-in. This one command covers first provisioning, a forgotten password
+ * and a lost authenticator. It is run by an authenticated operator (their key signs the audit row); the
+ * target may be themselves (first provisioning) or a colleague. Resetting a COLLEAGUE is recorded with
+ * both identities; see D-071 for why that is an accepted, documented risk.
+ */
+export async function setOperatorCredentials(
+  ctx: OperatorContext,
+  input: { handle: string; email: string; reason: string },
+): Promise<{ temporaryPassword: string; operatorId: string; reset: boolean }> {
+  const actor = await authenticate(ctx);
+  const reason = requireText('reason', input.reason, MAX_REASON);
+  const email = normalizeEmail(requireText('email', input.email, 254));
+  if (!isEmail(email)) throw new OperatorError('email is not a valid email address.');
+  if (ctx.hashPassword === undefined) throw new OperatorError('Password hashing is not available.');
+  const temporaryPassword = `Tmp-${randomBytes(15).toString('base64url')}`;
+  const hash = await ctx.hashPassword(temporaryPassword);
+  const now = ctx.now();
+  return inTransaction(ctx.client, async () => {
+    const target = (
+      await ctx.client.query<{ id: string }>(
+        `SELECT id FROM operator_account WHERE handle = $1 AND status = 'active'`,
+        [input.handle],
+      )
+    ).rows[0];
+    if (target === undefined) throw new OperatorError('No active operator has that handle.');
+    const existing = await ctx.client.query(
+      'SELECT 1 FROM operator_credential WHERE operator_id = $1',
+      [target.id],
+    );
+    const reset = existing.rowCount === 1;
+    try {
+      await ctx.client.query(
+        `INSERT INTO operator_credential (operator_id, email, password_hash, must_change_password, password_changed_at, created_at, updated_at)
+         VALUES ($1, $2, $3, true, $4, $4, $4)
+         ON CONFLICT (operator_id) DO UPDATE SET email = EXCLUDED.email, password_hash = EXCLUDED.password_hash,
+           must_change_password = true, password_changed_at = EXCLUDED.password_changed_at, totp_secret_enc = NULL,
+           totp_enrolled_at = NULL, totp_last_step = NULL, recovery_code_hashes = '{}', updated_at = EXCLUDED.updated_at`,
+        [target.id, email, hash, now],
+      );
+    } catch (error) {
+      if ((error as { code?: string }).code === '23505') {
+        throw new OperatorError('Another operator already uses that email address.');
+      }
+      throw error;
+    }
+    await ctx.client.query(
+      `UPDATE operator_session SET revoked_at = $2, revoked_reason = 'credentials_reset'
+        WHERE operator_id = $1 AND revoked_at IS NULL`,
+      [target.id, now],
+    );
+    await record(ctx, actor, {
+      action: reset ? 'operator.credentials_reset' : 'operator.credentials_set',
+      reason,
+      outcome: 'success',
+      metadata: {
+        targetOperatorId: target.id,
+        handle: input.handle,
+        email,
+        mfaCleared: reset,
+        byColleague: target.id !== actor.id,
+      },
+    });
+    return { temporaryPassword, operatorId: target.id, reset };
   });
 }
 

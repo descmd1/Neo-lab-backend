@@ -1,5 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { startApi, STRONG_PASSWORD, uniqueEmail, type Api } from '../support/api.js';
+import { revokeRegistrationInvite } from '../../src/operator/commands.js';
+import {
+  harnessOperator,
+  startApi,
+  STRONG_PASSWORD,
+  uniqueEmail,
+  type Api,
+} from '../support/api.js';
 
 /**
  * Pilot decision: business registration is invite-only. A code issued by an operator is needed to
@@ -122,10 +129,23 @@ describe('registration needs an operator-issued code', () => {
   it('a revoked code is refused with invalid_code', async () => {
     const email = uniqueEmail('revoked');
     const code = await api.registrationCode({ email });
-    await ownerQuery(
-      'UPDATE registration_invite SET revoked_at = now() WHERE revoked_at IS NULL AND used_at IS NULL AND expires_at > $1',
-      [api.clock.now()],
-    );
+    // revoke the way an operator does (the command also writes the signed audit row the database requires)
+    const c = await api.db.ownerClient();
+    try {
+      const id =
+        (
+          await c.query<{ id: string }>(
+            "SELECT id FROM registration_invite WHERE token_hash = encode(sha256($1::bytea), 'hex')",
+            [code],
+          )
+        ).rows[0]?.id ?? '';
+      await revokeRegistrationInvite(
+        { client: c, origin: 'test-host', now: () => api.clock.now(), key: harnessOperator.key },
+        { id, reason: 'test fixture' },
+      );
+    } finally {
+      await c.end();
+    }
     const res = await register({ email, registrationCode: code });
     expect(res.statusCode).toBe(400);
     expect(res.json<ErrorBody>().code).toBe('invalid_code');
@@ -159,6 +179,80 @@ describe('registration needs an operator-issued code', () => {
       [code],
     );
     expect(Number(spent[0]?.n)).toBe(1);
+  });
+
+  it('five people racing with the same code and email: exactly one business and one owner', async () => {
+    const email = uniqueEmail('race5');
+    const code = await api.registrationCode({ email });
+    const results = await Promise.all(
+      [21, 22, 23, 24, 25].map((n) =>
+        register(
+          { email, registrationCode: code, businessName: `Race Foods ${email}` },
+          `10.0.0.${n}`,
+        ),
+      ),
+    );
+    expect(results.filter((r) => r.statusCode === 201)).toHaveLength(1);
+    for (const r of results.filter((x) => x.statusCode !== 201))
+      expect([400, 409, 410]).toContain(r.statusCode);
+    const businesses = await ownerQuery<{ n: string }>(
+      'SELECT count(*) n FROM business WHERE name = $1',
+      [`Race Foods ${email}`],
+    );
+    expect(Number(businesses[0]?.n)).toBe(1);
+    const owners = await ownerQuery<{ n: string }>(
+      "SELECT count(*) n FROM app_user WHERE email = $1 AND role = 'owner'",
+      [email],
+    );
+    expect(Number(owners[0]?.n)).toBe(1);
+  });
+
+  it('a failure AFTER the code is spent rolls back the business, the owner and the code spend', async () => {
+    const email = uniqueEmail('rollback');
+    const name = `Rollback Foods ${email}`;
+    const code = await api.registrationCode({ email });
+    const c = await api.db.ownerClient();
+    try {
+      // the last step of sign-up is the audit record; make it fail after the code, business and owner exist
+      await c.query(
+        `CREATE OR REPLACE FUNCTION test_fail_registered() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'forced failure'; END $$`,
+      );
+      await c.query(
+        `CREATE TRIGGER test_fail_registered BEFORE INSERT ON audit_log FOR EACH ROW WHEN (NEW.action = 'business.registered') EXECUTE FUNCTION test_fail_registered()`,
+      );
+      try {
+        const failed = await register({ email, registrationCode: code, businessName: name });
+        expect(failed.statusCode).toBeGreaterThanOrEqual(500);
+        expect((await c.query('SELECT 1 FROM business WHERE name = $1', [name])).rowCount).toBe(0);
+        expect((await c.query('SELECT 1 FROM app_user WHERE email = $1', [email])).rowCount).toBe(
+          0,
+        );
+        const spent = await c.query(
+          "SELECT used_at FROM registration_invite WHERE token_hash = encode(sha256($1::bytea), 'hex')",
+          [code],
+        );
+        expect(spent.rows[0]).toEqual({ used_at: null });
+      } finally {
+        await c.query('DROP TRIGGER IF EXISTS test_fail_registered ON audit_log');
+        await c.query('DROP FUNCTION IF EXISTS test_fail_registered()');
+      }
+      // the code was never spent, so the same sign-up now succeeds
+      const ok = await register({ email, registrationCode: code, businessName: name });
+      expect(ok.statusCode).toBe(201);
+      expect((await c.query('SELECT 1 FROM business WHERE name = $1', [name])).rowCount).toBe(1);
+    } finally {
+      await c.end();
+    }
+  });
+
+  it('a one-character change to the code is refused as invalid_code', async () => {
+    const email = uniqueEmail('tamper');
+    const code = await api.registrationCode({ email });
+    const last = code.endsWith('A') ? 'B' : 'A';
+    const res = await register({ email, registrationCode: code.slice(0, -1) + last });
+    expect(res.statusCode).toBe(400);
+    expect(res.json<ErrorBody>().code).toBe('invalid_code');
+    expect((await register({ email, registrationCode: code })).statusCode).toBe(201);
   });
 
   it('a sign-up that fails after the code check (weak password) does not spend the code', async () => {
@@ -224,6 +318,7 @@ describe('the email binding is mandatory, down to the database', () => {
          VALUES ($1, 'legacy', 'x', now(), $2)`,
         [hash, new Date(api.clock.now().getTime() + 86_400_000)],
       );
+      await c.query('SET CONSTRAINTS ALL IMMEDIATE'); // run the deferred audit check before the ALTER
       await c.query(
         'ALTER TABLE registration_invite ADD CONSTRAINT registration_invite_email_required CHECK (bound_email IS NOT NULL) NOT VALID, ADD CONSTRAINT registration_invite_operator_required CHECK (created_by_operator_id IS NOT NULL) NOT VALID',
       );

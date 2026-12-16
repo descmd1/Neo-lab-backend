@@ -32,6 +32,7 @@ describe('loadMigrations', () => {
       '0011_alerts_push',
       '0012_report_indexes',
       '0013_operator_api',
+      '0014_operator_web_auth',
     ]);
     expect(all.every((m) => /^[0-9a-f]{64}$/.test(m.checksum))).toBe(true);
     expect(all[0]?.up).toContain('CREATE TABLE business');

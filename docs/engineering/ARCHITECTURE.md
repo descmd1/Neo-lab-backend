@@ -248,3 +248,12 @@ Adds `operator_account` (public keys; never edited, deleted or re-enabled), `ope
 ### 10.1 Exact costing (D-005, D-068)
 
 Costing lives in the replay (`domain/projection.ts`) and `domain/money.ts`; the report functions in `modules/reports/domain/costing-report.ts` only add up what the replay produced. Each delivery batch has a cost state (`total`, `receivedMicro`, `usedMicro`, `usedCostMinor`, all bigint, kept after the batch empties). A draw is the difference of two cumulative half-up figures, so the draws of a batch always add up to its total. Every allocation carries `costMinor` (bigint or null for unknown). Sales that run past recorded stock wait in a per-product queue and are costed from the delivery that later covers them. Nothing is stored: the numbers are re-derived from the append-only events on every read (so they follow the D-057 replay order). Money crosses the API only as integers; the old float fields remain as informational values and feed no total.
+
+## 6. Platform Operator authentication (D-071, 2026-12-16)
+
+Two identities for platform staff, deliberately separate from business users (`app_user`, JWT access tokens, roles):
+
+- **Dashboard** (`src/modules/operator-api`, `auth/operator-session.service.ts`, `auth/operator-mfa.ts`): email + password (Argon2id), mandatory TOTP, opaque `ops.` session tokens stored as hashes in `operator_session`, validated against the database on every request by the global `AccessGuard` (access kind `operator` with allowed stages). Used for registration invitations.
+- **Command line** (`src/operator/`): Ed25519 signed commands and signed audit (D-045) for bootstrap, adding operators, disabling, dashboard credential provisioning and two-person Owner recovery.
+
+Tables: `operator_account` (identity, never deleted), `operator_credential` (password hash, encrypted TOTP secret, recovery-code hashes), `operator_session`, `operator_request`, `operator_audit`. The application role has only the access in migrations 0013 and 0014. TOTP secrets are encrypted with `OPERATOR_MFA_KEY` (environment, not database). Operator sign-in does not touch business tenancy: no business id, no role, and a business token never opens operator routes (and the reverse).

@@ -431,6 +431,34 @@ export interface OperatorAuditTable {
   signature: string | null;
 }
 
+export interface OperatorCredentialTable {
+  operator_id: string;
+  email: string;
+  password_hash: string;
+  must_change_password: Generated<boolean>;
+  password_changed_at: Date;
+  totp_secret_enc: string | null;
+  totp_enrolled_at: Date | null;
+  totp_last_step: string | null;
+  recovery_code_hashes: Generated<string[]>;
+  created_at: Date;
+  updated_at: Date;
+}
+
+export interface OperatorSessionTable {
+  id: Generated<string>;
+  operator_id: string;
+  token_hash: string;
+  stage: 'password_change' | 'mfa_enrolment' | 'mfa_required' | 'active';
+  created_at: Date;
+  expires_at: Date;
+  idle_expires_at: Date;
+  last_seen_at: Date;
+  mfa_failures: Generated<number>;
+  revoked_at: Date | null;
+  revoked_reason: string | null;
+}
+
 export interface OperatorAccountTable {
   id: Generated<string>;
   handle: string;
@@ -507,6 +535,8 @@ export interface DB {
   registration_invite: RegistrationInviteTable;
   operator_audit: OperatorAuditTable;
   operator_account: OperatorAccountTable;
+  operator_credential: OperatorCredentialTable;
+  operator_session: OperatorSessionTable;
   operator_request: OperatorRequestTable;
   purchase_order: PurchaseOrderTable;
   sync_conflict: SyncConflictTable;

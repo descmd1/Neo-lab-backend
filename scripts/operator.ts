@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import pg from 'pg';
 import { ConfigError, parseConfig } from '../src/platform/config/env.schema.js';
+import { PasswordService } from '../src/modules/auth/password.service.js';
 import {
   approveAddOperator,
   approveOwnerRecovery,
@@ -16,6 +17,7 @@ import {
   requestAddOperator,
   requestOwnerRecovery,
   revokeRegistrationInvite,
+  setOperatorCredentials,
   verifyOperatorAudit,
   type OperatorContext,
 } from '../src/operator/commands.js';
@@ -37,6 +39,7 @@ import {
  *   operator account request-add --key <file> --handle H --name N --public-key K --fingerprint F --reason R
  *   operator account approve-add --key <file> --request-id ID --fingerprint F --note N
  *   operator account disable --key <file> --handle H --reason R
+ *   operator account set-credentials --key <file> --handle H --email E --reason R   (dashboard sign-in; D-071)
  *   operator owner-reset request --key <file> --email E --channel C --reason R
  *   operator owner-reset approve --key <file> --request-id ID --note N      (a DIFFERENT operator)
  *   operator owner-reset reject|cancel --key <file> --request-id ID --note N
@@ -187,6 +190,7 @@ async function main(): Promise<void> {
   const ctx: OperatorContext = {
     client,
     origin: hostname(),
+    hashPassword: (password) => new PasswordService(config).hash(password),
     now: () => new Date(),
     ...(key === undefined ? {} : { key }),
   };
@@ -254,6 +258,21 @@ async function main(): Promise<void> {
         note: text('note'),
       });
       info(`Operator ${row.handle} is now registered.`);
+    } else if (group === 'account' && sub === 'set-credentials') {
+      const r = await setOperatorCredentials(ctx, {
+        handle: text('handle'),
+        email: text('email'),
+        reason: text('reason'),
+      });
+      info(
+        r.reset
+          ? 'Credentials RESET: password replaced, authenticator cleared, sessions ended.'
+          : 'Dashboard credentials created.',
+      );
+      info(
+        'The temporary password below is shown once. Give it to the operator privately; they must change it at first sign-in and enrol an authenticator.',
+      );
+      process.stdout.write(`${r.temporaryPassword}\n`);
     } else if (group === 'account' && sub === 'disable') {
       await disableOperator(ctx, { handle: text('handle'), reason: text('reason') });
       info('Operator disabled. This cannot be undone; a new key must be registered.');

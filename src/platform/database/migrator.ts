@@ -251,6 +251,9 @@ export async function grantRuntimeRole(client: ClientBase, role: string): Promis
     // operator identity (0006): accounts and two-person requests are never reachable from the application
     ['operator_account', 'ALL'],
     ['operator_request', 'ALL'],
+    // operator web sign-in (0014): credentials are created only by the signed command; sessions never deleted
+    ['operator_credential', 'ALL'],
+    ['operator_session', 'ALL'],
     // count review (0009, DEF-028): a review is only ever decided (one UPDATE), never deleted; its
     // lines are written once and never changed
     ['count_review', 'DELETE, TRUNCATE'],
@@ -293,6 +296,19 @@ export async function grantRuntimeRole(client: ClientBase, role: string): Promis
       `GRANT INSERT (id, token_hash, note, bound_email, created_by_operator, created_by_operator_id, created_at, expires_at) ON registration_invite TO ${r}`,
     );
     await client.query(`GRANT UPDATE (revoked_at) ON registration_invite TO ${r}`);
+  }
+  const operatorWeb = await client.query<{ n: string }>(
+    `SELECT name AS n FROM schema_migrations WHERE name = '0014_operator_web_auth'`,
+  );
+  if (operatorWeb.rows.length === 1) {
+    await client.query(`GRANT SELECT ON operator_credential TO ${r}`);
+    await client.query(
+      `GRANT UPDATE (password_hash, must_change_password, password_changed_at, totp_secret_enc, totp_enrolled_at, totp_last_step, recovery_code_hashes, updated_at) ON operator_credential TO ${r}`,
+    );
+    await client.query(`GRANT SELECT, INSERT ON operator_session TO ${r}`);
+    await client.query(
+      `GRANT UPDATE (token_hash, stage, expires_at, idle_expires_at, last_seen_at, mfa_failures, revoked_at, revoked_reason) ON operator_session TO ${r}`,
+    );
   }
   const resolver = await client.query<{ f: string | null }>(
     `SELECT to_regprocedure('public.auth_resolve_login(text)') AS f`,

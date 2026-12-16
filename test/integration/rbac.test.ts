@@ -110,11 +110,30 @@ const EXPECTED_ACCESS: Record<string, AccessRequirement> = {
   'GET /health': { kind: 'public' },
   'GET /ready': { kind: 'public' },
   // Platform Operator API: no business sign-in; each handler verifies an operator signature (operator-api.test.ts)
-  'GET /platform/operator/identity/:fingerprint': { kind: 'operator' },
-  'POST /platform/operator/registration-invites': { kind: 'operator' },
-  'GET /platform/operator/registration-invites': { kind: 'operator' },
-  'GET /platform/operator/registration-invites/:id': { kind: 'operator' },
-  'POST /platform/operator/registration-invites/:id/revoke': { kind: 'operator' },
+  'POST /platform/operator/auth/login': { kind: 'public' },
+  'GET /platform/operator/me': {
+    kind: 'operator',
+    stages: ['password_change', 'mfa_enrolment', 'mfa_required', 'active'],
+  },
+  'POST /platform/operator/auth/password/change': {
+    kind: 'operator',
+    stages: ['password_change', 'active'],
+  },
+  'POST /platform/operator/auth/mfa/enrol': { kind: 'operator', stages: ['mfa_enrolment'] },
+  'POST /platform/operator/auth/mfa/enrol/confirm': { kind: 'operator', stages: ['mfa_enrolment'] },
+  'POST /platform/operator/auth/mfa/verify': { kind: 'operator', stages: ['mfa_required'] },
+  'POST /platform/operator/auth/logout': {
+    kind: 'operator',
+    stages: ['password_change', 'mfa_enrolment', 'mfa_required', 'active'],
+  },
+  'POST /platform/operator/auth/sessions/revoke-all': { kind: 'operator', stages: ['active'] },
+  'POST /platform/operator/registration-invites': { kind: 'operator', stages: ['active'] },
+  'GET /platform/operator/registration-invites': { kind: 'operator', stages: ['active'] },
+  'GET /platform/operator/registration-invites/:id': { kind: 'operator', stages: ['active'] },
+  'POST /platform/operator/registration-invites/:id/revoke': {
+    kind: 'operator',
+    stages: ['active'],
+  },
   'POST /auth/login': { kind: 'public' },
   'POST /auth/refresh': { kind: 'public' },
   'POST /auth/logout': { kind: 'public' },
@@ -287,6 +306,7 @@ describe('every route declares who may call it (default deny)', () => {
         'POST /auth/refresh',
         'POST /auth/register',
         'POST /auth/reset-password',
+        'POST /platform/operator/auth/login',
         'GET /health',
         'GET /ready',
       ].sort((a, b) => a.localeCompare(b)),
@@ -300,7 +320,13 @@ describe('every route declares who may call it (default deny)', () => {
       .sort();
     expect(operatorRoutes).toEqual(
       [
-        'GET /platform/operator/identity/:fingerprint',
+        'GET /platform/operator/me',
+        'POST /platform/operator/auth/logout',
+        'POST /platform/operator/auth/mfa/enrol',
+        'POST /platform/operator/auth/mfa/enrol/confirm',
+        'POST /platform/operator/auth/mfa/verify',
+        'POST /platform/operator/auth/password/change',
+        'POST /platform/operator/auth/sessions/revoke-all',
         'GET /platform/operator/registration-invites',
         'GET /platform/operator/registration-invites/:id',
         'POST /platform/operator/registration-invites',

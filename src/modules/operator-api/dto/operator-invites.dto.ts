@@ -1,18 +1,9 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsInt, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min } from 'class-validator';
+import { IsInt, IsOptional, IsString, Max, MaxLength, Min } from 'class-validator';
 import { EmailField } from '../../auth/dto/fields.js';
 
 export class CreateRegistrationInviteDto {
-  @ApiProperty({
-    format: 'uuid',
-    description:
-      'Chosen by the operator console (a random UUID) because it is part of the signed text. ' +
-      'Sending the same id twice is refused, so a request cannot be applied twice.',
-  })
-  @IsUUID('4')
-  id!: string;
-
   @EmailField()
   email!: string;
 
@@ -23,25 +14,11 @@ export class CreateRegistrationInviteDto {
   @Max(90)
   validityDays?: number;
 
-  @ApiPropertyOptional({ maxLength: 500, description: 'Why the invitation is issued (audit).' })
-  @IsOptional()
-  @IsString()
-  @MaxLength(500)
-  reason?: string;
-
   @ApiPropertyOptional({ maxLength: 200, description: 'Label shown in the list; never a secret.' })
   @IsOptional()
   @IsString()
   @MaxLength(200)
   note?: string;
-}
-
-export class RevokeRegistrationInviteDto {
-  @ApiPropertyOptional({ maxLength: 500 })
-  @IsOptional()
-  @IsString()
-  @MaxLength(500)
-  reason?: string;
 }
 
 export class ListRegistrationInvitesQueryDto {
@@ -60,12 +37,6 @@ export class ListRegistrationInvitesQueryDto {
   @Min(1)
   @Max(100)
   pageSize?: number;
-}
-
-export class FingerprintParamDto {
-  @ApiProperty({ description: 'SHA-256 of the operator public key, 64 lower-case hex characters.' })
-  @Matches(/^[0-9a-f]{64}$/)
-  fingerprint!: string;
 }
 
 export class RegistrationInviteDto {
@@ -100,8 +71,8 @@ export class RegistrationInviteDto {
 export class CreatedRegistrationInviteDto extends RegistrationInviteDto {
   @ApiProperty({
     description:
-      'The registration code. Returned ONCE, here only; the server keeps just its SHA-256 and can ' +
-      'never show it again.',
+      'The registration code. Returned ONCE, here only (Cache-Control: no-store); the server keeps just its ' +
+      'SHA-256 and can never show it again. If it is lost, create a new invitation and revoke this one.',
   })
   code!: string;
 }
@@ -118,15 +89,4 @@ export class RegistrationInvitePageDto {
 
   @ApiProperty()
   total!: number;
-}
-
-export class OperatorIdentityDto {
-  @ApiProperty({ format: 'uuid' })
-  operatorId!: string;
-
-  @ApiProperty()
-  handle!: string;
-
-  @ApiProperty()
-  displayName!: string;
 }

@@ -1,64 +1,94 @@
-# Platform Operator API (registration invitations over HTTP)
+# Platform Operator API (dashboard backend)
 
-Decision D-070. Lets a **Platform Operator** (not an Owner, Manager or Attendant) issue, list and
-revoke registration invitations from a browser console instead of the `operator` command. The
-existing invitation (format `reg.<256-bit secret>`, bound to one email, 14 days by default and 1 to 90
-at most, single use, only the SHA-256 stored) is unchanged and the CLI still works.
+Decision D-071 (amends D-045 and supersedes the authentication part of D-070). Implemented in `src/modules/operator-api/`,
+`src/modules/auth/operator-session.service.ts`, `src/modules/auth/operator-mfa.ts`, migration `0014_operator_web_auth`.
 
-## Endpoints
+A **Platform Operator** is a person who runs the platform. They are not a business Owner, Manager or Attendant: operator
+accounts live in their own tables (`operator_account`, `operator_credential`, `operator_session`), have no business id, and
+use their own token type. A business access token never opens an operator route and an operator token never opens a
+business route.
 
-| Method and path                                               | Purpose                                                                                                      |
-| ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `GET /platform/operator/identity/:fingerprint`                | Public: operator id, handle and name for an **active** key (needed to build the signed text). 404 otherwise. |
-| `POST /platform/operator/registration-invites`                | Generate. Body `{ id, email, validityDays?, reason?, note? }`. 201 with the code **once**.                   |
-| `GET /platform/operator/registration-invites?page=&pageSize=` | List, newest first (pageSize up to 100). Never a code or hash.                                               |
-| `GET /platform/operator/registration-invites/:id`             | One invitation.                                                                                              |
-| `POST /platform/operator/registration-invites/:id/revoke`     | Revoke an unused, unexpired invitation (409 otherwise, 404 if unknown).                                      |
+## Two ways an operator proves who they are
 
-Status is `UNUSED`, `USED`, `EXPIRED` or `REVOKED`. A business sign-in token is ignored on these routes.
+| Use                                                                        | Mechanism                                        | Where                 |
+| -------------------------------------------------------------------------- | ------------------------------------------------ | --------------------- |
+| Routine dashboard work (create, list, revoke registration invitations)     | Email + password, then TOTP; server-side session | this document         |
+| Provisioning operators, Owner recovery (two operators), operator lifecycle | Ed25519 signed command line (D-045), unchanged   | `OPERATOR_RUNBOOK.md` |
 
-## Authentication: one Ed25519 signature per request
-
-The operator's private key never leaves their machine. Four headers on every privileged request:
-
-- `X-Operator-Fingerprint`: SHA-256 of the public key, hex (shown in the key file).
-- `X-Operator-Timestamp`: ISO-8601 with milliseconds (`2026-12-15T10:00:00.000Z`); accepted within 2 minutes of the server clock.
-- `X-Operator-Nonce`: a fresh random UUID.
-- `X-Operator-Signature`: base64 Ed25519 signature of the text below.
-
-Signed text = canonical JSON (keys sorted, no spaces) of the operator audit record:
+## Sign-in flow
 
 ```
-{ v: 1, nonce, at: <timestamp>, action, reason, outcome: "success", operatorId,
-  coOperatorId: null, businessId: null, targetUserId: null, channel: null, requestId: null,
-  metadata: { http: "<METHOD> <path and query as sent>", ...fields } }
+POST /platform/operator/auth/login {email, password}
+   -> 200 {status, sessionToken, expiresAt}      status is what to do next; the token works only for that step
+        password_change_required  -> POST /auth/password/change, then sign in again
+        mfa_enrolment_required    -> POST /auth/mfa/enrol, then POST /auth/mfa/enrol/confirm {code}
+        mfa_required              -> POST /auth/mfa/verify {code | recoveryCode}
+   -> the last step returns the ACTIVE session token (it replaces the pending one)
 ```
 
-| Operation | `action`                               | `reason` (default)                                                              | `fields`                                                                                                                                                   |
-| --------- | -------------------------------------- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| create    | `operator.registration_invite_created` | body `reason` or "Registration invitation issued through the operator console"  | `registrationInviteId`, `boundEmail`, `note` (body `note` or "Issued through the operator console"), `validityDays`, `expiresAt` (= timestamp + days, ISO) |
-| revoke    | `operator.registration_invite_revoked` | body `reason` or "Registration invitation revoked through the operator console" | `registrationInviteId`                                                                                                                                     |
-| list      | `operator.registration_invites_listed` | "Registration invitations read through the operator console"                    | none                                                                                                                                                       |
-| detail    | `operator.registration_invite_viewed`  | same as list                                                                    | `registrationInviteId`                                                                                                                                     |
+MFA is mandatory: a session becomes `active` only after a valid code. All operator responses carry `Cache-Control: no-store`.
 
-Reference implementation: `src/operator/http-signing.ts`. The server rebuilds this text from the request
-itself and verifies it against the registered public key; in **one transaction** it then stores the signed
-audit row (a signature can be stored once, so a replay is refused) and performs the operation. If either
-fails, neither is kept. The signed text is the same one `operator audit-verify` re-checks.
+## Endpoints (all under `/platform/operator`)
 
-Bound to the signature: the operator, the method and path (and query), every field of the operation
-(email, days, id, reason, note) and the time. A signature cannot be reused for another operation, body or page.
+Token: `Authorization: Bearer ops.<43 characters>`. Stage = which sessions the route accepts.
 
-## Database access (migration `0013_operator_api`)
+| Method and path                             | Stage                   | Request                                           | Success                                                                                               | Errors                                                              |
+| ------------------------------------------- | ----------------------- | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `POST /auth/login`                          | public                  | `{email, password}`                               | 200 `{status, sessionToken, expiresAt}`                                                               | 400, 401 `invalid_credentials`, 403 `account_deactivated`, 429, 503 |
+| `GET /me`                                   | any                     | none                                              | 200 `{operatorId, handle, displayName, stage, expiresAt, idleExpiresAt}`                              | 401                                                                 |
+| `POST /auth/password/change`                | password_change, active | `{currentPassword, newPassword}`                  | 204 (ends every session)                                                                              | 400, 401, 429                                                       |
+| `POST /auth/mfa/enrol`                      | mfa_enrolment           | none                                              | 200 `{secret, otpauthUri}` (shown once)                                                               | 401, 503                                                            |
+| `POST /auth/mfa/enrol/confirm`              | mfa_enrolment           | `{code}`                                          | 200 `{status:'active', sessionToken, expiresAt, idleExpiresAt, recoveryCodes[10]}` (codes shown once) | 400 `invalid_code`, 401, 409, 429                                   |
+| `POST /auth/mfa/verify`                     | mfa_required            | `{code}` or `{recoveryCode}`                      | 200 `{status:'active', sessionToken, expiresAt, idleExpiresAt}`                                       | 400 `invalid_code`, 401, 429                                        |
+| `POST /auth/logout`                         | any                     | none                                              | 204                                                                                                   | 401                                                                 |
+| `POST /auth/sessions/revoke-all`            | active                  | none                                              | 204                                                                                                   | 401                                                                 |
+| `POST /registration-invites`                | active                  | `{email, validityDays?(1-90, default 14), note?}` | 201 invitation + `code` (once)                                                                        | 400, 401, 429                                                       |
+| `GET /registration-invites?page=&pageSize=` | active                  | none                                              | 200 `{items[], page, pageSize, total}`                                                                | 400, 401                                                            |
+| `GET /registration-invites/:id`             | active                  | none                                              | 200 invitation                                                                                        | 400, 401, 404                                                       |
+| `POST /registration-invites/:id/revoke`     | active                  | none                                              | 200 invitation (`REVOKED`)                                                                            | 400, 401, 404, 409, 429                                             |
 
-The API runs as the ordinary application role. It may: read operator public identity columns; insert an
-audit row **only if** it is signed, successful, one of the four actions above and for an active operator
-(row-level policy); insert a bound, attributed invitation; set `revoked_at` (never clear it: trigger).
-It still cannot read the audit, change accounts, delete or extend invitations, or see operator requests.
+Invitation: `{id, email, status: UNUSED|USED|EXPIRED|REVOKED, note, issuedBy, createdAt, expiresAt, usedAt, revokedAt}`.
 
-## Limits
+## Sessions and expiry (configurable, defaults shown)
 
-- The database cannot verify a signature, so a compromised application could insert an invitation row
-  without its audit row (it cannot forge a signed audit row). `operator audit-verify` checks signed rows only.
-- No email is sent. The operator copies the code and shares it through an approved channel.
-- Failed requests are throttled per address and key; 429 when exceeded.
+- Token: `ops.` + 256 random bits; only its SHA-256 is stored. Rotated at each stage change.
+- Pending stages (`password_change`, `mfa_enrolment`, `mfa_required`): 5 minutes (`OPERATOR_CHALLENGE_MINUTES`).
+- Active: 15 minutes idle (`OPERATOR_SESSION_IDLE_MINUTES`, each request extends it), 8 hours hard limit (`OPERATOR_SESSION_MAX_HOURS`).
+- Every request re-checks the database: session not revoked or expired, operator still `active`. Logout, `revoke-all`,
+  a password change, a credential reset and disabling an operator all take effect on the next request.
+
+## Security properties
+
+- Passwords: Argon2id via the same `PasswordService` as business users; same password policy; temporary passwords must be changed.
+- TOTP (RFC 6238, SHA-1, 6 digits, 30 s) via the `otpauth` library. Each 30-second step works once (`operator_credential.totp_last_step`);
+  one step of clock drift accepted. Secret stored AES-256-GCM encrypted, bound to the operator id, with `OPERATOR_MFA_KEY`
+  (32 random bytes, base64) which is **not** in the database. This does not protect against a fully compromised application
+  server, which holds both key and ciphertext.
+- Recovery codes: 10 one-time codes, only SHA-256 stored, each works once.
+- Brute force: the shared `RateLimitService` (per account+address with progressive delays, per account, per address) plus five wrong MFA
+  codes end the pending session. Limits are in memory: **one API instance only**; shared limiting is needed before scaling out.
+- Audit: every sign-in event and every invitation create/revoke writes an `operator_audit` row in the **same transaction** as the action
+  (no audit row, no action). These rows are unsigned (the application holds no operator key); the command line's rows stay signed.
+  Metadata never contains a password, code, token or secret.
+- Database access of the application role (migrations 0013 and 0014): read operator public identity and credentials; update credential/session
+  state; insert audit rows only for the listed actions; insert/revoke invitations. It cannot create or delete credentials, read the audit, or edit accounts.
+- A deferred trigger refuses to commit an invitation or revocation without its audit row (consistency guarantee; it does not stop a compromised application
+  from writing both rows).
+
+## Configuration
+
+| Variable                                                                                    | Meaning                                                                                                                                                                                                                                           |
+| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OPERATOR_MFA_KEY`                                                                          | base64 of 32 random bytes. **Unset = operator sign-in answers 503.** Generate with `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"` and keep it in the host's secret store, never in the repository or the database. |
+| `OPERATOR_MFA_KEY_PREVIOUS`                                                                 | the old key, only while rotating (see the runbook)                                                                                                                                                                                                |
+| `OPERATOR_SESSION_IDLE_MINUTES`, `OPERATOR_SESSION_MAX_HOURS`, `OPERATOR_CHALLENGE_MINUTES` | session lifetimes                                                                                                                                                                                                                                 |
+
+## Registration invitation rules (unchanged)
+
+256-bit random code `reg.<43 chars>`, SHA-256 stored in `registration_invite.token_hash`, bound to one email, 14 days by default (1 to 90),
+single use, revocable while unused, shown only in the create response. Redemption is `POST /auth/register` (`OnboardingService.register`), one
+transaction. No email is sent: the operator copies the code and shares it privately. If a code is lost, create a new invitation and revoke the old one.
+
+## Removed in D-071
+
+The signed-HTTP scheme of D-070 (`X-Operator-*` headers, `GET /platform/operator/identity/:fingerprint`, `src/operator/http-signing.ts`) was never merged or pushed and is gone.

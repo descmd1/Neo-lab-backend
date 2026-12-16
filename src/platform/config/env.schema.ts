@@ -50,6 +50,14 @@ const baseSchema = z.object({
   ALERTS_INTERVAL_SECONDS: intFromString(10, 86_400).default(300),
   // --- authentication (D-011 / D-030) ---
   AUTH_JWT_SECRET: z.string().optional(),
+  // --- Platform Operator web sessions (D-071) ---
+  // 32 random bytes, base64. Encrypts operators' TOTP secrets. Unset = operator login answers 503.
+  OPERATOR_MFA_KEY: z.string().optional(),
+  // the previous key, kept only while rotating (secrets still under it are re-encrypted on use)
+  OPERATOR_MFA_KEY_PREVIOUS: z.string().optional(),
+  OPERATOR_SESSION_IDLE_MINUTES: intFromString(1, 240).default(15),
+  OPERATOR_SESSION_MAX_HOURS: intFromString(1, 24).default(8),
+  OPERATOR_CHALLENGE_MINUTES: intFromString(1, 30).default(5),
   AUTH_ACCESS_TOKEN_TTL_SECONDS: intFromString(30, 3600).default(900),
   AUTH_REFRESH_TOKEN_TTL_DAYS: intFromString(1, 90).default(30),
   AUTH_SESSION_MAX_DAYS: intFromString(1, 365).default(90),
@@ -97,7 +105,17 @@ export interface MediaConfig {
   maxBytes: number;
 }
 
+export interface OperatorWebConfig {
+  /** AES-256-GCM key for TOTP secrets; undefined = the operator web login is not configured (503) */
+  mfaKey: Buffer | undefined;
+  mfaKeyPrevious: Buffer | undefined;
+  idleMinutes: number;
+  maxHours: number;
+  challengeMinutes: number;
+}
+
 export interface AuthConfig {
+  operator: OperatorWebConfig;
   /** HS256 signing secret. Generated per process outside staging/production when unset. */
   jwtSecret: string;
   accessTokenTtlSeconds: number;
@@ -119,6 +137,17 @@ export interface AuthConfig {
 /** OWASP minimums for Argon2id (19 MiB, 2 passes, 1 lane); enforced in staging and production. */
 export const ARGON2_MIN = { memoryKiB: 19_456, passes: 2 } as const;
 export const JWT_SECRET_MIN_LENGTH = 32;
+
+/** A base64 32-byte key, or undefined when unset. Messages name the variable only, never the value. */
+function decodeKey(raw: string | undefined, name: string, problems: string[]): Buffer | undefined {
+  if (raw === undefined || raw === '') return undefined;
+  const key = Buffer.from(raw, 'base64');
+  if (key.length !== 32 || key.toString('base64') !== raw) {
+    problems.push(`${name}: must be exactly 32 random bytes, base64 encoded`);
+    return undefined;
+  }
+  return key;
+}
 
 export class ConfigError extends Error {
   constructor(public readonly problems: string[]) {
@@ -207,6 +236,15 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
   if (mediaStorage === 'local' && productionLike && e.MEDIA_LOCAL_DIR === undefined) {
     problems.push('MEDIA_LOCAL_DIR: required in staging and production when MEDIA_STORAGE=local');
   }
+  const mfaKey = decodeKey(e.OPERATOR_MFA_KEY, 'OPERATOR_MFA_KEY', problems);
+  const mfaKeyPrevious = decodeKey(
+    e.OPERATOR_MFA_KEY_PREVIOUS,
+    'OPERATOR_MFA_KEY_PREVIOUS',
+    problems,
+  );
+  if (mfaKeyPrevious !== undefined && mfaKey === undefined) {
+    problems.push('OPERATOR_MFA_KEY_PREVIOUS: needs OPERATOR_MFA_KEY as well');
+  }
   if (problems.length > 0) throw new ConfigError(problems);
 
   return {
@@ -237,6 +275,13 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
     alerts: { intervalSeconds: e.ALERTS_INTERVAL_SECONDS },
     push: { provider: e.PUSH_PROVIDER, timeoutMs: e.PUSH_TIMEOUT_MS },
     auth: {
+      operator: {
+        mfaKey,
+        mfaKeyPrevious,
+        idleMinutes: e.OPERATOR_SESSION_IDLE_MINUTES,
+        maxHours: e.OPERATOR_SESSION_MAX_HOURS,
+        challengeMinutes: e.OPERATOR_CHALLENGE_MINUTES,
+      },
       jwtSecret:
         e.AUTH_JWT_SECRET !== undefined && e.AUTH_JWT_SECRET.length > 0
           ? e.AUTH_JWT_SECRET

@@ -7,6 +7,7 @@ import { AUDIT_DENIED_METADATA, type AuditDeniedRule } from './access.decorators
 import { AccessGuard } from './access.guard.js';
 import type { AuditEntry, AuditService } from './audit.service.js';
 import type { AuthContext } from './auth-context.js';
+import type { OperatorSessionService } from './operator-session.service.js';
 import type { SessionService } from './session.service.js';
 import type { TokenService } from './token.service.js';
 
@@ -47,6 +48,7 @@ function setup(opts: {
     { verify: () => Promise.resolve({}) } as unknown as TokenService,
     { authenticate: () => Promise.resolve(auth) } as unknown as SessionService,
     { recordStandalone } as unknown as AuditService,
+    {} as unknown as OperatorSessionService,
   );
   const request = {
     headers: { authorization: 'Bearer aaa.bbb.ccc' },

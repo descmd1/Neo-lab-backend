@@ -1,43 +1,41 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { verifyOperatorAudit } from '../../src/operator/commands.js';
-import { operatorHeaders } from '../../src/operator/http-signing.js';
 import {
-  DEFAULT_CREATE_REASON,
-  DEFAULT_INVITE_NOTE,
-  OPERATOR_ACTIONS,
-  READ_REASON,
-  DEFAULT_REVOKE_REASON,
-} from '../../src/modules/operator-api/operator-signing.js';
+  disableOperator,
+  setOperatorCredentials,
+  verifyOperatorAudit,
+} from '../../src/operator/commands.js';
+import { PasswordService } from '../../src/modules/auth/password.service.js';
 import { startApi, STRONG_PASSWORD, uniqueEmail, type Api } from '../support/api.js';
 import { insertOperator, newOperator } from '../support/operators.js';
+import {
+  BASE,
+  firstSignIn,
+  opHeaders,
+  provisionWebOperator,
+  signIn,
+  totpNow,
+  type ActiveOperator,
+} from '../support/operator-web.js';
 
 /**
- * Platform Operator registration invitations over HTTP: signature authentication, replay protection,
- * invitation lifecycle, signed audit and the database boundary of the application role.
+ * Platform Operator dashboard backend (D-071): password + TOTP sessions, invitations, audit, and the
+ * separation from business users. Every request comes from its own address so one test's failed attempts
+ * never throttle another; the rate-limit tests have their own addresses or application instance.
  */
 let api: Api;
-const alice = newOperator('alice.ops');
-let aliceId = '';
-const BASE = '/platform/operator/registration-invites';
+let ipCounter = 0;
+const nextIp = () => `10.7.${(ipCounter >> 8) & 255}.${(ipCounter++ & 255) + 1}`;
+const call: Api['call'] = (method, url, options = {}) =>
+  api.call(method, url, { ip: nextIp(), ...options });
+const INV = `${BASE}/registration-invites`;
 
 beforeAll(async () => {
   api = await startApi();
-  const c = await api.db.ownerClient();
-  try {
-    aliceId = await insertOperator(c, alice, api.clock.now());
-  } finally {
-    await c.end();
-  }
 });
 afterAll(async () => {
   await api.close();
 });
-
-let ipCounter = 0;
-/** every request from its own address, so failures in one test never throttle another */
-const call: Api['call'] = (method, url, options = {}) =>
-  api.call(method, url, { ip: `10.${(ipCounter >> 8) & 255}.${ipCounter++ & 255}.7`, ...options });
 
 async function ownerQuery<T extends object>(sql: string, params: unknown[] = []): Promise<T[]> {
   const c = await api.db.ownerClient();
@@ -56,84 +54,17 @@ interface Invite {
   expiresAt: string;
   createdAt: string;
   issuedBy: string;
-  usedAt: string | null;
-  revokedAt: string | null;
 }
 
-type Headers = Record<string, string>;
-const createHeaders = (
-  id: string,
-  email: string,
-  days = 14,
-  operator = alice,
-  operatorId = aliceId,
-  at = api.clock.now(),
-): Headers =>
-  operatorHeaders(
-    operator.key,
-    operatorId,
-    {
-      method: 'POST',
-      target: BASE,
-      action: OPERATOR_ACTIONS.created,
-      reason: DEFAULT_CREATE_REASON,
-      fields: {
-        registrationInviteId: id,
-        boundEmail: email,
-        note: DEFAULT_INVITE_NOTE,
-        validityDays: days,
-        expiresAt: new Date(at.getTime() + days * 86_400_000).toISOString(),
-      },
-    },
-    at,
-  );
+async function newActive(): Promise<ActiveOperator> {
+  return firstSignIn(api, await provisionWebOperator(api), undefined, nextIp());
+}
 
-async function create(
-  email: string,
-  days?: number,
-): Promise<{ id: string; code: string; res: Invite }> {
-  const id = randomUUID();
-  const res = await call('POST', BASE, {
-    headers: createHeaders(id, email, days ?? 14),
-    body: { id, email, ...(days === undefined ? {} : { validityDays: days }) },
+const create = (op: { token: string }, email: string, days?: number) =>
+  call('POST', INV, {
+    headers: opHeaders(op.token),
+    body: { email, ...(days === undefined ? {} : { validityDays: days }) },
   });
-  expect(res.statusCode, res.body).toBe(201);
-  const invite = res.json<Invite>();
-  return { id, code: invite.code ?? '', res: invite };
-}
-
-const listHeaders = (target: string): Headers =>
-  operatorHeaders(
-    alice.key,
-    aliceId,
-    {
-      method: 'GET',
-      target,
-      action: OPERATOR_ACTIONS.listed,
-      reason: READ_REASON,
-      fields: {},
-    },
-    api.clock.now(),
-  );
-
-const revokeHeaders = (id: string): Headers =>
-  operatorHeaders(
-    alice.key,
-    aliceId,
-    {
-      method: 'POST',
-      target: `${BASE}/${id}/revoke`,
-      action: OPERATOR_ACTIONS.revoked,
-      reason: DEFAULT_REVOKE_REASON,
-      fields: { registrationInviteId: id },
-    },
-    api.clock.now(),
-  );
-
-const revoke = (id: string) =>
-  call('POST', `${BASE}/${id}/revoke`, { headers: revokeHeaders(id), body: {} });
-const list = (query = '') =>
-  call('GET', `${BASE}${query}`, { headers: listHeaders(`${BASE}${query}`) });
 
 const register = (email: string, code: string) =>
   call('POST', '/auth/register', {
@@ -148,493 +79,669 @@ const register = (email: string, code: string) =>
     },
   });
 
-describe('the demo flow: operator issues a code, the owner registers and logs in', () => {
-  it('runs end to end', async () => {
-    const email = uniqueEmail('demo');
-    const { id, code, res } = await create(email);
-    // returned once, in full, bound to the email, 14 days by default
-    expect(code).toMatch(/^reg\.[A-Za-z0-9_-]{43}$/);
-    expect(res.email).toBe(email);
-    expect(res.status).toBe('UNUSED');
-    expect(Date.parse(res.expiresAt) - Date.parse(res.createdAt)).toBe(14 * 86_400_000);
-    expect(res.issuedBy).toBe('alice.ops');
-
-    // only the hash is stored: the code appears nowhere in the row, the audit row or the log of it
-    const rows = await ownerQuery<{ token_hash: string }>(
-      'SELECT * FROM registration_invite WHERE id = $1',
-      [id],
-    );
-    expect(rows[0]?.token_hash).toBe(createHash('sha256').update(code).digest('hex'));
-    expect(JSON.stringify(rows)).not.toContain(code);
-    const audits = await ownerQuery(
-      "SELECT * FROM operator_audit WHERE metadata->>'registrationInviteId' = $1",
-      [id],
-    );
-    expect(audits).toHaveLength(1);
-    expect(JSON.stringify(audits)).not.toContain(code);
-
-    // the code is never retrievable again: list and detail carry no secret
-    const detail = await call('GET', `${BASE}/${id}`, {
-      headers: operatorHeaders(
-        alice.key,
-        aliceId,
-        {
-          method: 'GET',
-          target: `${BASE}/${id}`,
-          action: OPERATOR_ACTIONS.viewed,
-          reason: READ_REASON,
-          fields: { registrationInviteId: id },
-        },
-        api.clock.now(),
-      ),
+describe('operator sign-in: provisioning, password, authenticator', () => {
+  it('walks the first sign-in: temporary password, own password, enrolment, active session', async () => {
+    const op = await provisionWebOperator(api);
+    const login = await call('POST', `${BASE}/auth/login`, {
+      body: { email: op.email, password: op.temporaryPassword },
     });
-    expect(detail.statusCode).toBe(200);
-    expect(detail.body).not.toContain(code);
-    expect(detail.body).not.toMatch(/token_hash|"code"|reg\./);
-    expect((await list()).body).not.toMatch(/token_hash|"code"|reg\./);
-
-    // a different email cannot use it; the right one can
-    const wrong = await register(uniqueEmail('intruder'), code);
-    expect(wrong.statusCode).toBe(400);
-    const ok = await register(email, code);
-    expect(ok.statusCode, ok.body).toBe(201);
-    const created = ok.json<{ business: { id: string }; user: { role: string } }>();
-    expect(created.user.role).toBe('owner');
-    const owners = await ownerQuery<{ n: string }>(
-      `SELECT count(*) AS n FROM app_user WHERE business_id = $1`,
-      [created.business.id],
+    expect(login.statusCode).toBe(200);
+    expect(login.headers['cache-control']).toBe('no-store');
+    const pending = login.json<{ status: string; sessionToken: string }>();
+    expect(pending.status).toBe('password_change_required');
+    expect(pending.sessionToken).toMatch(/^ops\.[A-Za-z0-9_-]{43}$/);
+    // a pending session can do nothing but finish its step
+    expect((await call('GET', INV, { headers: opHeaders(pending.sessionToken) })).statusCode).toBe(
+      401,
     );
-    expect(Number(owners[0]?.n)).toBe(1);
-
-    // the new owner can sign in
-    expect((await api.login(email)).statusCode).toBe(200);
-    // the invitation now shows USED, and reuse is refused
-    const after = (await list()).json<{ items: Invite[] }>().items.find((i) => i.id === id);
-    expect(after?.status).toBe('USED');
-    expect((await register(email, code)).statusCode).toBe(410);
-    // a used invitation cannot be revoked
-    expect((await revoke(id)).statusCode).toBe(409);
-
-    // the signed audit trail verifies
-    const c = await api.db.ownerClient();
-    try {
-      const check = await verifyOperatorAudit(c);
-      expect(check.problems).toEqual([]);
-      expect(check.checkedAudit).toBeGreaterThan(0);
-    } finally {
-      await c.end();
-    }
-  });
-});
-
-describe('authentication', () => {
-  const email = () => uniqueEmail('auth');
-
-  it('refuses a request with no signature headers (401)', async () => {
-    const res = await call('POST', BASE, { body: { id: randomUUID(), email: email() } });
-    expect(res.statusCode).toBe(401);
-    expect((await call('GET', BASE)).statusCode).toBe(401);
-  });
-
-  it('refuses a business user, even an Owner with a valid token (401), and nothing is created', async () => {
-    const tenant = await api.register();
-    const e = email();
-    const id = randomUUID();
-    const res = await call('POST', BASE, {
-      token: tenant.owner.accessToken,
-      body: { id, email: e },
+    const me = await call('GET', `${BASE}/me`, { headers: opHeaders(pending.sessionToken) });
+    expect(me.statusCode).toBe(200);
+    expect(me.json<{ stage: string; handle: string }>()).toMatchObject({
+      stage: 'password_change',
+      handle: op.handle,
     });
-    expect(res.statusCode).toBe(401);
-    expect(await ownerQuery('SELECT 1 FROM registration_invite WHERE id = $1', [id])).toHaveLength(
-      0,
-    );
-    expect((await call('GET', BASE, { token: tenant.owner.accessToken })).statusCode).toBe(401);
+    const active = await firstSignIn(api, op, undefined, nextIp());
+    expect(active.recoveryCodes).toHaveLength(10);
+    const meActive = await call('GET', `${BASE}/me`, { headers: opHeaders(active.token) });
+    expect(meActive.json<{ stage: string }>().stage).toBe('active');
+    expect(
+      (await call('GET', `${BASE}/me`, { headers: opHeaders('ops.' + 'A'.repeat(43)) })).statusCode,
+    ).toBe(401);
   });
 
-  it('refuses a signature made over a different email, id or number of days', async () => {
-    const id = randomUUID();
-    const headers = createHeaders(id, email());
+  it('stores the password hashed, the authenticator secret encrypted and recovery codes hashed', async () => {
+    const op = await newActive();
+    const [row] = await ownerQuery<{
+      password_hash: string;
+      totp_secret_enc: string;
+      recovery_code_hashes: string[];
+      totp_enrolled_at: Date;
+    }>(
+      'SELECT password_hash, totp_secret_enc, recovery_code_hashes, totp_enrolled_at FROM operator_credential WHERE operator_id = $1',
+      [op.operatorId],
+    );
+    expect(row?.password_hash).toMatch(/^\$argon2id\$/);
+    expect(row?.totp_secret_enc).toMatch(/^v1\./);
+    expect(row?.totp_secret_enc).not.toContain(op.totpSecret);
+    expect(JSON.stringify(row)).not.toContain(op.password);
+    expect(row?.recovery_code_hashes).toHaveLength(10);
+    for (const code of op.recoveryCodes) expect(JSON.stringify(row)).not.toContain(code);
+    expect(row?.totp_enrolled_at).toBeTruthy();
+  });
+
+  it('refuses a wrong password, an unknown operator and a disabled operator', async () => {
+    const op = await provisionWebOperator(api);
     for (const body of [
-      { id, email: email() },
-      { id: randomUUID(), email: 'x@example.test' },
+      { email: op.email, password: 'definitely-wrong-password' },
+      { email: 'nobody@ops.example.test', password: 'whatever-password-1' },
     ]) {
-      expect((await call('POST', BASE, { headers, body })).statusCode).toBe(401);
+      const res = await call('POST', `${BASE}/auth/login`, { body });
+      expect(res.statusCode).toBe(401);
+      expect(res.json<{ code: string }>().code).toBe('invalid_credentials');
     }
-    const e = email();
-    const h = createHeaders(id, e, 14);
     expect(
-      (await call('POST', BASE, { headers: h, body: { id, email: e, validityDays: 90 } }))
-        .statusCode,
-    ).toBe(401);
-  });
-
-  it('refuses an unknown key', async () => {
-    const stranger = newOperator('mallory.ops');
-    const id = randomUUID();
-    const e = email();
-    const res = await call('POST', BASE, {
-      headers: createHeaders(id, e, 14, stranger, aliceId),
-      body: { id, email: e },
+      await ownerQuery('SELECT 1 FROM operator_session WHERE operator_id = $1', [op.operatorId]),
+    ).toHaveLength(0);
+    const refused = await ownerQuery<{ n: string }>(
+      `SELECT count(*) n FROM operator_audit WHERE operator_id = $1 AND action = 'operator.session_login_refused'`,
+      [op.operatorId],
+    );
+    expect(Number(refused[0]?.n)).toBe(1);
+    const active = await newActive();
+    await ownerQuery(
+      `UPDATE operator_account SET status = 'disabled', disabled_at = now() WHERE id = $1`,
+      [active.operatorId],
+    );
+    const res = await call('POST', `${BASE}/auth/login`, {
+      body: { email: active.email, password: active.password },
     });
-    expect(res.statusCode).toBe(401);
+    expect(res.statusCode).toBe(403);
+    expect(res.json<{ code: string }>().code).toBe('account_deactivated');
   });
 
-  it("refuses someone who claims alice's id and fingerprint but signs with their own key", async () => {
-    const id = randomUUID();
-    const e = email();
-    const h = createHeaders(id, e, 14, newOperator('mallory.ops'), aliceId);
-    h['x-operator-fingerprint'] = alice.key.fingerprint;
-    expect((await call('POST', BASE, { headers: h, body: { id, email: e } })).statusCode).toBe(401);
-    expect(await ownerQuery('SELECT 1 FROM registration_invite WHERE id = $1', [id])).toHaveLength(
-      0,
+  it('enforces the password policy on change and needs the current password', async () => {
+    const op = await provisionWebOperator(api);
+    const login = await call('POST', `${BASE}/auth/login`, {
+      body: { email: op.email, password: op.temporaryPassword },
+    });
+    const token = login.json<{ sessionToken: string }>().sessionToken;
+    const change = (currentPassword: string, newPassword: string) =>
+      call('POST', `${BASE}/auth/password/change`, {
+        headers: opHeaders(token),
+        body: { currentPassword, newPassword },
+      });
+    expect(
+      (await change('wrong-current-password', 'A-Long-Unusual-Passphrase-77')).statusCode,
+    ).toBe(401);
+    expect((await change(op.temporaryPassword, 'short')).statusCode).toBe(400);
+    expect((await change(op.temporaryPassword, 'password123')).statusCode).toBe(400);
+    expect((await change(op.temporaryPassword, op.temporaryPassword)).statusCode).toBe(400);
+    expect((await change(op.temporaryPassword, 'A-Long-Unusual-Passphrase-77')).statusCode).toBe(
+      204,
     );
   });
 
-  it('refuses a disabled operator', async () => {
-    const bob = newOperator('bob.ops');
-    const c = await api.db.ownerClient();
-    let bobId: string;
-    try {
-      bobId = await insertOperator(c, bob, api.clock.now());
-      await c.query(
-        `UPDATE operator_account SET status = 'disabled', disabled_at = now() WHERE id = $1`,
-        [bobId],
-      );
-    } finally {
-      await c.end();
-    }
-    const id = randomUUID();
-    const e = email();
-    const res = await call('POST', BASE, {
-      headers: createHeaders(id, e, 14, bob, bobId),
-      body: { id, email: e },
+  it('a password change ends every session', async () => {
+    const op = await newActive();
+    const second = await signIn(api, op, nextIp());
+    expect((await call('GET', INV, { headers: opHeaders(second) })).statusCode).toBe(200);
+    const change = await call('POST', `${BASE}/auth/password/change`, {
+      headers: opHeaders(second),
+      body: { currentPassword: op.password, newPassword: 'Another-Long-Unusual-Phrase-88' },
     });
-    expect(res.statusCode).toBe(401);
-    expect(
-      (await call('GET', `/platform/operator/identity/${bob.key.fingerprint}`)).statusCode,
-    ).toBe(404);
-  });
-
-  it('refuses a stale or future signature (outside two minutes)', async () => {
-    for (const offset of [-181_000, 181_000]) {
-      const id = randomUUID();
-      const e = email();
-      const at = new Date(api.clock.now().getTime() + offset);
-      const res = await call('POST', BASE, {
-        headers: createHeaders(id, e, 14, alice, aliceId, at),
-        body: { id, email: e },
-      });
-      expect(res.statusCode).toBe(401);
+    expect(change.statusCode).toBe(204);
+    for (const token of [op.token, second]) {
+      expect((await call('GET', INV, { headers: opHeaders(token) })).statusCode).toBe(401);
     }
   });
 
-  it('refuses a replayed request: the second use of the same signed request changes nothing', async () => {
-    const id = randomUUID();
-    const e = email();
-    const headers = createHeaders(id, e);
-    const first = await call('POST', BASE, { headers, body: { id, email: e } });
-    expect(first.statusCode).toBe(201);
-    const second = await call('POST', BASE, { headers, body: { id, email: e } });
-    expect(second.statusCode).toBe(401);
-    expect(
-      await ownerQuery('SELECT 1 FROM registration_invite WHERE bound_email = $1', [e]),
-    ).toHaveLength(1);
-    // a replayed read is refused too
-    const h = listHeaders(BASE);
-    expect((await call('GET', BASE, { headers: h })).statusCode).toBe(200);
-    expect((await call('GET', BASE, { headers: h })).statusCode).toBe(401);
-  });
-
-  it('does not let a signature for one operation be used for another', async () => {
-    const e = email();
-    const { id } = await create(e);
-    // a "list" signature on a revoke, a "revoke" signature on a different invitation, a "create" on a revoke
-    expect(
-      (await call('POST', `${BASE}/${id}/revoke`, { headers: listHeaders(BASE), body: {} }))
-        .statusCode,
-    ).toBe(401);
-    const other = await create(email());
+  it('rejects a wrong confirmation code and leaves MFA off; enrolment cannot be skipped', async () => {
+    const op = await provisionWebOperator(api);
+    const l1 = await call('POST', `${BASE}/auth/login`, {
+      body: { email: op.email, password: op.temporaryPassword },
+    });
+    await call('POST', `${BASE}/auth/password/change`, {
+      headers: opHeaders(l1.json<{ sessionToken: string }>().sessionToken),
+      body: { currentPassword: op.temporaryPassword, newPassword: 'Some-Long-Unusual-Phrase-99' },
+    });
+    const l2 = await call('POST', `${BASE}/auth/login`, {
+      body: { email: op.email, password: 'Some-Long-Unusual-Phrase-99' },
+    });
+    const token = l2.json<{ status: string; sessionToken: string }>();
+    expect(token.status).toBe('mfa_enrolment_required');
+    const h = opHeaders(token.sessionToken);
     expect(
       (
-        await call('POST', `${BASE}/${other.id}/revoke`, {
-          headers: revokeHeaders(id),
-          body: {},
+        await call('POST', `${BASE}/auth/mfa/enrol/confirm`, {
+          headers: h,
+          body: { code: '123456' },
         })
       ).statusCode,
-    ).toBe(401);
+    ).toBe(409);
+    await call('POST', `${BASE}/auth/mfa/enrol`, { headers: h });
+    const bad = await call('POST', `${BASE}/auth/mfa/enrol/confirm`, {
+      headers: h,
+      body: { code: '000000' },
+    });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json<{ code: string }>().code).toBe('invalid_code');
+    const [row] = await ownerQuery<{ totp_enrolled_at: Date | null }>(
+      'SELECT totp_enrolled_at FROM operator_credential WHERE operator_id = $1',
+      [op.operatorId],
+    );
+    expect(row?.totp_enrolled_at).toBeNull();
+    expect((await call('GET', INV, { headers: h })).statusCode).toBe(401);
     expect(
-      (await call('POST', `${BASE}/${id}/revoke`, { headers: createHeaders(id, e), body: {} }))
+      (await call('POST', `${BASE}/auth/mfa/verify`, { headers: h, body: { code: '123456' } }))
         .statusCode,
-    ).toBe(401);
-    // a list signed for one page is not valid for another
-    expect(
-      (await call('GET', `${BASE}?page=2`, { headers: listHeaders(`${BASE}?page=1`) })).statusCode,
     ).toBe(401);
   });
 });
 
-describe('invitations', () => {
-  it('enforces 1 to 90 days and stamps the expiry', async () => {
-    for (const days of [0, 91, -3, 1.5]) {
-      const id = randomUUID();
-      const e = uniqueEmail('days');
-      const res = await call('POST', BASE, {
-        headers: createHeaders(id, e, days),
-        body: { id, email: e, validityDays: days },
+describe('MFA at sign-in', () => {
+  it('accepts a code from the authenticator once and refuses its replay', async () => {
+    const op = await newActive();
+    const login = await call('POST', `${BASE}/auth/login`, {
+      body: { email: op.email, password: op.password },
+    });
+    const pending = login.json<{ status: string; sessionToken: string }>();
+    expect(pending.status).toBe('mfa_required');
+    api.clock.advanceSeconds(31);
+    const code = totpNow(op.totpSecret, api.clock.now());
+    const ok = await call('POST', `${BASE}/auth/mfa/verify`, {
+      headers: opHeaders(pending.sessionToken),
+      body: { code },
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json<{ status: string }>().status).toBe('active');
+    const again = await call('POST', `${BASE}/auth/login`, {
+      body: { email: op.email, password: op.password },
+    });
+    const replay = await call('POST', `${BASE}/auth/mfa/verify`, {
+      headers: opHeaders(again.json<{ sessionToken: string }>().sessionToken),
+      body: { code },
+    });
+    expect(replay.statusCode).toBe(400);
+  });
+
+  it('refuses an invalid code, and ends the pending session after five', async () => {
+    const op = await newActive();
+    const login = await call('POST', `${BASE}/auth/login`, {
+      body: { email: op.email, password: op.password },
+    });
+    const token = login.json<{ sessionToken: string }>().sessionToken;
+    const codes: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      codes.push(
+        (
+          await call('POST', `${BASE}/auth/mfa/verify`, {
+            headers: opHeaders(token),
+            body: { code: '000000' },
+          })
+        ).statusCode,
+      );
+    }
+    expect(codes.slice(0, 4)).toEqual([400, 400, 400, 400]);
+    expect(codes.slice(4)).toEqual([401, 401]);
+    api.clock.advanceSeconds(31);
+    const right = await call('POST', `${BASE}/auth/mfa/verify`, {
+      headers: opHeaders(token),
+      body: { code: totpNow(op.totpSecret, api.clock.now()) },
+    });
+    expect(right.statusCode).toBe(401);
+  });
+
+  it('accepts a recovery code once', async () => {
+    const op = await newActive();
+    const verify = async (recoveryCode: string) => {
+      const login = await call('POST', `${BASE}/auth/login`, {
+        body: { email: op.email, password: op.password },
       });
-      expect(res.statusCode, String(days)).toBe(400);
+      return call('POST', `${BASE}/auth/mfa/verify`, {
+        headers: opHeaders(login.json<{ sessionToken: string }>().sessionToken),
+        body: { recoveryCode },
+      });
+    };
+    const first = op.recoveryCodes[0] ?? '';
+    expect((await verify(first)).statusCode).toBe(200);
+    expect((await verify(first)).statusCode).toBe(400);
+    expect((await verify((op.recoveryCodes[1] ?? '').toUpperCase())).statusCode).toBe(200);
+    const [row] = await ownerQuery<{ n: number }>(
+      'SELECT cardinality(recovery_code_hashes) n FROM operator_credential WHERE operator_id = $1',
+      [op.operatorId],
+    );
+    expect(row?.n).toBe(8);
+  });
+
+  it('wants exactly one of code and recoveryCode', async () => {
+    const op = await newActive();
+    const login = await call('POST', `${BASE}/auth/login`, {
+      body: { email: op.email, password: op.password },
+    });
+    const h = opHeaders(login.json<{ sessionToken: string }>().sessionToken);
+    expect(
+      (await call('POST', `${BASE}/auth/mfa/verify`, { headers: h, body: {} })).statusCode,
+    ).toBe(400);
+    expect(
+      (
+        await call('POST', `${BASE}/auth/mfa/verify`, {
+          headers: h,
+          body: { code: '123456', recoveryCode: 'abcd-abcd-abcd' },
+        })
+      ).statusCode,
+    ).toBe(400);
+  });
+});
+
+describe('sessions', () => {
+  it('logout ends the session; revoke-all ends the others', async () => {
+    const op = await newActive();
+    const second = await signIn(api, op, nextIp());
+    const third = await signIn(api, op, nextIp());
+    expect(
+      (await call('POST', `${BASE}/auth/logout`, { headers: opHeaders(second) })).statusCode,
+    ).toBe(204);
+    expect((await call('GET', INV, { headers: opHeaders(second) })).statusCode).toBe(401);
+    expect((await call('GET', INV, { headers: opHeaders(third) })).statusCode).toBe(200);
+    expect(
+      (await call('POST', `${BASE}/auth/sessions/revoke-all`, { headers: opHeaders(third) }))
+        .statusCode,
+    ).toBe(204);
+    for (const t of [op.token, third]) {
+      expect((await call('GET', INV, { headers: opHeaders(t) })).statusCode).toBe(401);
+    }
+  });
+
+  it('expires after idling, but activity keeps it alive up to the hard limit', async () => {
+    const op = await newActive();
+    const token = await signIn(api, op, nextIp());
+    for (let i = 0; i < 3; i++) {
+      api.clock.advance(10 * 60_000);
+      expect((await call('GET', INV, { headers: opHeaders(token) })).statusCode).toBe(200);
+    }
+    api.clock.advance(16 * 60_000);
+    expect((await call('GET', INV, { headers: opHeaders(token) })).statusCode).toBe(401);
+    const busy = await signIn(api, op, nextIp());
+    for (let i = 0; i < 9; i++) {
+      api.clock.advance(14 * 60_000);
+      expect((await call('GET', INV, { headers: opHeaders(busy) })).statusCode, `early ${i}`).toBe(
+        200,
+      );
+    }
+    // keep it busy past eight hours in total
+    let last = 200;
+    for (let i = 0; i < 40 && last === 200; i++) {
+      api.clock.advance(14 * 60_000);
+      last = (await call('GET', INV, { headers: opHeaders(busy) })).statusCode;
+    }
+    expect(last).toBe(401);
+    expect(api.clock.now().getTime()).toBeGreaterThan(0);
+  });
+
+  it('a pending sign-in expires after five minutes', async () => {
+    const op = await newActive();
+    const login = await call('POST', `${BASE}/auth/login`, {
+      body: { email: op.email, password: op.password },
+    });
+    api.clock.advance(6 * 60_000);
+    const res = await call('POST', `${BASE}/auth/mfa/verify`, {
+      headers: opHeaders(login.json<{ sessionToken: string }>().sessionToken),
+      body: { code: '123456' },
+    });
+    expect(res.statusCode).toBe(401);
+  });
+
+  it('an operator disabled after signing in loses the session at once', async () => {
+    const op = await newActive();
+    expect((await call('GET', INV, { headers: opHeaders(op.token) })).statusCode).toBe(200);
+    await ownerQuery(
+      `UPDATE operator_account SET status = 'disabled', disabled_at = now() WHERE id = $1`,
+      [op.operatorId],
+    );
+    expect((await call('GET', INV, { headers: opHeaders(op.token) })).statusCode).toBe(401);
+    expect((await create(op, uniqueEmail('x'))).statusCode).toBe(401);
+  });
+});
+
+describe('who may use the operator API', () => {
+  it('refuses a business Owner, Manager and Attendant (401) on every operator route, and nothing is created', async () => {
+    const owner = await api.register();
+    const manager = await api.addStaff(owner.owner.accessToken, 'manager');
+    const attendant = await api.addStaff(owner.owner.accessToken, 'attendant');
+    const id = randomUUID();
+    const email = uniqueEmail('biz');
+    for (const token of [owner.owner.accessToken, manager.accessToken, attendant.accessToken]) {
+      const h = { token };
+      expect((await call('GET', `${BASE}/me`, h)).statusCode).toBe(401);
+      expect((await call('GET', INV, h)).statusCode).toBe(401);
+      expect((await call('GET', `${INV}/${id}`, h)).statusCode).toBe(401);
+      expect((await call('POST', INV, { ...h, body: { email } })).statusCode).toBe(401);
+      expect((await call('POST', `${INV}/${id}/revoke`, h)).statusCode).toBe(401);
+      expect((await call('POST', `${BASE}/auth/logout`, h)).statusCode).toBe(401);
+      expect((await call('POST', `${BASE}/auth/sessions/revoke-all`, h)).statusCode).toBe(401);
+    }
+    expect(
+      await ownerQuery('SELECT 1 FROM registration_invite WHERE bound_email = $1', [email]),
+    ).toHaveLength(0);
+  });
+
+  it('refuses no credentials and malformed ones; an operator token does not open business routes', async () => {
+    expect((await call('GET', INV)).statusCode).toBe(401);
+    expect((await call('GET', INV, { headers: { authorization: 'Basic abc' } })).statusCode).toBe(
+      401,
+    );
+    expect((await call('GET', INV, { token: 'not-a-token' })).statusCode).toBe(401);
+    const op = await newActive();
+    for (const url of ['/me', '/staff', '/products']) {
+      expect((await call('GET', url, { token: op.token })).statusCode).toBe(401);
+    }
+  });
+});
+
+describe('registration invitations through the dashboard', () => {
+  it('runs the whole journey: create, register, log in, USED, reuse and wrong email refused', async () => {
+    const op = await newActive();
+    const email = uniqueEmail('journey');
+    const res = await create(op, email);
+    expect(res.statusCode, res.body).toBe(201);
+    expect(res.headers['cache-control']).toBe('no-store');
+    const invite = res.json<Invite>();
+    const code = invite.code ?? '';
+    expect(code).toMatch(/^reg\.[A-Za-z0-9_-]{43}$/);
+    expect(invite).toMatchObject({ email, status: 'UNUSED', issuedBy: op.handle });
+    expect(Date.parse(invite.expiresAt) - Date.parse(invite.createdAt)).toBe(14 * 86_400_000);
+
+    const [row] = await ownerQuery<{ token_hash: string }>(
+      'SELECT token_hash FROM registration_invite WHERE id = $1',
+      [invite.id],
+    );
+    expect(row?.token_hash).toBe(createHash('sha256').update(code).digest('hex'));
+    const audit = await ownerQuery<{
+      operator_id: string;
+      signature: string | null;
+      outcome: string;
+    }>(
+      `SELECT operator_id, signature, outcome FROM operator_audit WHERE action = 'operator.registration_invite_created' AND metadata->>'registrationInviteId' = $1`,
+      [invite.id],
+    );
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({
+      operator_id: op.operatorId,
+      outcome: 'success',
+      signature: null,
+    });
+    expect(JSON.stringify(audit)).not.toContain(code);
+    const listed = await call('GET', INV, { headers: opHeaders(op.token) });
+    expect(listed.headers['cache-control']).toBe('no-store');
+    expect(listed.body).not.toMatch(/reg\.|token_hash|"code"/);
+    const detail = await call('GET', `${INV}/${invite.id}`, { headers: opHeaders(op.token) });
+    expect(detail.statusCode).toBe(200);
+    expect(detail.body).not.toMatch(/reg\.|token_hash|"code"/);
+
+    expect((await register(uniqueEmail('intruder'), code)).statusCode).toBe(400);
+    const ok = await register(email, code);
+    expect(ok.statusCode, ok.body).toBe(201);
+    const owners = await ownerQuery<{ n: string }>(
+      `SELECT count(*) n FROM app_user WHERE business_id = $1 AND role = 'owner'`,
+      [ok.json<{ business: { id: string } }>().business.id],
+    );
+    expect(Number(owners[0]?.n)).toBe(1);
+    expect((await api.login(email)).statusCode).toBe(200);
+    const after = await call('GET', `${INV}/${invite.id}`, { headers: opHeaders(op.token) });
+    expect(after.json<Invite>().status).toBe('USED');
+    expect((await register(email, code)).statusCode).toBe(410);
+    expect(
+      (await call('POST', `${INV}/${invite.id}/revoke`, { headers: opHeaders(op.token) }))
+        .statusCode,
+    ).toBe(409);
+  });
+
+  it('enforces 1 to 90 days, validates the email, rejects unknown fields', async () => {
+    const op = await newActive();
+    for (const days of [0, 91, -1, 1.5]) {
+      expect((await create(op, uniqueEmail('d'), days)).statusCode, String(days)).toBe(400);
     }
     for (const days of [1, 90]) {
-      const { res } = await create(uniqueEmail('days'), days);
-      expect(Date.parse(res.expiresAt) - Date.parse(res.createdAt)).toBe(days * 86_400_000);
+      const inv = (await create(op, uniqueEmail('d'), days)).json<Invite>();
+      expect(Date.parse(inv.expiresAt) - Date.parse(inv.createdAt)).toBe(days * 86_400_000);
     }
+    expect((await create(op, 'not-an-email')).statusCode).toBe(400);
+    const extra = await call('POST', INV, {
+      headers: opHeaders(op.token),
+      body: { email: uniqueEmail('x'), role: 'owner' },
+    });
+    expect(extra.statusCode).toBe(400);
   });
 
   it('normalises the email and binds the invitation to it', async () => {
+    const op = await newActive();
     const e = uniqueEmail('Case');
-    const id = randomUUID();
-    const lower = e.toLowerCase();
-    const res = await call('POST', BASE, {
-      headers: createHeaders(id, lower),
-      body: { id, email: `  ${e.toUpperCase()} ` },
+    const res = await call('POST', INV, {
+      headers: opHeaders(op.token),
+      body: { email: `  ${e.toUpperCase()} ` },
     });
     expect(res.statusCode, res.body).toBe(201);
-    expect(res.json<Invite>().email).toBe(lower);
-    const code = res.json<Invite>().code ?? '';
-    expect((await register(uniqueEmail('other'), code)).statusCode).toBe(400);
-    expect((await register(lower, code)).statusCode).toBe(201);
+    expect(res.json<Invite>().email).toBe(e.toLowerCase());
+    expect((await register(e.toLowerCase(), res.json<Invite>().code ?? '')).statusCode).toBe(201);
   });
 
-  it('rejects a bad email and unknown fields (400)', async () => {
-    const id = randomUUID();
-    expect(
-      (
-        await call('POST', BASE, {
-          headers: createHeaders(id, 'nope'),
-          body: { id, email: 'nope' },
-        })
-      ).statusCode,
-    ).toBe(400);
-    const e = uniqueEmail('x');
-    expect(
-      (
-        await call('POST', BASE, {
-          headers: createHeaders(id, e),
-          body: { id, email: e, role: 'owner' },
-        })
-      ).statusCode,
-    ).toBe(400);
-  });
-
-  it('refuses a second invitation with the same id (409) and leaves no extra audit row', async () => {
-    const e = uniqueEmail('dup');
-    const { id } = await create(e);
-    const before = await ownerQuery('SELECT 1 FROM operator_audit');
-    const res = await call('POST', BASE, {
-      headers: createHeaders(id, e),
-      body: { id, email: e },
-    });
-    expect(res.statusCode).toBe(409);
-    expect(await ownerQuery('SELECT 1 FROM operator_audit')).toHaveLength(before.length);
-  });
-
-  it('revokes an unused invitation: REVOKED, cannot be redeemed, signed audit written', async () => {
-    const e = uniqueEmail('rev');
-    const { id, code } = await create(e);
-    const res = await revoke(id);
+  it('revokes an unused invitation; it cannot be redeemed; audit written; repeat is 409; unknown is 404', async () => {
+    const op = await newActive();
+    const email = uniqueEmail('rev');
+    const inv = (await create(op, email)).json<Invite>();
+    const res = await call('POST', `${INV}/${inv.id}/revoke`, { headers: opHeaders(op.token) });
     expect(res.statusCode, res.body).toBe(200);
     expect(res.json<Invite>().status).toBe('REVOKED');
-    expect((await register(e, code)).statusCode).toBe(400);
-    const audit = await ownerQuery<{ signature: string; operator_id: string }>(
-      `SELECT signature, operator_id FROM operator_audit WHERE action = 'operator.registration_invite_revoked' AND metadata->>'registrationInviteId' = $1`,
-      [id],
+    expect((await register(email, inv.code ?? '')).statusCode).toBe(400);
+    const audit = await ownerQuery(
+      `SELECT 1 FROM operator_audit WHERE action = 'operator.registration_invite_revoked' AND operator_id = $1 AND metadata->>'registrationInviteId' = $2`,
+      [op.operatorId, inv.id],
     );
     expect(audit).toHaveLength(1);
-    expect(audit[0]?.operator_id).toBe(aliceId);
-    expect((await revoke(id)).statusCode).toBe(409);
-    expect((await revoke(randomUUID())).statusCode).toBe(404);
     expect(
-      (
-        await call('POST', `${BASE}/not-a-uuid/revoke`, {
-          headers: revokeHeaders('not-a-uuid'),
-          body: {},
-        })
-      ).statusCode,
+      (await call('POST', `${INV}/${inv.id}/revoke`, { headers: opHeaders(op.token) })).statusCode,
+    ).toBe(409);
+    expect(
+      (await call('POST', `${INV}/${randomUUID()}/revoke`, { headers: opHeaders(op.token) }))
+        .statusCode,
+    ).toBe(404);
+    expect(
+      (await call('POST', `${INV}/nope/revoke`, { headers: opHeaders(op.token) })).statusCode,
     ).toBe(400);
   });
 
-  it('lists with pagination, newest first, with statuses and the issuing operator', async () => {
-    for (let i = 0; i < 3; i++) await create(uniqueEmail('page'));
-    const first = (await list('?page=1&pageSize=2')).json<{
-      items: Invite[];
-      total: number;
-      page: number;
-      pageSize: number;
-    }>();
+  it('lists with pagination, newest first, including codes issued by the command line', async () => {
+    const op = await newActive();
+    for (let i = 0; i < 3; i++) await create(op, uniqueEmail('page'));
+    const cliEmail = uniqueEmail('cli');
+    const cliCode = await api.registrationCode({ email: cliEmail });
+    const first = (
+      await call('GET', `${INV}?page=1&pageSize=2`, { headers: opHeaders(op.token) })
+    ).json<{ items: Invite[]; total: number }>();
     expect(first.items).toHaveLength(2);
-    expect(first.page).toBe(1);
-    expect(first.pageSize).toBe(2);
-    expect(first.total).toBeGreaterThanOrEqual(3);
-    const second = (await list('?page=2&pageSize=2')).json<{ items: Invite[] }>();
-    expect(second.items.map((i) => i.id)).not.toContain(first.items[0]?.id);
-    expect(Date.parse(first.items[0]?.createdAt ?? '')).toBeGreaterThanOrEqual(
-      Date.parse(first.items[1]?.createdAt ?? ''),
-    );
-    expect(['UNUSED', 'USED', 'EXPIRED', 'REVOKED']).toContain(first.items[0]?.status);
-    expect(first.items[0]?.issuedBy).toBe('alice.ops');
-    expect((await list('?pageSize=1000')).statusCode).toBe(400);
-  });
-
-  it('shows the invitations issued by the existing command, and the existing registration still works', async () => {
-    const e = uniqueEmail('cli');
-    const code = await api.registrationCode({ email: e });
-    const items = (await list('?pageSize=100')).json<{ items: Invite[] }>().items;
-    expect(items.some((i) => i.email === e && i.status === 'UNUSED')).toBe(true);
-    expect((await register(e, code)).statusCode).toBe(201);
+    expect(first.total).toBeGreaterThanOrEqual(4);
+    const all = (await call('GET', `${INV}?pageSize=100`, { headers: opHeaders(op.token) })).json<{
+      items: Invite[];
+    }>().items;
+    expect(all.some((i) => i.email === cliEmail && i.status === 'UNUSED')).toBe(true);
+    expect(
+      (await call('GET', `${INV}?pageSize=1000`, { headers: opHeaders(op.token) })).statusCode,
+    ).toBe(400);
+    expect((await register(cliEmail, cliCode)).statusCode).toBe(201);
   });
 
   it('an expired invitation shows EXPIRED, cannot be redeemed or revoked', async () => {
-    const e = uniqueEmail('exp');
-    const { id, code } = await create(e, 1);
+    const op = await newActive();
+    const email = uniqueEmail('exp');
+    const inv = (await create(op, email, 1)).json<Invite>();
     api.clock.advanceDays(2);
-    expect((await register(e, code)).statusCode).toBe(410);
-    const item = (await list('?pageSize=100'))
-      .json<{ items: Invite[] }>()
-      .items.find((i) => i.id === id);
-    expect(item?.status).toBe('EXPIRED');
-    expect((await revoke(id)).statusCode).toBe(409);
+    const token = await signIn(api, op, nextIp());
+    expect((await register(email, inv.code ?? '')).statusCode).toBe(410);
+    expect(
+      (await call('GET', `${INV}/${inv.id}`, { headers: opHeaders(token) })).json<Invite>().status,
+    ).toBe('EXPIRED');
+    expect(
+      (await call('POST', `${INV}/${inv.id}/revoke`, { headers: opHeaders(token) })).statusCode,
+    ).toBe(409);
   });
 });
 
-describe('failure handling', () => {
-  it('rolls back the invitation when the signed audit row cannot be written', async () => {
+describe('audit and failure handling', () => {
+  it('records sign-in, enrolment and logout events without any secret', async () => {
+    const op = await newActive();
+    await signIn(api, op, nextIp());
+    await call('POST', `${BASE}/auth/logout`, { headers: opHeaders(op.token) });
+    const rows = await ownerQuery<{ action: string; metadata: unknown }>(
+      'SELECT action, metadata FROM operator_audit WHERE operator_id = $1',
+      [op.operatorId],
+    );
+    const actions = rows.map((r) => r.action);
+    for (const a of [
+      'operator.credentials_set',
+      'operator.session_login',
+      'operator.password_changed',
+      'operator.mfa_enrolled',
+      'operator.mfa_verified',
+      'operator.session_logout',
+    ]) {
+      expect(actions, a).toContain(a);
+    }
+    const text = JSON.stringify(rows);
+    for (const secret of [
+      op.password,
+      op.temporaryPassword,
+      op.totpSecret,
+      op.token,
+      ...op.recoveryCodes,
+    ]) {
+      expect(text).not.toContain(secret);
+    }
+  });
+
+  it('rolls back the invitation when its audit row cannot be written', async () => {
+    const op = await newActive();
     const c = await api.db.ownerClient();
     try {
       await c.query(
-        `CREATE FUNCTION test_fail_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'audit store down'; END $$`,
+        `CREATE OR REPLACE FUNCTION test_fail_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'audit store down'; END $$`,
       );
       await c.query(
-        `CREATE TRIGGER test_fail_audit BEFORE INSERT ON operator_audit FOR EACH ROW EXECUTE FUNCTION test_fail_audit()`,
+        `CREATE TRIGGER test_fail_audit BEFORE INSERT ON operator_audit FOR EACH ROW WHEN (NEW.action LIKE 'operator.registration_invite%') EXECUTE FUNCTION test_fail_audit()`,
       );
-      const e = uniqueEmail('rollback');
-      const id = randomUUID();
-      const res = await call('POST', BASE, {
-        headers: createHeaders(id, e),
-        body: { id, email: e },
-      });
-      expect(res.statusCode).toBeGreaterThanOrEqual(500);
-      expect(res.body).not.toContain('reg.');
-      expect(
-        await c
-          .query('SELECT 1 FROM registration_invite WHERE id = $1', [id])
-          .then((r) => r.rowCount),
-      ).toBe(0);
-      await c.query('DROP TRIGGER test_fail_audit ON operator_audit');
-      await c.query('DROP FUNCTION test_fail_audit()');
-      // once the store is back the same operation works
-      expect(
-        (await call('POST', BASE, { headers: createHeaders(id, e), body: { id, email: e } }))
-          .statusCode,
-      ).toBe(201);
+      try {
+        const email = uniqueEmail('rollback');
+        const res = await create(op, email);
+        expect(res.statusCode).toBeGreaterThanOrEqual(500);
+        expect(res.body).not.toContain('reg.');
+        expect(
+          (await c.query('SELECT 1 FROM registration_invite WHERE bound_email = $1', [email]))
+            .rowCount,
+        ).toBe(0);
+      } finally {
+        await c.query('DROP TRIGGER IF EXISTS test_fail_audit ON operator_audit');
+        await c.query('DROP FUNCTION IF EXISTS test_fail_audit()');
+      }
+      expect((await create(op, uniqueEmail('after'))).statusCode).toBe(201);
     } finally {
       await c.end();
     }
   });
 
-  it('rolls back the audit row when the invitation step fails after it', async () => {
-    const e = uniqueEmail('rollback2');
-    const { id } = await create(e);
+  it('does not open a session when the sign-in audit row cannot be written', async () => {
+    const op = await provisionWebOperator(api);
     const c = await api.db.ownerClient();
     try {
-      // make the revoke's UPDATE fail after the audit insert
       await c.query(
-        `CREATE FUNCTION test_fail_revoke() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'cannot revoke'; END $$`,
+        `CREATE OR REPLACE FUNCTION test_fail_login_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'audit store down'; END $$`,
       );
       await c.query(
-        `CREATE TRIGGER test_fail_revoke BEFORE UPDATE ON registration_invite FOR EACH ROW WHEN (NEW.revoked_at IS NOT NULL) EXECUTE FUNCTION test_fail_revoke()`,
+        `CREATE TRIGGER test_fail_login_audit BEFORE INSERT ON operator_audit FOR EACH ROW WHEN (NEW.action = 'operator.session_login') EXECUTE FUNCTION test_fail_login_audit()`,
       );
-      const res = await revoke(id);
-      expect(res.statusCode).toBeGreaterThanOrEqual(500);
-      const rows = await c.query(
-        `SELECT 1 FROM operator_audit WHERE action = 'operator.registration_invite_revoked' AND metadata->>'registrationInviteId' = $1`,
-        [id],
-      );
-      expect(rows.rowCount).toBe(0);
-      await c.query('DROP TRIGGER test_fail_revoke ON registration_invite');
-      await c.query('DROP FUNCTION test_fail_revoke()');
+      try {
+        const res = await call('POST', `${BASE}/auth/login`, {
+          body: { email: op.email, password: op.temporaryPassword },
+        });
+        expect(res.statusCode).toBeGreaterThanOrEqual(500);
+        expect(res.body).not.toContain('ops.');
+        expect(
+          (await c.query('SELECT 1 FROM operator_session WHERE operator_id = $1', [op.operatorId]))
+            .rowCount,
+        ).toBe(0);
+      } finally {
+        await c.query('DROP TRIGGER IF EXISTS test_fail_login_audit ON operator_audit');
+        await c.query('DROP FUNCTION IF EXISTS test_fail_login_audit()');
+      }
     } finally {
       await c.end();
     }
   });
-});
 
-describe('rate limiting', () => {
-  it('answers 429 once one address makes too many operator requests', async () => {
-    const limited = await startApi({ env: { AUTH_MAX_ATTEMPTS_PER_IP: '5' } });
+  it('the database refuses an invitation or a revocation that has no audit row', async () => {
+    const op = await newActive();
+    const c = await api.db.ownerClient();
     try {
-      const codes: number[] = [];
-      for (let i = 0; i < 8; i++)
-        codes.push((await limited.call('GET', BASE, { ip: '10.9.9.9' })).statusCode);
-      expect(codes.slice(0, 5)).toEqual([401, 401, 401, 401, 401]);
-      expect(codes.at(-1)).toBe(429);
-      // another address is unaffected
-      expect((await limited.call('GET', BASE, { ip: '10.9.9.10' })).statusCode).toBe(401);
+      await c.query('BEGIN');
+      await c.query(
+        `INSERT INTO registration_invite (token_hash, note, bound_email, created_by_operator, created_by_operator_id, created_at, expires_at)
+         VALUES (repeat('c', 64), 'x', 'orphan@example.test', 'x', $1, now(), now() + interval '1 day')`,
+        [op.operatorId],
+      );
+      await expect(c.query('COMMIT')).rejects.toMatchObject({ code: 'AF002' });
+      const inv = (await create(op, uniqueEmail('orphan2'))).json<Invite>();
+      await c.query('BEGIN');
+      await c.query('UPDATE registration_invite SET revoked_at = now() WHERE id = $1', [inv.id]);
+      await expect(c.query('COMMIT')).rejects.toMatchObject({ code: 'AF002' });
     } finally {
-      await limited.close();
+      await c.end();
     }
   });
 });
 
 describe('the application role can do only what the operator API needs', () => {
-  it('cannot read the audit, edit accounts, forge audit rows, or widen an invitation', async () => {
-    const revokedId = (await create(uniqueEmail('stay'))).id;
-    expect((await revoke(revokedId)).statusCode).toBe(200);
+  it('cannot create or delete credentials, read the audit, forge rows or change accounts', async () => {
+    const op = await newActive();
     const app = await api.db.appClient();
     try {
-      await expect(app.query('SELECT * FROM operator_audit')).rejects.toMatchObject({
+      await expect(
+        app.query(
+          `INSERT INTO operator_credential (operator_id, email, password_hash, password_changed_at, created_at, updated_at) VALUES ($1, 'x@example.test', '$argon2id$x', now(), now(), now())`,
+          [randomUUID()],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(app.query('DELETE FROM operator_credential')).rejects.toMatchObject({
         code: '42501',
       });
-      await expect(app.query('SELECT signed_payload FROM operator_audit')).rejects.toMatchObject({
+      await expect(
+        app.query(`UPDATE operator_credential SET email = 'x@example.test'`),
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(app.query('DELETE FROM operator_session')).rejects.toMatchObject({
+        code: '42501',
+      });
+      await expect(app.query('SELECT * FROM operator_audit')).rejects.toMatchObject({
         code: '42501',
       });
       await expect(
         app.query(`UPDATE operator_account SET status = 'disabled'`),
       ).rejects.toMatchObject({ code: '42501' });
-      await expect(app.query('DELETE FROM operator_account')).rejects.toMatchObject({
-        code: '42501',
-      });
       await expect(app.query('SELECT * FROM operator_request')).rejects.toMatchObject({
         code: '42501',
       });
-      await expect(app.query('DELETE FROM registration_invite')).rejects.toMatchObject({
-        code: '42501',
-      });
-      await expect(
-        app.query(`UPDATE registration_invite SET expires_at = now() + interval '9 years'`),
-      ).rejects.toMatchObject({ code: '42501' });
-      // a revoked invitation stays revoked: the trigger refuses to un-revoke or move the date
-      await expect(
-        app.query(`UPDATE registration_invite SET revoked_at = NULL WHERE id = $1`, [revokedId]),
-      ).rejects.toMatchObject({ code: 'AF002' });
-      // the hash is readable only through the existing registration check; the operator columns are not the hash
-      // an UNSIGNED audit row is refused by the row-level policy, even with the insert grant
+      const base = `INSERT INTO operator_audit (created_at, operator, action, reason, outcome, operator_id`;
       await expect(
         app.query(
-          `INSERT INTO operator_audit (created_at, operator, action, reason, outcome) VALUES (now(), 'x', 'operator.registration_invite_created', 'forged', 'success')`,
-        ),
-      ).rejects.toMatchObject({ code: '42501' });
-      // as is a row for another action, or for a disabled or unknown operator
-      await expect(
-        app.query(
-          `INSERT INTO operator_audit (created_at, operator, action, reason, outcome, operator_id, signed_payload, signature)
-           VALUES (now(), 'x', 'operator.owner_recovery_approved', 'forged', 'success', $1, 'p', 's')`,
-          [aliceId],
+          `${base}, signed_payload, signature) VALUES (now(), 'x', 'operator.registration_invite_created', 'forged', 'success', $1, 'p', 's')`,
+          [op.operatorId],
         ),
       ).rejects.toMatchObject({ code: '42501' });
       await expect(
         app.query(
-          `INSERT INTO operator_audit (created_at, operator, action, reason, outcome, operator_id, signed_payload, signature)
-           VALUES (now(), 'x', 'operator.registration_invite_created', 'forged', 'success', $1, 'p', 's')`,
+          `${base}) VALUES (now(), 'x', 'operator.owner_recovery_approved', 'forged', 'success', $1)`,
+          [op.operatorId],
+        ),
+      ).rejects.toMatchObject({ code: '42501' });
+      await expect(
+        app.query(
+          `${base}) VALUES (now(), 'x', 'operator.session_login', 'forged', 'success', $1)`,
           [randomUUID()],
         ),
       ).rejects.toMatchObject({ code: '42501' });
@@ -642,41 +749,152 @@ describe('the application role can do only what the operator API needs', () => {
       await app.end();
     }
   });
+});
 
-  it('a business-scoped session sees no operator data', async () => {
-    const tenant = await api.register();
-    const app = await api.db.appClient();
+describe('throttling and configuration', () => {
+  it('slows down repeated wrong passwords for one account and address (429), without locking other addresses', async () => {
+    const op = await provisionWebOperator(api);
+    const codes: number[] = [];
+    for (let i = 0; i < 7; i++) {
+      codes.push(
+        (
+          await api.call('POST', `${BASE}/auth/login`, {
+            ip: '10.99.0.1',
+            body: { email: op.email, password: `wrong-password-${i}` },
+          })
+        ).statusCode,
+      );
+    }
+    expect(codes.slice(0, 5)).toEqual([401, 401, 401, 401, 401]);
+    expect(codes.slice(5)).toEqual([429, 429]);
+    const other = await api.call('POST', `${BASE}/auth/login`, {
+      ip: '10.99.0.2',
+      body: { email: op.email, password: op.temporaryPassword },
+    });
+    expect(other.statusCode).toBe(200);
+  });
+
+  it('limits one address across accounts', async () => {
+    const limited = await startApi({ env: { AUTH_MAX_ATTEMPTS_PER_IP: '4' } });
     try {
-      await app.query('BEGIN');
-      await app.query(`SELECT set_config('app.business_id', $1, true)`, [tenant.businessId]);
-      await expect(app.query('SELECT * FROM operator_audit')).rejects.toMatchObject({
-        code: '42501',
-      });
-      await app.query('ROLLBACK');
-      await app.query('BEGIN');
-      await app.query(`SELECT set_config('app.business_id', $1, true)`, [tenant.businessId]);
-      await expect(
-        app.query('SELECT token_hash, note FROM registration_invite'),
-      ).resolves.toBeDefined();
-      await app.query('ROLLBACK');
+      const codes: number[] = [];
+      for (let i = 0; i < 6; i++) {
+        codes.push(
+          (
+            await limited.call('POST', `${BASE}/auth/login`, {
+              ip: '10.98.0.1',
+              body: { email: `u${i}@ops.example.test`, password: 'whatever-password' },
+            })
+          ).statusCode,
+        );
+      }
+      expect(codes.slice(0, 4)).toEqual([401, 401, 401, 401]);
+      expect(codes.at(-1)).toBe(429);
     } finally {
-      await app.end();
+      await limited.close();
+    }
+  });
+
+  it('answers 503 when the authenticator encryption key is not configured', async () => {
+    const bare = await startApi({ env: { OPERATOR_MFA_KEY: '' } });
+    try {
+      const res = await bare.call('POST', `${BASE}/auth/login`, {
+        body: { email: 'a@ops.example.test', password: 'whatever-password' },
+      });
+      expect(res.statusCode).toBe(503);
+    } finally {
+      await bare.close();
     }
   });
 });
 
-describe('operator lookup', () => {
-  it('returns the id of an active operator and nothing secret', async () => {
-    const res = await call('GET', `/platform/operator/identity/${alice.key.fingerprint}`);
-    expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({
-      operatorId: aliceId,
-      handle: 'alice.ops',
-      displayName: 'Test alice.ops',
+describe('the command line: credentials, reset, disable (signed, unchanged identity model)', () => {
+  it('a reset clears the authenticator, ends sessions and is signed audit that verifies', async () => {
+    const op = await newActive();
+    const c = await api.db.ownerClient();
+    try {
+      const passwords = new PasswordService(api.config);
+      const ctx = {
+        client: c,
+        origin: 'test-host',
+        now: () => api.clock.now(),
+        key: op.key.key,
+        hashPassword: (p: string) => passwords.hash(p),
+      };
+      const reset = await setOperatorCredentials(ctx, {
+        handle: op.handle,
+        email: op.email,
+        reason: 'lost phone',
+      });
+      expect(reset.reset).toBe(true);
+      const [row] = (
+        await c.query<{ totp_enrolled_at: Date | null; totp_secret_enc: string | null; n: number }>(
+          'SELECT totp_enrolled_at, totp_secret_enc, cardinality(recovery_code_hashes) n FROM operator_credential WHERE operator_id = $1',
+          [op.operatorId],
+        )
+      ).rows;
+      expect(row).toEqual({ totp_enrolled_at: null, totp_secret_enc: null, n: 0 });
+      expect((await call('GET', INV, { headers: opHeaders(op.token) })).statusCode).toBe(401);
+      const old = await call('POST', `${BASE}/auth/login`, {
+        body: { email: op.email, password: op.password },
+      });
+      expect(old.statusCode).toBe(401);
+      const fresh = await call('POST', `${BASE}/auth/login`, {
+        body: { email: op.email, password: reset.temporaryPassword },
+      });
+      expect(fresh.json<{ status: string }>().status).toBe('password_change_required');
+      expect((await verifyOperatorAudit(c)).problems).toEqual([]);
+      const signed = await c.query(
+        `SELECT 1 FROM operator_audit WHERE action = 'operator.credentials_reset' AND operator_id = $1`,
+        [op.operatorId],
+      );
+      expect(signed.rowCount).toBe(1);
+    } finally {
+      await c.end();
+    }
+  });
+
+  it('refuses an email already used by another operator, and an unknown target', async () => {
+    const a = await provisionWebOperator(api);
+    const b = newOperator(`web.other${Date.now().toString(36)}`);
+    const c = await api.db.ownerClient();
+    try {
+      await insertOperator(c, b, api.clock.now());
+      const passwords = new PasswordService(api.config);
+      const ctx = {
+        client: c,
+        origin: 'test-host',
+        now: () => api.clock.now(),
+        key: b.key,
+        hashPassword: (p: string) => passwords.hash(p),
+      };
+      await expect(
+        setOperatorCredentials(ctx, { handle: b.handle, email: a.email, reason: 'dup' }),
+      ).rejects.toThrow(/already uses that email/);
+      await expect(
+        setOperatorCredentials(ctx, { handle: 'nobody.ops', email: uniqueEmail('n'), reason: 'x' }),
+      ).rejects.toThrow(/No active operator/);
+    } finally {
+      await c.end();
+    }
+  });
+
+  it('disabling an operator by the command ends their dashboard sessions', async () => {
+    const victim = await newActive();
+    const other = await provisionWebOperator(api);
+    const c = await api.db.ownerClient();
+    try {
+      await disableOperator(
+        { client: c, origin: 'test-host', now: () => api.clock.now(), key: other.key.key },
+        { handle: victim.handle, reason: 'lost laptop' },
+      );
+    } finally {
+      await c.end();
+    }
+    expect((await call('GET', INV, { headers: opHeaders(victim.token) })).statusCode).toBe(401);
+    const login = await call('POST', `${BASE}/auth/login`, {
+      body: { email: victim.email, password: victim.password },
     });
-    expect((await call('GET', `/platform/operator/identity/${'0'.repeat(64)}`)).statusCode).toBe(
-      404,
-    );
-    expect((await call('GET', '/platform/operator/identity/not-hex')).statusCode).toBe(400);
+    expect(login.statusCode).toBe(403);
   });
 });
