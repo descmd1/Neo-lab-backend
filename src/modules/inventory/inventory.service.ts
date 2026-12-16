@@ -84,8 +84,57 @@ const EVENT_PERMISSION: Record<StockEventType, Permission> = {
   count: 'count.submit',
 };
 
-/** An attendant may undo their own sale for this long; anything else needs record.archive. */
+/**
+ * An attendant may undo their own sale for this long; anything else needs record.archive.
+ * The window is judged on the SERVER's clock (`received_at` of the sale and of the void), because a
+ * device clock is under the device owner's control. The device's own times can only make the rule
+ * stricter, never looser (see `checkAttendantVoid`).
+ */
 const OWN_VOID_WINDOW_MS = 10 * 60_000;
+/** A void whose device time is this much older than the server's receipt time was queued offline. */
+const VOID_QUEUED_AFTER_MS = 60_000;
+/**
+ * The longest a queued (offline) attendant void may lag the sale it undoes, measured on the
+ * server's clock. Same 24 h as the D-064 backdating tolerance.
+ */
+const OFFLINE_VOID_MAX_SERVER_GAP_MS = BACKDATE_TOLERANCE_MS;
+
+/** What validation needs to know about a stored (or same-push) sale to judge a void of it. */
+interface SaleRef {
+  userId: string;
+  /** device time, as sent */
+  occurredAt: string;
+  /** server time, when the sale was stored */
+  receivedAt: string;
+  /** the device the sale was pushed from (taken from the session, never from the payload) */
+  deviceId: string;
+  productId: string | null;
+}
+
+type VoidDenialReason =
+  | 'not_own_sale'
+  | 'device_window'
+  | 'server_window'
+  | 'other_device'
+  | 'offline_cap'
+  | 'retry_after_denial';
+
+/** Per-push facts the attendant void rule needs besides the event and the sale. */
+interface VoidContext {
+  /** the server's single clock reading for this push */
+  receivedAt: Date;
+  /** accepted offline voids (flagged for review after the insert) */
+  offlineVoids: Set<string>;
+  /** sales this user already had a void refused for (from the audit log) */
+  deniedBefore: Set<string>;
+}
+
+interface EventProblem {
+  code: string;
+  message: string;
+  /** set for a refused attendant void: audited as sync.void_denied */
+  voidDenial?: { saleEventId: string; reason: VoidDenialReason };
+}
 
 export interface BusinessInfo {
   id: string;
@@ -802,23 +851,48 @@ export class InventoryService {
         .where('id', 'in', [...new Set(parsed.map((e) => e.productId))])
         .execute();
       const products = new Map(productRows.map((p) => [p.id, p]));
+      // One server clock reading for the whole push. It is the stored receipt time, the backdating
+      // flag's reference (D-064) and the reference of the attendant void window, so they all agree.
+      const receivedAt = this.clock.now();
       const voidTargets = parsed.flatMap((e) =>
         e.type === 'sale_void' ? [e.payload.saleEventId] : [],
       );
-      const storedSales = new Map(
+      const storedSales = new Map<string, SaleRef>(
         (voidTargets.length === 0
           ? []
           : await trx
               .selectFrom('stock_event')
-              .select(['id', 'user_id', 'occurred_at', 'product_id'])
+              .select(['id', 'user_id', 'occurred_at', 'received_at', 'device_id', 'product_id'])
               .where('type', '=', 'sale')
               .where('id', 'in', voidTargets)
               .execute()
-        ).map((s) => [
+        ).map((s): [string, SaleRef] => [
           s.id,
-          { userId: s.user_id, occurredAt: s.occurred_at.toISOString(), productId: s.product_id },
+          {
+            userId: s.user_id,
+            occurredAt: s.occurred_at.toISOString(),
+            receivedAt: s.received_at.toISOString(),
+            deviceId: s.device_id,
+            productId: s.product_id,
+          },
         ]),
       );
+      const voidDenials: { eventId: string; saleEventId: string; reason: VoidDenialReason }[] = [];
+      /** accepted attendant voids that relied on the offline allowance: flagged for review below */
+      const offlineVoids = new Set<string>();
+      // A refused void is remembered: the same user cannot retry the same sale and claim, this
+      // time, that the phone was offline. Only needed for roles bound by the window.
+      const deniedBefore = new Set<string>();
+      if (voidTargets.length > 0 && !can(auth.role, 'record.archive')) {
+        const denied = await trx
+          .selectFrom('audit_log')
+          .select(sql<string>`metadata->>'saleEventId'`.as('sale_event_id'))
+          .where('action', '=', 'sync.void_denied')
+          .where('actor_user_id', '=', auth.userId)
+          .where(sql<string>`metadata->>'saleEventId'`, 'in', voidTargets)
+          .execute();
+        for (const d of denied) deniedBefore.add(d.sale_event_id);
+      }
 
       const refs = await this.loadRefs(trx, parsed);
       const fresh: ParsedStockEvent[] = [];
@@ -846,9 +920,16 @@ export class InventoryService {
           }
           continue;
         }
-        const problem = this.validateEvent(auth, e, products, storedSales, refs);
+        const problem = this.validateEvent(auth, e, products, storedSales, refs, {
+          receivedAt,
+          offlineVoids,
+          deniedBefore,
+        });
         if (problem !== null) {
-          res.rejected.push({ id: e.id, ...problem });
+          res.rejected.push({ id: e.id, code: problem.code, message: problem.message });
+          if (problem.voidDenial !== undefined) {
+            voidDenials.push({ eventId: e.id, ...problem.voidDenial });
+          }
           continue;
         }
         seen.set(e.id, e);
@@ -857,6 +938,8 @@ export class InventoryService {
           storedSales.set(e.id, {
             userId: auth.userId,
             occurredAt: e.occurredAt,
+            receivedAt: receivedAt.toISOString(),
+            deviceId: auth.deviceId,
             productId: e.productId,
           });
         }
@@ -871,12 +954,26 @@ export class InventoryService {
           metadata: { eventId: e.id, eventType: e.type, deviceId: auth.deviceId },
         });
       }
+      // A refused attendant void is audited in this same transaction: if the audit cannot be
+      // written the whole push fails (nothing is stored), so a refusal can never turn into an
+      // acceptance. The transaction commits these rows even when no event was accepted.
+      for (const d of voidDenials) {
+        await this.audit.record(trx, {
+          businessId: auth.businessId,
+          actorUserId: auth.userId,
+          action: 'sync.void_denied',
+          outcome: 'denied',
+          metadata: {
+            eventId: d.eventId,
+            saleEventId: d.saleEventId,
+            deviceId: auth.deviceId,
+            reason: d.reason,
+          },
+        });
+      }
       if (fresh.length === 0) return res;
 
       const seqOf = new Map<string, bigint>();
-      // one server clock reading for the whole push: the stored receipt time and the backdating
-      // flag below agree exactly (D-064)
-      const receivedAt = this.clock.now();
       await trx
         .insertInto('stock_event')
         .values(
@@ -919,6 +1016,19 @@ export class InventoryService {
       }
       await this.flagSuspectEvents(trx, auth.businessId, fresh, products, receivedAt);
       await this.flagLateEvents(trx, auth.businessId, fresh, seqOf, products);
+      for (const e of fresh) {
+        if (!offlineVoids.has(e.id)) continue;
+        const name = products.get(e.productId)?.name ?? 'Item';
+        await this.addConflict(trx, auth.businessId, {
+          kind: 'clock_suspect',
+          productId: e.productId,
+          eventId: e.id,
+          message:
+            `An attendant undid a sale of ${name} from a phone that had been offline. It was accepted ` +
+            `because the times it carries fit the offline rules, but the phone's clock cannot be ` +
+            `checked. Please confirm the sale should have been undone.`,
+        });
+      }
       await this.reconcileStockConflicts(trx, await this.snapshot(trx, auth.businessId));
       return res;
     });
@@ -1078,9 +1188,10 @@ export class InventoryService {
     auth: AuthContext,
     e: ParsedStockEvent,
     products: Map<string, { id: string; name: string; archived_at: Date | string | null }>,
-    sales: Map<string, { userId: string; occurredAt: string; productId: string | null }>,
+    sales: Map<string, SaleRef>,
     refs: EventRefs,
-  ): { code: string; message: string } | null {
+    clockCtx: VoidContext,
+  ): EventProblem | null {
     if (!products.has(e.productId))
       return { code: 'unknown_product', message: 'Product does not exist on the server.' };
     if (!can(auth.role, EVENT_PERMISSION[e.type]))
@@ -1120,14 +1231,54 @@ export class InventoryService {
       if (sale.productId !== e.productId)
         return { code: 'bad_payload', message: 'The sale belongs to another product.' };
       if (!can(auth.role, 'record.archive')) {
-        const recent = Date.parse(e.occurredAt) - Date.parse(sale.occurredAt) < OWN_VOID_WINDOW_MS;
-        if (sale.userId !== auth.userId || !recent)
-          return {
-            code: 'forbidden',
-            message: 'Attendants can only undo their own sale within 10 minutes.',
-          };
+        const denial = this.checkAttendantVoid(auth, e, sale, clockCtx);
+        if (denial !== null) return denial;
       }
     }
+    return null;
+  }
+
+  /**
+   * The attendant's own-sale void rule. The device's clock is the device owner's to set, so the
+   * window is measured on the server's clock; device times can only tighten the rule.
+   *
+   *  1. It must be the attendant's own sale.
+   *  2. Device times: the void may not be 10 minutes or more after the sale, as the device says
+   *     (a void dated before the sale is still accepted: a slow clock is not an attack).
+   *  3. Server times: if the void reaches the server within 10 minutes of the sale having reached
+   *     it, it is accepted: no device time is trusted to extend anything.
+   *  4. Otherwise the void is allowed only as an OFFLINE-QUEUED void: its device time is more than a
+   *     minute older than its arrival (a phone that claims to be online cannot use this), it comes
+   *     from the same device as the sale, and it arrives within 24 h of the sale on the server's
+   *     clock, and this user has not already had a void of that sale refused (a refused attempt
+   *     cannot be retried as "offline"). It is accepted and flagged for a Manager to review.
+   * A refusal carries its reason so the caller can audit it.
+   */
+  private checkAttendantVoid(
+    auth: AuthContext,
+    e: Extract<ParsedStockEvent, { type: 'sale_void' }>,
+    sale: SaleRef,
+    clockCtx: VoidContext,
+  ): EventProblem | null {
+    const refuse = (reason: VoidDenialReason): EventProblem => ({
+      code: 'forbidden',
+      message: 'Attendants can only undo their own sale within 10 minutes.',
+      voidDenial: { saleEventId: e.payload.saleEventId, reason },
+    });
+    if (sale.userId !== auth.userId) return refuse('not_own_sale');
+    if (Date.parse(e.occurredAt) - Date.parse(sale.occurredAt) >= OWN_VOID_WINDOW_MS) {
+      return refuse('device_window');
+    }
+    const now = clockCtx.receivedAt.getTime();
+    const serverGap = now - Date.parse(sale.receivedAt);
+    if (serverGap <= OWN_VOID_WINDOW_MS) return null;
+    // beyond 10 minutes on the server's clock: only an offline-queued void on the same device
+    const queued = now - Date.parse(e.occurredAt) > VOID_QUEUED_AFTER_MS;
+    if (!queued) return refuse('server_window');
+    if (clockCtx.deniedBefore.has(e.payload.saleEventId)) return refuse('retry_after_denial');
+    if (sale.deviceId !== auth.deviceId) return refuse('other_device');
+    if (serverGap > OFFLINE_VOID_MAX_SERVER_GAP_MS) return refuse('offline_cap');
+    clockCtx.offlineVoids.add(e.id);
     return null;
   }
 

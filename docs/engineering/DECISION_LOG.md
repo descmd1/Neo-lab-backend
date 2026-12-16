@@ -634,6 +634,24 @@ _Options and consequences._
 
 **9. Known limits.** (a) Cost attribution to a sale recorded before its delivery follows the queue order. (b) If a removal is partly covered and the rest is then cancelled by uncosted stock, the covered part's cost stays drawn from the batch but the removal is cost-unknown, so that known part is in neither cost of goods sold nor stock value (it is not lost from the log). (c) A removal that used found (cost-less) stock and ran past recorded stock in the same event is permanently cost-unknown. (d) Pre-existing quirk kept on purpose, because you asked to keep FEFO behaviour: when a void restores a batch that had been used up completely, the batch is rebuilt with the void's time as its received time and without its expiry date (quantities and **costs** are correct; only its FEFO position and expiry are lost). (e) The replay cost grows with history: `GET /reports/movers` on 300 000 events (an extreme test shop whose sales mostly ran past stock) took 8.4 s after this change, against 6.3 s before; `GET /reports/sales` 64-123 ms. A stored projection is still the fix and is still undecided. (f) Margin for a period uses the costs at the replay as of now.
 
+### D-069 Attendant void window is measured on the server clock (Prompt 9 step 2A, Finding C)
+
+**Status:** Implemented and integration-tested on branch `prompt-9/step-2a-attendant-void-security`; not yet reviewed or merged. **Amends:** the Attendant rule in D-012 ("undo their own sale within 10 minutes").
+
+**Problem.** The window compared the void's client `occurredAt` with the sale's client `occurredAt`. A device clock is the device owner's to set, so an Attendant could set the void's time to just after an old sale and remove it long afterwards. Refused attempts were not audited.
+
+**Rule** (`InventoryService.checkAttendantVoid`, Attendants only; Owner and Manager hold `record.archive` and are unchanged):
+
+1. Own sale only.
+2. Device times can only tighten the rule: a void dated 10 minutes or more after its sale is refused. A void dated before its sale is still accepted (D-057, `sync.test.ts` "dated before it").
+3. If the void reaches the server within 10 minutes of the sale having reached it (`received_at`, server clock), it is accepted. No device time can extend this.
+4. Later than that, only an offline-queued void is accepted: its device time is more than 1 minute older than its arrival, it comes from the same device as the sale (device id from the session, not from the payload), it arrives within 24 hours of the sale on the server clock (same figure as D-064), and the same user has not already had a void of that sale refused. It is accepted and raised as a `clock_suspect` flag for a Manager to review.
+5. Anything else is refused with `forbidden` and audited as `sync.void_denied` (event id, sale id, device id and a reason code only), in the same transaction as the push so an audit failure fails the push instead of accepting the void.
+
+**Online and offline are told apart** by comparing the void's device time with the server's receipt time. The server cannot know whether a phone really was offline, so the offline allowance is a bounded, flagged concession, not proof.
+
+**Known limits.** (a) An Attendant on the same device can backdate a void within 24 hours of the sale and have it accepted (and flagged) as an offline void, once, without a prior refusal. (b) A genuinely offline Attendant for more than 24 hours needs a Manager. (c) The refusal memory reads the audit log; repeated refused attempts each add an audit row. (d) The `server_window` refusal reason is reachable only when the sale's own device time was in the future (an honest online void after the window is refused earlier, as `device_window`). (e) No migration; the PWA is unchanged.
+
 ### D-070 Platform Operator registration invitations over HTTP (2026-12-15) — **authentication part superseded by D-071 (2026-12-16); the invitation endpoints and migration 0013 remain**
 
 **Decision (approved by the owner).** Operators issue, list and revoke registration invitations through `POST/GET /platform/operator/registration-invites` and `POST .../:id/revoke`, authenticated by an Ed25519 signature per request (no password, token or stored secret), using the existing operator identities and signed audit. Full contract: `OPERATOR_API.md`. **Database (approved "Option 1"):** migration `0013_operator_api` plus column grants in `grantRuntimeRole` give the application role the narrowest access; no database-owner credential is used by the API. **Unchanged:** the invitation format and rules, `POST /auth/register`, the CLI. **Known limits:** see `OPERATOR_API.md`.

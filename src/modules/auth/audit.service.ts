@@ -16,6 +16,7 @@ export type AuditAction =
   | 'password.reset_completed'
   | 'session.refresh_reuse_detected'
   | 'sync.idempotency_conflict'
+  | 'sync.void_denied'
   | 'sync.conflict_resolved'
   | 'stock.expired_allocation_approved'
   | 'alert.read'
