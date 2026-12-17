@@ -332,7 +332,7 @@ Node **24.7 or later** (`engines`, README; `.nvmrc` 24; the Dockerfile uses `nod
 
 ## Decisions still requiring your approval
 
-1. **D-013** data erasure and retention: **Open.** Nothing built: no deletion, no purge job, no retention rule (including for the audit logs). **Must remain open and unimplemented** (your instruction).
+1. **D-013** data erasure and retention: **Open.** Nothing built for business records, personal data, stock events or any audit log: no deletion, no purge job, no retention rule. **Must remain open and unimplemented** (your instruction). **One narrow exception, D-073 (2026-12-17):** the signed `operator sessions prune` command may delete dead Platform Operator dashboard sessions older than the supplied retention period (90-day policy); it touches no other table and does not resolve D-013.
 2. **D-018** hosting, secrets store, backups and deploy: **Open.** Nothing built. Needed for the TRUST_PROXY setting, external audit shipping and where the database-owner credential lives. **Must remain open and unimplemented** (your instruction).
 
 Everything else in Prompt 3 is approved as of 2026-12-06 (see the table at the top of this section).
