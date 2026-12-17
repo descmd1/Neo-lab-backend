@@ -16,6 +16,8 @@ import {
   listOperators,
   listRegistrationInvites,
   listRequests,
+  parsePruneDays,
+  pruneOperatorSessions,
   OperatorError,
   requestAddOperator,
   requestOwnerRecovery,
@@ -54,6 +56,7 @@ import {
  *   operator registration-invite create --key <file> --note N --reason R --email E [--days D]
  *   operator registration-invite revoke --key <file> --id ID --reason R
  *   operator registration-invite list --key <file>
+ *   operator sessions prune --key <file> --older-than-days N [--apply]   (D-073; dry run unless --apply)
  *   operator audit-verify
  *
  * Your key file is protected by a passphrase that is asked for on the terminal (never taken from an
@@ -66,6 +69,12 @@ function parseFlags(args: string[]): Map<string, string> {
   const flags = new Map<string, string>();
   for (let i = 0; i < args.length; i += 2) {
     const key = args[i];
+    // `--apply` is the one switch that takes no value (it turns a dry run into a real deletion)
+    if (key === '--apply') {
+      flags.set('apply', 'true');
+      i -= 1;
+      continue;
+    }
     const value = args[i + 1];
     if (key === undefined || !key.startsWith('--') || value === undefined) {
       throw new OperatorError(`Expected "--name value" pairs, got "${key ?? ''}".`);
@@ -184,6 +193,9 @@ async function main(): Promise<void> {
     (group === 'account' && (sub === 'bootstrap' || sub === 'list'))
   );
   const flags = needsKey ? flagArgs() : new Map<string, string>();
+  // validate the retention period before asking for the passphrase: there is no default
+  const pruneDays =
+    group === 'sessions' && sub === 'prune' ? parsePruneDays(flags.get('older-than-days')) : 0;
   const key = needsKey ? await loadKey(flags) : undefined;
 
   const client = new pg.Client({
@@ -323,6 +335,16 @@ async function main(): Promise<void> {
         note: text('note'),
       });
       info(`Request ${sub === 'reject-request' ? 'rejected' : 'cancelled'}.`);
+    } else if (group === 'sessions' && sub === 'prune') {
+      const apply = f.get('apply') === 'true';
+      const r = await pruneOperatorSessions(ctx, { olderThanDays: pruneDays, apply });
+      info(
+        `Session retention ${r.mode === 'applied' ? 'APPLIED' : 'DRY RUN (nothing deleted)'}: sessions dead for more than ${r.olderThanDays} days (before ${r.cutoff.toISOString()}).`,
+      );
+      info(
+        `Eligible: ${r.eligible} (${r.eligibleRevoked} revoked, ${r.eligible - r.eligibleRevoked} expired). Deleted: ${r.deleted}. Still live (never touched): ${r.liveSessions}. Total before: ${r.totalSessions}.`,
+      );
+      if (!apply) info('Add --apply to delete exactly the eligible sessions.');
     } else if (group === 'account' && sub === 'disable') {
       await disableOperator(ctx, { handle: text('handle'), reason: text('reason') });
       info('Operator disabled. This cannot be undone; a new key must be registered.');
