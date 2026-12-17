@@ -118,7 +118,8 @@ Not run against production. Apply to staging first, after a verified backup.
 
 ## 11. Git and delivery status
 
-- The branch exists only on this machine. **Nothing has been pushed**, no PR exists, no CI has run for these commits.
+- **Update after merge (2026-12-17):** this section was written before the pull request existed. The branch was later pushed, **PR #9 was opened and merged to `main` as a merge commit (`dcfbecd`, feature head `b59ae41`)**, and CI and Security (including the Secret scan after the narrow `.gitleaksignore`, see `PR_9_GITLEAKS_INVESTIGATION.md`) completed successfully on the PR head and on the merge commit. Nothing has been deployed and no production migration has been applied.
+- _As originally written:_ the branch existed only on this machine, nothing had been pushed, no PR existed and no CI had run for these commits.
 - CI (`.github/workflows/ci.yml`) runs on pull requests: install with a frozen lockfile, format, lint, typecheck, unit tests, integration tests against a PostgreSQL 17 service, build, OpenAPI check, client check, Docker image build. `security.yml` is report-only.
 - **Remote verification, honestly:** `gh` is not installed and no authentication is available. Using the public GitHub API without a token: `main` at `8c4081e` has a successful CI and Security run; PRs #6 to #8 are merged; **branch protection is not readable (401)**, so required checks are unknown.
 - The final-review commit holds: the recovery-code and database fixes, the new tests, the documentation updates and this report.

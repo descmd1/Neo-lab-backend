@@ -431,6 +431,111 @@ export async function setOperatorCredentials(
 }
 
 // ------------------------------------------------------------------------------------------
+// retention of dead dashboard sessions (D-073, a narrow security-session exception under D-013)
+// ------------------------------------------------------------------------------------------
+
+export const MAX_PRUNE_DAYS = 3650;
+
+/**
+ * The retention period is ALWAYS supplied by the person running the command: there is no default, so no
+ * retention period is ever assumed. A whole number of days from 1 to 3650.
+ */
+export function parsePruneDays(raw: string | undefined): number {
+  if (raw === undefined || !/^[0-9]+$/.test(raw.trim())) {
+    throw new OperatorError(
+      'older-than-days is required: a whole number of days (no default is applied). Example: --older-than-days 90',
+    );
+  }
+  const days = Number(raw.trim());
+  if (!Number.isSafeInteger(days) || days < 1 || days > MAX_PRUNE_DAYS) {
+    throw new OperatorError(`older-than-days must be a whole number from 1 to ${MAX_PRUNE_DAYS}.`);
+  }
+  return days;
+}
+
+export interface PruneSessionsResult {
+  mode: 'dry-run' | 'applied';
+  olderThanDays: number;
+  cutoff: Date;
+  /** dead sessions older than the retention period (what would be, or was, removed) */
+  eligible: number;
+  /** of those, how many had been revoked rather than expired */
+  eligibleRevoked: number;
+  deleted: number;
+  /** sessions that are still usable now: never touched */
+  liveSessions: number;
+  totalSessions: number;
+}
+
+// When a session died: the earliest of its end, its idle end and its revocation.
+const DEAD_AT = `LEAST(expires_at, idle_expires_at, COALESCE(revoked_at, 'infinity'::timestamptz))`;
+
+/**
+ * Removes operator dashboard sessions that have been dead (revoked or expired) for longer than
+ * `olderThanDays`. A live session is never eligible. Without `apply` nothing is changed and only counts are
+ * returned. Runs on the owner connection (the application role cannot delete sessions) and is recorded in
+ * the signed operator audit with counts only: no session id, operator or address is ever returned or logged.
+ */
+export async function pruneOperatorSessions(
+  ctx: OperatorContext,
+  input: { olderThanDays: number; apply: boolean },
+): Promise<PruneSessionsResult> {
+  const actor = await authenticate(ctx);
+  const olderThanDays = parsePruneDays(String(input.olderThanDays));
+  const now = ctx.now();
+  const cutoff = new Date(now.getTime() - olderThanDays * 86_400_000);
+  return inTransaction(ctx.client, async () => {
+    const counted = await ctx.client.query<{
+      eligible: string;
+      eligible_revoked: string;
+      live: string;
+      total: string;
+    }>(
+      `SELECT count(*) FILTER (WHERE ${DEAD_AT} < $1) AS eligible,
+              count(*) FILTER (WHERE ${DEAD_AT} < $1 AND revoked_at IS NOT NULL) AS eligible_revoked,
+              count(*) FILTER (WHERE ${DEAD_AT} > $2) AS live,
+              count(*) AS total
+         FROM operator_session`,
+      [cutoff, now],
+    );
+    const c = counted.rows[0];
+    let deleted = 0;
+    if (input.apply) {
+      // the same condition again, and "already dead" as a second guard: a live session cannot match
+      const res = await ctx.client.query(
+        `DELETE FROM operator_session WHERE ${DEAD_AT} < $1 AND ${DEAD_AT} <= $2`,
+        [cutoff, now],
+      );
+      deleted = res.rowCount ?? 0;
+    }
+    const result: PruneSessionsResult = {
+      mode: input.apply ? 'applied' : 'dry-run',
+      olderThanDays,
+      cutoff,
+      eligible: Number(c?.eligible ?? 0),
+      eligibleRevoked: Number(c?.eligible_revoked ?? 0),
+      deleted,
+      liveSessions: Number(c?.live ?? 0),
+      totalSessions: Number(c?.total ?? 0),
+    };
+    await record(ctx, actor, {
+      action: input.apply ? 'operator.sessions_pruned' : 'operator.sessions_prune_dry_run',
+      reason: 'Operator session retention (D-073)',
+      outcome: 'success',
+      metadata: {
+        olderThanDays,
+        cutoff,
+        eligible: result.eligible,
+        eligibleRevoked: result.eligibleRevoked,
+        deleted,
+        liveSessions: result.liveSessions,
+      },
+    });
+    return result;
+  });
+}
+
+// ------------------------------------------------------------------------------------------
 // two-person requests (shared plumbing)
 // ------------------------------------------------------------------------------------------
 

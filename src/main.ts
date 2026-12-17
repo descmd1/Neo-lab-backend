@@ -1,5 +1,6 @@
 import { createApp } from './bootstrap.js';
 import { ConfigError, describeConfig, parseConfig } from './platform/config/env.schema.js';
+import { logStartupWarnings } from './platform/config/startup-warnings.js';
 import { createRootLogger } from './platform/logging/logger.js';
 
 async function main(): Promise<void> {
@@ -13,6 +14,7 @@ async function main(): Promise<void> {
   }
 
   const logger = createRootLogger(config.logLevel);
+  logStartupWarnings(logger, config); // advice only (staging and production); never prevents startup
   const app = await createApp(config, { logger });
   await app.listen({ host: config.host, port: config.port });
   logger.info({ config: describeConfig(config) }, 'server started');
