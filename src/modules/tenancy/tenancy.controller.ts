@@ -19,12 +19,18 @@ import {
 } from '@nestjs/swagger';
 import { Public } from '../../platform/http/access.js';
 import { ApiErrors } from '../../platform/http/api-errors.js';
-import { Authenticated, CurrentAuth, RequirePermission } from '../auth/access.decorators.js';
+import {
+  Authenticated,
+  CurrentAuth,
+  OpenDuringPasswordChange,
+  RequirePermission,
+} from '../auth/access.decorators.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { SessionResponseDto } from '../auth/dto/session.dto.js';
 import {
   AcceptInviteDto,
   CreateInviteDto,
+  CreateStaffDto,
   InviteCreatedDto,
   InviteDto,
   MeDto,
@@ -84,6 +90,7 @@ export class MeController {
 
   @Get()
   @Authenticated()
+  @OpenDuringPasswordChange()
   @ApiOperation({ summary: 'The signed-in person, their business and what their role may do' })
   @ApiOkResponse({ type: MeDto })
   me(@CurrentAuth() auth: AuthContext): Promise<MeDto> {
@@ -150,6 +157,23 @@ export class StaffController {
   @ApiOkResponse({ type: [StaffMemberDto] })
   list(@CurrentAuth() auth: AuthContext): Promise<StaffMemberDto[]> {
     return this.staff.list(auth);
+  }
+
+  @Post()
+  @RequirePermission('staff.manage_attendants')
+  @ApiOperation({
+    summary: 'Add a person to the business directly (D-073)',
+    description:
+      'Creates the account straight away with a temporary password the owner or manager chooses and ' +
+      'hands over. The person signs in with their email or phone and that password, and must choose ' +
+      'their own password before anything else works (403 password_change_required). Owner and ' +
+      'manager add attendants; only the owner adds managers (403 otherwise, audited). An email or ' +
+      'phone already in use answers 409.',
+  })
+  @ApiCreatedResponse({ type: StaffMemberDto })
+  @ApiErrors(400, 403, 409, 429)
+  create(@CurrentAuth() auth: AuthContext, @Body() dto: CreateStaffDto): Promise<StaffMemberDto> {
+    return this.staff.create(auth, dto);
   }
 
   @Patch(':id')

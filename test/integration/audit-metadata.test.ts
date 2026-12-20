@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AlertsJob } from '../../src/modules/alerts/alerts.job.js';
-import { startApi, STRONG_PASSWORD, type Api } from '../support/api.js';
+import { startApi, STRONG_PASSWORD, uniqueEmail, type Api } from '../support/api.js';
 
 /**
  * Prompt 9, Group 1: the audit trail must hold ids, roles, flags and counts, and no personal
@@ -31,7 +31,8 @@ const CANARY = {
 
 /** allowed metadata keys per action (an action with no metadata maps to an empty list) */
 const ALLOWED: Record<string, string[]> = {
-  'business.registered': ['currency', 'registrationInviteId'],
+  'business.registered': ['currency', 'registrationInviteId', 'openSignUp'],
+  'staff.created': ['role'],
   'invite.created': ['inviteId', 'role'],
   'invite.revoked': ['inviteId', 'role'],
   'invite.accepted': ['inviteId', 'role'],
@@ -115,6 +116,17 @@ describe('audit metadata holds no personal information', () => {
     });
     await call('DELETE', `/staff/invites/${inv.json<{ id: string }>().id}`, {
       token: owner.accessToken,
+    });
+
+    // staff: an account created directly (D-073)
+    await call('POST', '/staff', {
+      token: owner.accessToken,
+      body: {
+        role: 'attendant',
+        displayName: 'Direct Staff',
+        email: uniqueEmail('direct'),
+        temporaryPassword: 'temporary pass word 4821',
+      },
     });
 
     // staff: rename, escalation attempts, a reset

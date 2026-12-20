@@ -70,6 +70,7 @@ const ALL_MIGRATIONS = [
   '0013_operator_api',
   '0014_operator_web_auth',
   '0015_operator_credential_reset',
+  '0016_staff_direct_accounts',
 ];
 
 const EXPECTED_TABLES = [
@@ -248,8 +249,10 @@ describe('upgrading a database that is at the 0009_count_review of main', () => 
         '0013_operator_api',
         '0014_operator_web_auth',
         '0015_operator_credential_reset',
+        '0016_staff_direct_accounts',
       ]);
-      expect(await migrateDown(c, dir, 6)).toEqual([
+      expect(await migrateDown(c, dir, 7)).toEqual([
+        '0016_staff_direct_accounts',
         '0015_operator_credential_reset',
         '0014_operator_web_auth',
         '0013_operator_api',
@@ -288,6 +291,7 @@ describe('rollback', () => {
     const db = await freshDb(true);
     const c = await db.ownerClient();
     try {
+      expect(await migrateDown(c, dir, 1)).toEqual(['0016_staff_direct_accounts']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0015_operator_credential_reset']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0014_operator_web_auth']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0013_operator_api']);
@@ -603,6 +607,7 @@ describe('migration 0006 on a database that already holds main 0005_sync_api dat
         '0013_operator_api',
         '0014_operator_web_auth',
         '0015_operator_credential_reset',
+        '0016_staff_direct_accounts',
       ]); // pinned at 0008 above
 
       // reverting 0008, 0007 and 0006 leaves main's 0005 schema and its data in place
@@ -902,9 +907,13 @@ describe('migration 0015 once credential resets exist', () => {
     const db = await freshDb(true);
     const c = await db.ownerClient();
     try {
+      // work on 0015 directly: take the later 0016 off first
+      expect(await migrateDown(c, dir, 1)).toEqual(['0016_staff_direct_accounts']);
       // nothing used yet: 0015 reverts and re-applies
       expect(await migrateDown(c, dir, 1)).toEqual(['0015_operator_credential_reset']);
-      expect(await migrateUp(c, dir)).toEqual(['0015_operator_credential_reset']);
+      expect(await migrateUp(c, dir, { upTo: '0015_operator_credential_reset' })).toEqual([
+        '0015_operator_credential_reset',
+      ]);
       // a credential-reset request exists (written directly here): the down migration must refuse
       const op = await c.query<{ id: string }>(
         `INSERT INTO operator_account (handle, display_name, public_key, fingerprint, created_at, added_via)

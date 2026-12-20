@@ -9,6 +9,7 @@ export type AuditAction =
   | 'invite.revoked'
   | 'invite.accepted'
   | 'staff.updated'
+  | 'staff.created'
   | 'staff.reset_code_issued'
   | 'staff.action_denied'
   | 'privilege_escalation_denied'

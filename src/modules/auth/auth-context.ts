@@ -8,6 +8,8 @@ export interface AuthContext {
   displayName: string;
   sessionId: string;
   deviceId: string;
+  /** D-073: signed in with a temporary password; only /me and change-password are open until changed */
+  mustChangePassword: boolean;
 }
 
 declare module 'fastify' {

@@ -883,7 +883,11 @@ export interface paths {
     /** List the people in this business */
     readonly get: operations['StaffController_list'];
     readonly put?: never;
-    readonly post?: never;
+    /**
+     * Add a person to the business directly (D-073)
+     * @description Creates the account straight away with a temporary password the owner or manager chooses and hands over. The person signs in with their email or phone and that password, and must choose their own password before anything else works (403 password_change_required). Owner and manager add attendants; only the owner adds managers (403 otherwise, audited). An email or phone already in use answers 409.
+     */
+    readonly post: operations['StaffController_create'];
     readonly delete?: never;
     readonly options?: never;
     readonly head?: never;
@@ -1348,6 +1352,30 @@ export interface components {
       /** @default 14 */
       readonly validityDays: number;
     };
+    readonly CreateStaffDto: {
+      /** @example Amaka Obi */
+      readonly displayName: string;
+      /**
+       * @description Provide an email address, a phone number, or both.
+       * @example amaka@example.com
+       */
+      readonly email?: string;
+      /**
+       * @description E.164 format
+       * @example +2348012345678
+       */
+      readonly phone?: string;
+      /**
+       * @description Only the owner can add a manager (admin).
+       * @enum {string}
+       */
+      readonly role: 'manager' | 'attendant';
+      /**
+       * Format: password
+       * @description Temporary password the owner or admin gives the person (same rules as any password). The person must replace it at first sign-in.
+       */
+      readonly temporaryPassword: string;
+    };
     readonly ErrorDetailDto: {
       /**
        * @description Dotted path of the invalid field.
@@ -1374,6 +1402,7 @@ export interface components {
         | 'unauthenticated'
         | 'invalid_credentials'
         | 'forbidden'
+        | 'password_change_required'
         | 'user_mismatch'
         | 'wrong_business'
         | 'account_deactivated'
@@ -1473,6 +1502,8 @@ export interface components {
       readonly email: string | null;
       /** Format: uuid */
       readonly id: string;
+      /** @description D-073: true when the account was created by an owner or admin with a temporary password. Until the person changes it, every route except GET /me and POST /auth/change-password answers 403 password_change_required. */
+      readonly mustChangePassword: boolean;
       readonly phone: string | null;
       /** @enum {string} */
       readonly role: 'owner' | 'manager' | 'attendant';
@@ -1665,8 +1696,8 @@ export interface components {
        * @description Not trimmed. Rejected if too short, too common or similar to the account.
        */
       readonly password: string;
-      /** @description Registration code issued by the platform operator. Business sign-up is invite-only during the pilot. */
-      readonly registrationCode: string;
+      /** @description Optional (D-073: sign-up is open). A registration code issued by a platform operator is still accepted, checked and spent when given, so codes already handed out keep working. */
+      readonly registrationCode?: string;
       /**
        * @description IANA zone; expiry and daily logic use it.
        * @example Africa/Lagos
@@ -1758,6 +1789,8 @@ export interface components {
       readonly role: 'owner' | 'manager' | 'attendant';
     };
     readonly StaffMemberDto: {
+      /** @description Created by an owner or admin and has not chosen their own sign-in yet (D-073). */
+      readonly awaitingFirstSignIn: boolean;
       /** Format: date-time */
       readonly createdAt: string;
       /** Format: date-time */
@@ -4549,6 +4582,78 @@ export interface operations {
       };
       /** @description Signed in, but the role does not allow this. */
       readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly StaffController_create: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': components['schemas']['CreateStaffDto'];
+      };
+    };
+    readonly responses: {
+      readonly 201: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['StaffMemberDto'];
+        };
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /**
+       * @description Not allowed.
+       *
+       *     Signed in, but the role does not allow this.
+       */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Conflicts with existing data. */
+      readonly 409: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Too many attempts. Wait and try again. */
+      readonly 429: {
         headers: {
           readonly [name: string]: unknown;
         };

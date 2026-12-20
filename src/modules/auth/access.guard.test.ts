@@ -33,6 +33,7 @@ function setup(opts: {
     displayName: 'Amaka',
     sessionId: 's-1',
     deviceId: 'd-1',
+    mustChangePassword: false,
   };
   const handler = () => undefined;
   class Ctrl {}

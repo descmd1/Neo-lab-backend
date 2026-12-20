@@ -146,6 +146,7 @@ const EXPECTED_ACCESS: Record<string, AccessRequirement> = {
   'PATCH /staff/:id': { kind: 'permission', permission: 'staff.manage_attendants' },
   'POST /staff/:id/reset-code': { kind: 'permission', permission: 'staff.manage_attendants' },
   'GET /staff/invites': { kind: 'permission', permission: 'staff.manage_attendants' },
+  'POST /staff': { kind: 'permission', permission: 'staff.manage_attendants' },
   'POST /staff/invites': { kind: 'permission', permission: 'staff.manage_attendants' },
   'DELETE /staff/invites/:id': { kind: 'permission', permission: 'staff.manage_attendants' },
   // sync API (migration 0005)
@@ -216,6 +217,7 @@ const REQUESTS: Record<string, { url: string; body?: unknown }> = {
   'PATCH /staff/:id': { url: `/staff/${sampleId}`, body: { displayName: 'x' } },
   'POST /staff/:id/reset-code': { url: `/staff/${sampleId}/reset-code` },
   'GET /staff/invites': { url: '/staff/invites' },
+  'POST /staff': { url: '/staff', body: { role: 'attendant' } },
   'POST /staff/invites': { url: '/staff/invites', body: { role: 'attendant' } },
   'DELETE /staff/invites/:id': { url: `/staff/invites/${sampleId}` },
   'POST /sync/events': { url: '/sync/events', body: { events: [] } },

@@ -126,7 +126,7 @@ export class AuthService {
     await this.db.withBusiness(auth.businessId, async (trx) => {
       await trx
         .updateTable('app_user')
-        .set({ password_hash: hash })
+        .set({ password_hash: hash, must_change_password: false })
         .where('id', '=', auth.userId)
         .execute();
       await this.sessions.revokeUserSessions(trx, auth.userId, 'password_changed', auth.sessionId);
@@ -173,7 +173,10 @@ export class AuthService {
 
       await trx
         .updateTable('app_user')
-        .set({ password_hash: await this.passwords.hash(dto.newPassword) })
+        .set({
+          password_hash: await this.passwords.hash(dto.newPassword),
+          must_change_password: false,
+        })
         .where('id', '=', user.id)
         .execute();
       // this code and any other still-open code for the person are spent

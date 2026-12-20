@@ -11,8 +11,10 @@ import type { RegisterDto, RegisterResponseDto } from './dto/tenancy.dto.js';
 import { RegistrationInviteService } from './registration-invite.service.js';
 
 /**
- * Business sign-up (invite-only during the pilot): creates the business, its single Owner and the
- * first session in one transaction, spending the operator-issued registration code with them.
+ * Business sign-up: creates the business, its single Owner and the first session in one transaction.
+ * Open sign-up (D-073, amending D-039/D-042): no registration code is needed. A code that IS given
+ * is still checked (it must match the email) and spent with the sign-up, so codes already issued by
+ * a platform operator keep working and can be used to track onboarding.
  */
 @Injectable()
 export class OnboardingService {
@@ -27,8 +29,8 @@ export class OnboardingService {
 
   async register(dto: RegisterDto, ip: string): Promise<RegisterResponseDto> {
     this.rate.hitIp('register', ip);
-    // invite-only: nothing else (not even the "email already exists" answer) happens without a code
-    const registration = await this.registrations.check(dto.registrationCode, dto.email);
+    const code = dto.registrationCode?.trim() ?? '';
+    const registration = code === '' ? undefined : await this.registrations.check(code, dto.email);
     assertPasswordPolicy('password', dto.password, [
       dto.email,
       dto.email.split('@')[0] ?? '',
@@ -55,7 +57,9 @@ export class OnboardingService {
         })
         .returning(['id', 'name', 'currency', 'timezone'])
         .executeTakeFirstOrThrow();
-      await this.registrations.consume(trx, registration.id, businessId);
+      if (registration !== undefined) {
+        await this.registrations.consume(trx, registration.id, businessId);
+      }
       const owner = await trx
         .insertInto('app_user')
         .values({
@@ -79,7 +83,11 @@ export class OnboardingService {
         targetUserId: owner.id,
         action: 'business.registered',
         outcome: 'success',
-        metadata: { currency: business.currency, registrationInviteId: registration.id },
+        metadata: {
+          currency: business.currency,
+          registrationInviteId: registration?.id ?? null,
+          openSignUp: registration === undefined,
+        },
       });
       return {
         ...toSessionResponse(issued, {

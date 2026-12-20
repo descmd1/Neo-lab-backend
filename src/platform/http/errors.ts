@@ -14,6 +14,10 @@ export const ERROR_CODES = {
     message: 'The email, phone number or password is not correct.',
   },
   forbidden: { status: 403, message: 'You do not have permission to do this.' },
+  password_change_required: {
+    status: 403,
+    message: 'Choose your own password before continuing.',
+  },
   user_mismatch: {
     status: 403,
     message: 'This was made by someone else and can only be sent when they are signed in.',

@@ -2,7 +2,7 @@ import { Body, Controller, HttpCode, Ip, Post } from '@nestjs/common';
 import { ApiNoContentResponse, ApiOkResponse, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Public } from '../../platform/http/access.js';
 import { ApiErrors } from '../../platform/http/api-errors.js';
-import { Authenticated, CurrentAuth } from './access.decorators.js';
+import { Authenticated, CurrentAuth, OpenDuringPasswordChange } from './access.decorators.js';
 import type { AuthContext } from './auth-context.js';
 import { AuthService } from './auth.service.js';
 import { ChangePasswordDto, LoginDto, RefreshDto, ResetPasswordDto } from './dto/auth.dto.js';
@@ -57,6 +57,7 @@ export class AuthController {
 
   @Post('change-password')
   @Authenticated()
+  @OpenDuringPasswordChange()
   @HttpCode(204)
   @ApiOperation({
     summary: 'Change your own password',

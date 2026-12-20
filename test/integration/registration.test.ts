@@ -48,17 +48,40 @@ async function ownerQuery<T extends object>(sql: string, params: unknown[] = [])
   }
 }
 
-describe('registration needs an operator-issued code', () => {
-  it('refuses a request with no code at all: 400, nothing created', async () => {
-    const email = uniqueEmail('nocode');
-    const res = await register({ email });
-    expect(res.statusCode).toBe(400);
-    expect(res.json<ErrorBody>().code).toBe('validation_failed');
-    expect(await ownerQuery('SELECT 1 FROM app_user WHERE email = $1', [email])).toHaveLength(0);
+describe('open sign-up (D-073): no registration code needed', () => {
+  it.each([
+    ['no code at all', undefined],
+    ['an empty code', ''],
+    ['a blank code', '   '],
+  ])('with %s, creates exactly one business with one owner, signed in', async (_label, code) => {
+    const email = uniqueEmail('open');
+    const res = await register(code === undefined ? { email } : { email, registrationCode: code });
+    expect(res.statusCode).toBe(201);
+    const created = res.json<{ business: { id: string }; user: { role: string } }>();
+    expect(created.user.role).toBe('owner');
+    const owners = await ownerQuery<{ n: string }>(
+      `SELECT count(*) AS n FROM app_user WHERE business_id = $1 AND role = 'owner'`,
+      [created.business.id],
+    );
+    expect(Number(owners[0]?.n)).toBe(1);
+    const audit = await ownerQuery<{ metadata: { openSignUp?: boolean } }>(
+      `SELECT metadata FROM audit_log WHERE business_id = $1 AND action = 'business.registered'`,
+      [created.business.id],
+    );
+    expect(audit[0]?.metadata.openSignUp).toBe(true);
   });
 
+  it('refuses a second business for an email that already has an account (409)', async () => {
+    const email = uniqueEmail('twice');
+    expect((await register({ email })).statusCode).toBe(201);
+    const again = await register({ email });
+    expect(again.statusCode).toBe(409);
+    expect(again.json<ErrorBody>().code).toBe('conflict');
+  });
+});
+
+describe('a registration code that IS given is still checked and spent', () => {
   it.each([
-    ['empty', ''],
     ['not a code', 'let-me-in'],
     [
       'another kind of code',
