@@ -34,6 +34,7 @@ describe('loadMigrations', () => {
       '0013_operator_api',
       '0014_operator_web_auth',
       '0015_operator_credential_reset',
+      '0016_staff_direct_accounts',
     ]);
     expect(all.every((m) => /^[0-9a-f]{64}$/.test(m.checksum))).toBe(true);
     expect(all[0]?.up).toContain('CREATE TABLE business');

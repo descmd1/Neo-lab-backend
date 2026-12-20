@@ -180,6 +180,7 @@ describe('OpenAPI document and generated client', () => {
       'POST /products/from-catalogue',
       'POST /products/{id}/restore',
       'POST /push/subscriptions',
+      'POST /staff',
       'POST /staff/invites',
       'POST /staff/{id}/reset-code',
       'POST /stock/counts',

@@ -8,7 +8,11 @@ import {
 } from '../../platform/http/access.js';
 import { ApiException } from '../../platform/http/errors.js';
 import { requestContext } from '../../platform/logging/request-context.js';
-import { AUDIT_DENIED_METADATA, type AuditDeniedRule } from './access.decorators.js';
+import {
+  AUDIT_DENIED_METADATA,
+  PASSWORD_CHANGE_OPEN_METADATA,
+  type AuditDeniedRule,
+} from './access.decorators.js';
 import { AuditService } from './audit.service.js';
 import type { AuthContext } from './auth-context.js';
 import { can, isPermission } from './rbac/permissions.js';
@@ -75,6 +79,17 @@ export class AccessGuard implements CanActivate {
     if (store !== undefined) {
       store.businessId = auth.businessId;
       store.userId = auth.userId;
+    }
+
+    // D-073: a temporary password opens nothing but /me and change-password
+    if (
+      auth.mustChangePassword &&
+      this.reflector.getAllAndOverride<boolean | undefined>(PASSWORD_CHANGE_OPEN_METADATA, [
+        context.getHandler(),
+        context.getClass(),
+      ]) !== true
+    ) {
+      throw new ApiException('password_change_required');
     }
 
     if (requirement.kind === 'permission') {

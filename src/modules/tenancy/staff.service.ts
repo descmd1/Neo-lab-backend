@@ -6,9 +6,19 @@ import { ApiException } from '../../platform/http/errors.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { AuditService } from '../auth/audit.service.js';
 import { generateCode } from '../auth/codes.js';
-import { authorizeResetCode, authorizeStaffChange } from '../auth/rbac/staff-policy.js';
+import { assertPasswordPolicy, PasswordService } from '../auth/password.service.js';
+import {
+  authorizeInvite,
+  authorizeResetCode,
+  authorizeStaffChange,
+} from '../auth/rbac/staff-policy.js';
 import { SessionService } from '../auth/session.service.js';
-import type { ResetCodeDto, StaffMemberDto, UpdateStaffDto } from './dto/tenancy.dto.js';
+import type {
+  CreateStaffDto,
+  ResetCodeDto,
+  StaffMemberDto,
+  UpdateStaffDto,
+} from './dto/tenancy.dto.js';
 import { loadActor, recordDenial } from './staff-support.js';
 
 const HOUR_MS = 3_600_000;
@@ -22,6 +32,7 @@ interface StaffRow {
   status: 'active' | 'deactivated';
   created_at: Date;
   deactivated_at: Date | string | null;
+  must_change_password: boolean;
 }
 
 const STAFF_COLUMNS = [
@@ -33,6 +44,7 @@ const STAFF_COLUMNS = [
   'status',
   'created_at',
   'deactivated_at',
+  'must_change_password',
 ] as const;
 
 function toMember(r: StaffRow): StaffMemberDto {
@@ -45,6 +57,7 @@ function toMember(r: StaffRow): StaffMemberDto {
     status: r.status,
     createdAt: r.created_at.toISOString(),
     deactivatedAt: r.deactivated_at === null ? null : new Date(r.deactivated_at).toISOString(),
+    awaitingFirstSignIn: r.must_change_password,
   };
 }
 
@@ -61,6 +74,7 @@ export class StaffService {
     private readonly db: Database,
     private readonly sessions: SessionService,
     private readonly audit: AuditService,
+    private readonly passwords: PasswordService,
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
@@ -75,6 +89,78 @@ export class StaffService {
         .execute(),
     );
     return rows.map(toMember);
+  }
+
+  /**
+   * D-073: an owner or admin creates a person's account directly, with a temporary password the person
+   * must replace at first sign-in. Same authority as inviting (rbac authorizeInvite): owner and manager
+   * add attendants, only the owner adds managers. The role comes from the request but is checked here;
+   * a duplicate email or phone answers 409 (the login lookup is unique across businesses).
+   */
+  async create(auth: AuthContext, dto: CreateStaffDto): Promise<StaffMemberDto> {
+    if (dto.email === undefined && dto.phone === undefined) {
+      throw new ApiException('validation_failed', undefined, [
+        {
+          field: 'email',
+          rule: 'identifierRequired',
+          message: 'Give an email address or a phone number for the person to sign in with.',
+        },
+      ]);
+    }
+    assertPasswordPolicy('temporaryPassword', dto.temporaryPassword, [
+      dto.email ?? '',
+      dto.email?.split('@')[0] ?? '',
+      dto.phone ?? '',
+      dto.displayName,
+    ]);
+    const passwordHash = await this.passwords.hash(dto.temporaryPassword);
+    const outcome = await this.db.withBusiness(auth.businessId, async (trx) => {
+      const actor = await loadActor(trx, auth);
+      const decision = authorizeInvite(actor.role, dto.role);
+      if (!decision.allowed) {
+        await recordDenial(this.audit, trx, auth, actor, decision, {
+          operation: 'staff.create',
+          attemptedRole: dto.role,
+        });
+        return { kind: 'denied' as const };
+      }
+      // friendly early answer; the unique login lookup is what actually guarantees it
+      for (const identifier of [dto.email, dto.phone]) {
+        if (identifier !== undefined && (await this.db.resolveLogin(identifier)) !== undefined) {
+          return { kind: 'taken' as const };
+        }
+      }
+      const row = await trx
+        .insertInto('app_user')
+        .values({
+          business_id: auth.businessId,
+          role: dto.role,
+          display_name: dto.displayName,
+          email: dto.email ?? null,
+          phone: dto.phone ?? null,
+          password_hash: passwordHash,
+          must_change_password: true,
+        })
+        .returning(STAFF_COLUMNS)
+        .executeTakeFirstOrThrow();
+      await this.audit.record(trx, {
+        businessId: auth.businessId,
+        actorUserId: actor.id,
+        targetUserId: row.id,
+        action: 'staff.created',
+        outcome: 'success',
+        metadata: { role: row.role },
+      });
+      return { kind: 'ok' as const, member: toMember(row) };
+    });
+    if (outcome.kind === 'denied') throw new ApiException('forbidden');
+    if (outcome.kind === 'taken') {
+      throw new ApiException(
+        'conflict',
+        'Someone already signs in with that email address or phone number.',
+      );
+    }
+    return outcome.member;
   }
 
   async update(auth: AuthContext, targetId: string, dto: UpdateStaffDto): Promise<StaffMemberDto> {

@@ -197,6 +197,7 @@ export class SessionService {
           'u.role as role',
           'u.display_name as display_name',
           'u.status as status',
+          'u.must_change_password as must_change_password',
           's.id as session_id',
           's.device_id as device_id',
           's.expires_at as expires_at',
@@ -221,6 +222,7 @@ export class SessionService {
         displayName: row.display_name,
         sessionId: row.session_id,
         deviceId: row.device_id,
+        mustChangePassword: row.must_change_password,
       };
     });
   }

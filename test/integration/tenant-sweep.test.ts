@@ -393,6 +393,13 @@ function plan(b: Shop): Record<string, Spec> {
     }),
     'PATCH /staff/:id': write(`/staff/${b.attendantId}`, { displayName: 'taken over' }),
     'POST /staff/:id/reset-code': write(`/staff/${b.attendantId}/reset-code`),
+    'POST /staff': write('/staff', {
+      role: 'attendant',
+      displayName: 'Intruder',
+      email: 'intruder@example.test',
+      temporaryPassword: 'a long temporary password 9',
+      businessId: b.businessId,
+    }),
     'POST /staff/invites': write('/staff/invites', { role: 'manager', businessId: b.businessId }),
     'DELETE /staff/invites/:id': write(`/staff/invites/${i.invite}`),
     'POST /stock/:productId/batches/:batchId/approve-expired': write(
@@ -656,7 +663,7 @@ describe('writes aimed at another business change nothing there', () => {
       expect(outcomes.length).toBe(
         3 * Object.values(plan(victim)).filter((x) => x.cls === 'write').length,
       );
-      expect(outcomes.length).toBe(3 * 26); // a new write route must be added to the plan
+      expect(outcomes.length).toBe(3 * 27); // a new write route must be added to the plan
       const after = await digest(victim.businessId);
       const changed = Object.keys(before).filter((t) => before[t] !== after[t]);
       expect(changed, `tables of ${to} that changed:\n${outcomes.join('\n')}`).toEqual([]);

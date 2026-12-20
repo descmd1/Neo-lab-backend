@@ -56,10 +56,16 @@ export class BusinessDto {
 }
 
 export class RegisterDto {
-  @CodeField(
-    'Registration code issued by the platform operator. Business sign-up is invite-only during the pilot.',
-  )
-  registrationCode!: string;
+  @ApiPropertyOptional({
+    description:
+      'Optional (D-073: sign-up is open). A registration code issued by a platform operator is still ' +
+      'accepted, checked and spent when given, so codes already handed out keep working.',
+    maxLength: 100,
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  registrationCode?: string;
 
   @ApiProperty({ example: 'Mama Put Foods', maxLength: 200 })
   @Transform(({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value))
@@ -194,6 +200,40 @@ export class StaffMemberDto {
 
   @ApiProperty({ type: String, format: 'date-time', nullable: true })
   deactivatedAt!: string | null;
+
+  @ApiProperty({
+    description: 'Created by an owner or admin and has not chosen their own sign-in yet (D-073).',
+  })
+  awaitingFirstSignIn!: boolean;
+}
+
+/**
+ * POST /staff (D-073): an owner or admin creates a person's account directly. The person signs in
+ * with the email or phone and this temporary password, and must choose their own password first.
+ */
+export class CreateStaffDto {
+  @ApiProperty({ enum: ASSIGNABLE_ROLES, description: 'Only the owner can add a manager (admin).' })
+  @IsIn(ASSIGNABLE_ROLES)
+  role!: 'manager' | 'attendant';
+
+  @DisplayNameField()
+  displayName!: string;
+
+  @ApiPropertyOptional({ description: 'Provide an email address, a phone number, or both.' })
+  @EmailField(true)
+  email?: string;
+
+  @PhoneField(true)
+  phone?: string;
+
+  @ApiProperty({
+    format: 'password',
+    description:
+      'Temporary password the owner or admin gives the person (same rules as any password). The ' +
+      'person must replace it at first sign-in.',
+  })
+  @PasswordField()
+  temporaryPassword!: string;
 }
 
 export class UpdateStaffDto {
@@ -240,6 +280,14 @@ export class MeUserDto {
 
   @ApiProperty({ enum: ROLES })
   role!: Role;
+
+  @ApiProperty({
+    description:
+      'D-073: true when the account was created by an owner or admin with a temporary password. ' +
+      'Until the person changes it, every route except GET /me and POST /auth/change-password ' +
+      'answers 403 password_change_required.',
+  })
+  mustChangePassword!: boolean;
 }
 
 export class MeDto {

@@ -147,6 +147,47 @@
         ],
         "type": "object"
       },
+      "CreateStaffDto": {
+        "properties": {
+          "displayName": {
+            "example": "Amaka Obi",
+            "maxLength": 200,
+            "type": "string"
+          },
+          "email": {
+            "description": "Provide an email address, a phone number, or both.",
+            "example": "amaka@example.com",
+            "maxLength": 254,
+            "type": "string"
+          },
+          "phone": {
+            "description": "E.164 format",
+            "example": "+2348012345678",
+            "type": "string"
+          },
+          "role": {
+            "description": "Only the owner can add a manager (admin).",
+            "enum": [
+              "manager",
+              "attendant"
+            ],
+            "type": "string"
+          },
+          "temporaryPassword": {
+            "description": "Temporary password the owner or admin gives the person (same rules as any password). The person must replace it at first sign-in.",
+            "format": "password",
+            "maxLength": 128,
+            "minLength": 10,
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "displayName",
+          "temporaryPassword"
+        ],
+        "type": "object"
+      },
       "CreatedRegistrationInviteDto": {
         "properties": {
           "code": {
@@ -244,6 +285,7 @@
               "unauthenticated",
               "invalid_credentials",
               "forbidden",
+              "password_change_required",
               "user_mismatch",
               "wrong_business",
               "account_deactivated",
@@ -467,6 +509,10 @@
             "format": "uuid",
             "type": "string"
           },
+          "mustChangePassword": {
+            "description": "D-073: true when the account was created by an owner or admin with a temporary password. Until the person changes it, every route except GET /me and POST /auth/change-password answers 403 password_change_required.",
+            "type": "boolean"
+          },
           "phone": {
             "nullable": true,
             "type": "string"
@@ -485,7 +531,8 @@
           "displayName",
           "email",
           "phone",
-          "role"
+          "role",
+          "mustChangePassword"
         ],
         "type": "object"
       },
@@ -907,7 +954,8 @@
             "type": "string"
           },
           "registrationCode": {
-            "description": "Registration code issued by the platform operator. Business sign-up is invite-only during the pilot.",
+            "description": "Optional (D-073: sign-up is open). A registration code issued by a platform operator is still accepted, checked and spent when given, so codes already handed out keep working.",
+            "maxLength": 100,
             "type": "string"
           },
           "timezone": {
@@ -917,7 +965,6 @@
           }
         },
         "required": [
-          "registrationCode",
           "businessName",
           "currency",
           "timezone",
@@ -1167,6 +1214,10 @@
       },
       "StaffMemberDto": {
         "properties": {
+          "awaitingFirstSignIn": {
+            "description": "Created by an owner or admin and has not chosen their own sign-in yet (D-073).",
+            "type": "boolean"
+          },
           "createdAt": {
             "format": "date-time",
             "type": "string"
@@ -1215,7 +1266,8 @@
           "role",
           "status",
           "createdAt",
-          "deactivatedAt"
+          "deactivatedAt",
+          "awaitingFirstSignIn"
         ],
         "type": "object"
       },
@@ -4658,6 +4710,92 @@
           }
         ],
         "summary": "List the people in this business",
+        "tags": [
+          "staff"
+        ]
+      },
+      "post": {
+        "description": "Creates the account straight away with a temporary password the owner or manager chooses and hands over. The person signs in with their email or phone and that password, and must choose their own password before anything else works (403 password_change_required). Owner and manager add attendants; only the owner adds managers (403 otherwise, audited). An email or phone already in use answers 409.",
+        "operationId": "StaffController_create",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateStaffDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaffMemberDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not allowed.\n\nSigned in, but the role does not allow this."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Conflicts with existing data."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Too many attempts. Wait and try again."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Add a person to the business directly (D-073)",
         "tags": [
           "staff"
         ]
