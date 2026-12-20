@@ -2,7 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { CLOCK, type Clock } from '../../platform/clock.js';
 import { APP_CONFIG, type AppConfig } from '../../platform/config/config.js';
 import { Database, type Tx } from '../../platform/database/database.js';
-import type { SessionRevokedReason } from '../../platform/database/db-types.js';
+import type { Role, SessionRevokedReason } from '../../platform/database/db-types.js';
 import { ApiException } from '../../platform/http/errors.js';
 import type { AuthContext } from './auth-context.js';
 import { AuditService } from './audit.service.js';
@@ -22,6 +22,11 @@ export interface IssuedSession {
   refreshTokenExpiresAt: Date;
 }
 
+/** A refreshed session plus who the person is NOW (role and name read in the refresh transaction). */
+export interface RefreshedSession extends IssuedSession {
+  user: { id: string; displayName: string; role: Role };
+}
+
 export interface StartSessionInput {
   businessId: string;
   userId: string;
@@ -31,7 +36,7 @@ export interface StartSessionInput {
 }
 
 type RefreshOutcome =
-  { kind: 'ok'; session: IssuedSession } | { kind: 'invalid' } | { kind: 'reuse' };
+  { kind: 'ok'; session: RefreshedSession } | { kind: 'invalid' } | { kind: 'reuse' };
 
 /**
  * Sessions and tokens. One session is one signed-in device. It owns a chain of single-use refresh
@@ -74,7 +79,12 @@ export class SessionService {
   }
 
   /** Exchanges a refresh token for a new pair. Always 401 on any problem, never says why. */
-  async refresh(rawToken: string): Promise<IssuedSession> {
+  /**
+   * Exchanges a single-use refresh token for a new pair. Also returns the person's CURRENT role and
+   * name, read from the same row (in the same transaction) as the account status check, so a role
+   * change made since sign-in reaches the device at its next renewal (decision DEF-028 B1).
+   */
+  async refresh(rawToken: string): Promise<RefreshedSession> {
     const parsed = parseCode('rt', rawToken);
     if (parsed === undefined) throw new ApiException('unauthenticated');
 
@@ -116,7 +126,7 @@ export class SessionService {
         }
         const user = await trx
           .selectFrom('app_user')
-          .select('status')
+          .select(['status', 'role', 'display_name'])
           .where('id', '=', session.user_id)
           .executeTakeFirst();
         if (user?.status !== 'active') return { kind: 'invalid' };
@@ -139,7 +149,13 @@ export class SessionService {
           sessionExpires: session.expires_at,
           now,
         });
-        return { kind: 'ok', session: issued };
+        return {
+          kind: 'ok',
+          session: {
+            ...issued,
+            user: { id: session.user_id, displayName: user.display_name, role: user.role },
+          },
+        };
       },
     );
     if (outcome.kind !== 'ok') throw new ApiException('unauthenticated');

@@ -231,6 +231,68 @@ describe('POST /auth/refresh', () => {
     expect((await me(t.owner.accessToken)).statusCode).toBe(200);
   });
 
+  it('returns the current user and permissions, the same as GET /me (DEF-028 B1)', async () => {
+    const t = await api.register();
+    const res = await api.call('POST', '/auth/refresh', {
+      body: { refreshToken: t.owner.refreshToken },
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json<{
+      user: { id: string; displayName: string; role: string };
+      permissions: string[];
+    }>();
+    const profile = (await me(t.owner.accessToken)).json<{
+      user: { id: string; displayName: string; role: string };
+      permissions: string[];
+    }>();
+    expect(body.user).toEqual({
+      id: profile.user.id,
+      displayName: profile.user.displayName,
+      role: 'owner',
+    });
+    expect(body.permissions).toEqual(profile.permissions);
+    expect(body.permissions).toContain('staff.manage_managers');
+  });
+
+  it('reflects a demotion at the next renewal: manager → attendant, without signing in again', async () => {
+    const t = await api.register();
+    const manager = await api.addStaff(t.owner.accessToken, 'manager');
+    const demoted = await api.call('PATCH', `/staff/${manager.user.id}`, {
+      token: t.owner.accessToken,
+      body: { role: 'attendant' },
+    });
+    expect(demoted.statusCode).toBe(200);
+    const res = await api.call('POST', '/auth/refresh', {
+      body: { refreshToken: manager.refreshToken },
+    });
+    expect(res.statusCode).toBe(200);
+    const body = res.json<{ accessToken: string; user: { role: string }; permissions: string[] }>();
+    expect(body.user.role).toBe('attendant');
+    expect(body.permissions).toEqual(['sale.record', 'stock.spoilage', 'count.enter']);
+    expect(body.permissions).not.toContain('cost.view');
+    // the server is the authority regardless of what the device believes: manager-only calls are refused
+    expect((await api.call('GET', '/staff', { token: body.accessToken })).statusCode).toBe(403);
+  });
+
+  it('reflects a promotion at the next renewal: attendant → manager', async () => {
+    const t = await api.register();
+    const attendant = await api.addStaff(t.owner.accessToken, 'attendant');
+    expect(
+      (
+        await api.call('PATCH', `/staff/${attendant.user.id}`, {
+          token: t.owner.accessToken,
+          body: { role: 'manager' },
+        })
+      ).statusCode,
+    ).toBe(200);
+    const body = (
+      await api.call('POST', '/auth/refresh', { body: { refreshToken: attendant.refreshToken } })
+    ).json<{ user: { role: string }; permissions: string[] }>();
+    expect(body.user.role).toBe('manager');
+    expect(body.permissions).toContain('cost.view');
+    expect(body.permissions).not.toContain('staff.manage_managers');
+  });
+
   it('treats reuse of a spent refresh token as theft: the whole session ends and is audited', async () => {
     const t = await api.register();
     const first = await api.call('POST', '/auth/refresh', {
@@ -535,5 +597,111 @@ describe('changes take effect immediately, not when the token expires', () => {
     expect((await api.call('GET', '/staff', { token: manager.accessToken })).statusCode).toBe(403);
     const profile = await me(manager.accessToken);
     expect(profile.json<{ user: { role: string } }>().user.role).toBe('attendant');
+  });
+});
+
+// DEF-028 B1 follow-up: extra checks on top of the refresh response tests above. They cover what the B1 brief
+// asked for and the first B1 tests leave implicit: the exact response fields and no sensitive values (7), and that
+// every refusal (expired, reused, revoked, deactivated, malformed) and the losing side of a concurrent refresh
+// carry NO user or permission data (4-6). Single use, reuse revocation and concurrency are asserted again here.
+describe('POST /auth/refresh: response safety on success and on every refusal (DEF-028 B1 follow-up)', () => {
+  interface RefreshBody {
+    tokenType: string;
+    accessToken: string;
+    accessTokenExpiresAt: string;
+    refreshToken: string;
+    refreshTokenExpiresAt: string;
+    deviceId: string;
+    user: { id: string; displayName: string; role: string };
+    permissions: string[];
+  }
+  const refresh = (refreshToken: string) =>
+    api.call('POST', '/auth/refresh', { body: { refreshToken } });
+  const patchStaff = (token: string, id: string, body: Record<string, unknown>) =>
+    api.call('PATCH', `/staff/${id}`, { token, body });
+  const mePermissions = async (token: string) =>
+    (await me(token)).json<{ permissions: string[] }>().permissions;
+
+  it('returns the new tokens, the current user and permissions, and nothing else', async () => {
+    const t = await api.register();
+    const res = await refresh(t.owner.refreshToken);
+    expect(res.statusCode).toBe(200);
+    const body = res.json<RefreshBody>();
+    // exactly these fields: no hashes, session ids, business ids, statuses, emails or phone numbers
+    expect(Object.keys(body).sort()).toEqual([
+      'accessToken',
+      'accessTokenExpiresAt',
+      'deviceId',
+      'permissions',
+      'refreshToken',
+      'refreshTokenExpiresAt',
+      'tokenType',
+      'user',
+    ]);
+    expect(Object.keys(body.user).sort()).toEqual(['displayName', 'id', 'role']);
+    expect(body.user).toEqual(t.owner.user);
+    expect(body.refreshToken).not.toBe(t.owner.refreshToken);
+    expect(body.permissions).toEqual(await mePermissions(body.accessToken));
+    expect(body.permissions).toContain('staff.manage_managers');
+    const stored = await ownerQuery<{ token_hash: string }>(
+      'SELECT token_hash FROM refresh_token WHERE business_id = $1',
+      [t.businessId],
+    );
+    const text = JSON.stringify(body);
+    for (const row of stored) expect(text).not.toContain(row.token_hash);
+    // The fields outside the two tokens carry no sensitive VALUE: not the email, the business id or the session
+    // id. (The refresh token itself embeds the business id by design, `rt.<business>.<secret>`; unchanged by B1.)
+    const nonToken = JSON.stringify({ ...body, accessToken: undefined, refreshToken: undefined });
+    const sessions = await ownerQuery<{ id: string }>(
+      'SELECT id FROM auth_session WHERE business_id = $1',
+      [t.businessId],
+    );
+    for (const secret of [t.email, t.businessId, ...sessions.map((r) => r.id)]) {
+      expect(nonToken).not.toContain(secret);
+    }
+  });
+
+  it('every refusal (expired, reused, deactivated, malformed) still gives 401 with no user or permission data', async () => {
+    const t = await api.register();
+    const attendant = await api.addStaff(t.owner.accessToken, 'attendant');
+    // reused: the first use succeeds; presenting it again ends the whole session
+    const first = await refresh(attendant.refreshToken);
+    expect(first.statusCode).toBe(200);
+    const replay = await refresh(attendant.refreshToken);
+    expect(replay.statusCode).toBe(401);
+    const after = await refresh(first.json<RefreshBody>().refreshToken);
+    expect(after.statusCode).toBe(401);
+    // deactivated
+    const other = await api.addStaff(t.owner.accessToken, 'attendant');
+    await patchStaff(t.owner.accessToken, other.user.id, { status: 'deactivated' });
+    const deactivated = await refresh(other.refreshToken);
+    // malformed
+    const malformed = await refresh('rt.not-a-token');
+    // expired
+    const old = await api.register();
+    api.clock.advanceDays(31);
+    const expired = await refresh(old.owner.refreshToken);
+    for (const res of [replay, after, deactivated, malformed, expired]) {
+      expect(res.statusCode).toBe(401);
+      const body = res.json<Record<string, unknown>>();
+      expect(body).not.toHaveProperty('user');
+      expect(body).not.toHaveProperty('permissions');
+      expect(body).not.toHaveProperty('accessToken');
+    }
+  });
+
+  it('two simultaneous refreshes with the same token: exactly one succeeds and only it carries user and permissions', async () => {
+    const t = await api.register();
+    const [a, b] = await Promise.all([
+      refresh(t.owner.refreshToken),
+      refresh(t.owner.refreshToken),
+    ]);
+    expect([a.statusCode, b.statusCode].sort()).toEqual([200, 401]);
+    const winner = (a.statusCode === 200 ? a : b).json<RefreshBody>();
+    const loser = (a.statusCode === 200 ? b : a).json<Record<string, unknown>>();
+    expect(winner.user.id).toBe(t.owner.user.id);
+    expect(winner.permissions.length).toBeGreaterThan(0);
+    expect(loser).not.toHaveProperty('user');
+    expect(loser).not.toHaveProperty('permissions');
   });
 });

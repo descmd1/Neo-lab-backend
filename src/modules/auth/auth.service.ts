@@ -7,10 +7,10 @@ import { AuditService } from './audit.service.js';
 import { hashCode, parseCode } from './codes.js';
 import type { ChangePasswordDto, LoginDto, ResetPasswordDto } from './dto/auth.dto.js';
 import {
+  toRefreshResponse,
   toSessionResponse,
-  toTokensDto,
+  type RefreshResponseDto,
   type SessionResponseDto,
-  type TokensDto,
 } from './dto/session.dto.js';
 import { normalizeIdentifier } from './identifiers.js';
 import { assertPasswordPolicy, PasswordService } from './password.service.js';
@@ -93,9 +93,9 @@ export class AuthService {
     });
   }
 
-  async refresh(refreshToken: string, ip: string): Promise<TokensDto> {
+  async refresh(refreshToken: string, ip: string): Promise<RefreshResponseDto> {
     this.rate.hitIp('refresh', ip);
-    return toTokensDto(await this.sessions.refresh(refreshToken));
+    return toRefreshResponse(await this.sessions.refresh(refreshToken));
   }
 
   async logout(refreshToken: string, ip: string): Promise<void> {
