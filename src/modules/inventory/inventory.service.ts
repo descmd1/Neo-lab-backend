@@ -6,7 +6,7 @@ import { CLOCK, type Clock } from '../../platform/clock.js';
 import { Database, type Tx } from '../../platform/database/database.js';
 import { ApiException, isPgError } from '../../platform/http/errors.js';
 import type { AuthContext } from '../auth/auth-context.js';
-import { AuditService } from '../auth/audit.service.js';
+import { AuditService, type AuditAction, type AuditMetadata } from '../auth/audit.service.js';
 import { can, type Permission } from '../auth/rbac/permissions.js';
 import type {
   Batch,
@@ -186,6 +186,12 @@ async function foreignRowAsNotFound<T>(statement: Promise<T>): Promise<T> {
     if (isPgError(err) && err.code === '42501') throw new ApiException('not_found');
     throw err;
   }
+}
+
+/** What a catalogue/supplier change records in the audit log (ids and field names only, no values). */
+interface AuditNote {
+  action: AuditAction;
+  metadata: AuditMetadata;
 }
 
 @Injectable()
@@ -1896,11 +1902,16 @@ export class InventoryService {
    * Runs a catalogue/supplier/PO change once per Idempotency-Key. The receipt is inserted first in
    * the same transaction, so a concurrent retry with the same key waits and then does nothing.
    */
+  /**
+   * Runs a change once per Idempotency-Key. When `fn` returns an audit note, it is written to the
+   * audit log in the same transaction (so a record exists exactly when the change does, and a repeat
+   * of the same key records nothing).
+   */
   async mutate(
     auth: AuthContext,
     key: string | undefined,
     kind: string,
-    fn: (trx: Tx) => Promise<void>,
+    fn: (trx: Tx) => Promise<AuditNote | null>,
   ): Promise<void> {
     await this.db.withBusiness(auth.businessId, async (trx) => {
       if (key !== undefined && key !== '') {
@@ -1918,7 +1929,16 @@ export class InventoryService {
           .executeTakeFirst();
         if (inserted === undefined) return; // already applied
       }
-      await fn(trx);
+      const note = await fn(trx);
+      if (note) {
+        await this.audit.record(trx, {
+          businessId: auth.businessId,
+          actorUserId: auth.userId,
+          action: note.action,
+          outcome: 'success',
+          metadata: note.metadata,
+        });
+      }
     });
   }
 
@@ -2038,7 +2058,8 @@ export class InventoryService {
     input: ProductCreateInput & { id: string },
   ): Promise<void> {
     await this.mutate(auth, key, 'product.create', async (trx) => {
-      await this.insertProduct(trx, auth.businessId, input);
+      const created = await this.insertProduct(trx, auth.businessId, input);
+      return created ? { action: 'product.created', metadata: { productId: input.id } } : null;
     });
   }
 
@@ -2101,8 +2122,11 @@ export class InventoryService {
       if (patch.isFavourite !== undefined) set.is_favourite = patch.isFavourite;
       if (patch.photoUrl !== undefined)
         set.photo_url = patch.photoUrl === '' ? null : patch.photoUrl;
-      if (Object.keys(set).length === 0) return;
+      if (Object.keys(set).length === 0) return null;
       await trx.updateTable('product').set(set).where('id', '=', productId).execute();
+      // field names only (never values): which parts of the product were changed
+      const fields = Object.keys(patch).sort().join(',');
+      return { action: 'product.updated', metadata: { productId, fields } };
     });
   }
 
@@ -2118,6 +2142,7 @@ export class InventoryService {
         .set({ archived_at: sql`coalesce(archived_at, now())` })
         .where('id', '=', productId)
         .execute();
+      return { action: 'product.deleted', metadata: { productId } };
     });
   }
 
@@ -2136,6 +2161,10 @@ export class InventoryService {
         .set({ updated_at: this.clock.now() })
         .where('id', '=', productId)
         .execute();
+      return {
+        action: 'product.units_replaced',
+        metadata: { productId, unitCount: units.length },
+      };
     });
   }
 
@@ -2158,6 +2187,7 @@ export class InventoryService {
           .onConflict((oc) => oc.column('id').doUpdateSet(values))
           .execute(),
       );
+      return { action: 'supplier.saved', metadata: { supplierId: s.id } };
     });
   }
 
@@ -2186,6 +2216,10 @@ export class InventoryService {
           .onConflict((oc) => oc.column('id').doUpdateSet(values))
           .execute(),
       );
+      return {
+        action: 'purchase_order.saved',
+        metadata: { purchaseOrderId: po.id, status: po.status },
+      };
     });
   }
 

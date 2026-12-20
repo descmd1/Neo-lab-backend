@@ -706,3 +706,13 @@ _Options and consequences._
 **What is unchanged.** Permissions (D-012), the single Owner per business, staff invite codes, registration-code and operator machinery (D-070 to D-072: still usable, no longer required), rate limits on sign-up.
 
 **Trade-offs.** Anyone can create a business (abuse is limited by the per-address sign-up rate limit only; email verification needs an email provider, D-018/D-013 still open). The "email already exists" answer is now visible to anyone (it was previously shown only to holders of a valid code). A temporary password is chosen and seen by the owner or admin, so it must be replaced at first sign-in (enforced).
+
+### D-074 Audit log for owners and admins; sign-ins and catalogue changes recorded (2026-12-20)
+
+**Status.** Decided by the owner on 2026-12-20 ("instead of sync status it should be an audit log, and audits should be logged accurately").
+
+**Decisions.** (1) `GET /audit` (permission `report.view`: owner and manager/admin) returns the business's `audit_log`, newest first, paged (`page`, `pageSize` ≤ 100), optionally filtered by `category` (access, staff, catalogue, stock, other), with the actor's and target's names. (2) Newly recorded, each in the same transaction as the change, exactly once: `auth.signed_in` (`via`: email/phone), `auth.sign_in_failed` (`reason`: bad_password/deactivated; only for an existing account, since an unknown identifier has no business), `auth.signed_out` (once per session), `product.created/updated/deleted` (`productId`; `fields` = names of the changed fields, never values), `product.units_replaced` (`unitCount`), `catalogue.bulk_added` (`created`, `skipped`), `supplier.saved` (`supplierId`), `purchase_order.saved` (`purchaseOrderId`, `status`). A change repeated with the same Idempotency-Key records nothing more.
+
+**Unchanged.** Metadata holds ids, field names, counts and fixed reasons only (the audit-metadata test enforces the allowed keys and that no email, phone or typed text appears). Stock movements (sales, deliveries, spoilage) stay in the stock event history, not in the audit log.
+
+**Trade-offs.** Failed sign-ins on a known account add rows to that business's log; the existing per-address, per-account and progressive-delay limits bound how fast an attacker can add them. Paging is by offset (simple; fine at pilot volumes).

@@ -360,6 +360,7 @@ function plan(b: Shop): Record<string, Spec> {
     'GET /catalogue': list('/catalogue'),
     'GET /categories': list('/categories'),
     'GET /alerts': list('/alerts'),
+    'GET /audit': list('/audit'),
     'GET /reports/summary': list(`/reports/summary?${range}`),
     'GET /reports/sales': list(`/reports/sales?${range}`),
     'GET /reports/margin': list(`/reports/margin?${range}`),
@@ -592,7 +593,7 @@ describe('lists and reports show a business only its own data', () => {
           checked.push(`${role} ${key}`);
         }
       }
-      expect(checked.length).toBe(3 * 19);
+      expect(checked.length).toBe(3 * 20);
     });
   }
 

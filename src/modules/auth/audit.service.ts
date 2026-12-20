@@ -5,6 +5,16 @@ import { currentRequestId } from '../../platform/logging/request-context.js';
 
 export type AuditAction =
   | 'business.registered'
+  | 'auth.signed_in'
+  | 'auth.sign_in_failed'
+  | 'auth.signed_out'
+  | 'product.created'
+  | 'product.updated'
+  | 'product.deleted'
+  | 'product.units_replaced'
+  | 'catalogue.bulk_added'
+  | 'supplier.saved'
+  | 'purchase_order.saved'
   | 'invite.created'
   | 'invite.revoked'
   | 'invite.accepted'
