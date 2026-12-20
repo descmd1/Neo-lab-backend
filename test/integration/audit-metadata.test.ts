@@ -32,6 +32,17 @@ const CANARY = {
 /** allowed metadata keys per action (an action with no metadata maps to an empty list) */
 const ALLOWED: Record<string, string[]> = {
   'business.registered': ['currency', 'registrationInviteId', 'openSignUp'],
+  // audit log: access and catalogue changes (ids, field names, counts, fixed reasons only)
+  'auth.signed_in': ['via'],
+  'auth.sign_in_failed': ['reason'],
+  'auth.signed_out': [],
+  'product.created': ['productId'],
+  'product.updated': ['productId', 'fields'],
+  'product.deleted': ['productId'],
+  'product.units_replaced': ['productId', 'unitCount'],
+  'catalogue.bulk_added': ['created', 'skipped'],
+  'supplier.saved': ['supplierId'],
+  'purchase_order.saved': ['purchaseOrderId', 'status'],
   'staff.created': ['role'],
   'invite.created': ['inviteId', 'role'],
   'invite.revoked': ['inviteId', 'role'],
@@ -188,6 +199,58 @@ describe('audit metadata holds no personal information', () => {
       expect(r.statusCode, r.body).toBe(204);
       return { id, unit };
     };
+    // audit log: a failed sign-in on a known account, a sign-out, and catalogue changes
+    await api.login(t.email, 'not the right password at all');
+    const again = (await api.login(t.email)).json<{ refreshToken: string }>();
+    await call('POST', '/auth/logout', { body: { refreshToken: again.refreshToken } });
+    {
+      const p = await mk('Audit Ewa');
+      const key = () => ({ 'idempotency-key': randomUUID() });
+      await call('PATCH', `/products/${p.id}`, {
+        token: owner.accessToken,
+        body: { name: 'Audit Ewa (brown)' },
+        headers: key(),
+      });
+      await call('PUT', `/products/${p.id}/units`, {
+        token: owner.accessToken,
+        body: [
+          {
+            id: p.unit,
+            name: 'kg',
+            factor: 1,
+            isBase: true,
+            isDefaultSale: true,
+            allowFraction: true,
+          },
+          {
+            id: randomUUID(),
+            name: 'cup',
+            factor: 0.25,
+            isBase: false,
+            isDefaultSale: false,
+            allowFraction: false,
+          },
+        ],
+        headers: key(),
+      });
+      await call('DELETE', `/products/${p.id}`, { token: owner.accessToken, headers: key() });
+      const supplierId = randomUUID();
+      await call('PUT', `/suppliers/${supplierId}`, {
+        token: owner.accessToken,
+        body: { name: 'Audit Supplier', leadTimeDays: 2 },
+        headers: key(),
+      });
+      await call('PUT', `/purchase-orders/${randomUUID()}`, {
+        token: owner.accessToken,
+        body: { supplierId, status: 'draft', lines: [] },
+        headers: key(),
+      });
+      await call('POST', '/products/from-catalogue', {
+        token: owner.accessToken,
+        body: { items: [{ templateKey: 'egusi', id: randomUUID() }] },
+      });
+    }
+
     const pushEvents = async (events: unknown[]) => {
       const r = await call('POST', '/sync/events', { token: owner.accessToken, body: { events } });
       expect(r.statusCode, r.body).toBe(200);

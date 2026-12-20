@@ -39,6 +39,26 @@ export interface paths {
     readonly patch: operations['AlertsController_patch'];
     readonly trace?: never;
   };
+  readonly '/audit': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    /**
+     * The business's audit log, newest first (owner and admin)
+     * @description Who did what and when: sign-ins (and failed attempts on known accounts), sign-outs, password changes, staff and role changes, product, unit, supplier and purchase-order changes, count reviews, expired-stock approvals, sync decisions and exports, including refused attempts. Details hold ids, field names, counts and reasons only. Filter with `category`.
+     */
+    readonly get: operations['AuditLogController_list'];
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
   readonly '/auth/accept-invite': {
     readonly parameters: {
       readonly query?: never;
@@ -1293,6 +1313,35 @@ export interface components {
        */
       readonly phone?: string;
     };
+    readonly AuditEntryDto: {
+      /** @description What happened, e.g. auth.signed_in, staff.created, product.updated. */
+      readonly action: string;
+      /** @description Who did it (null for an unknown or signed-out caller). */
+      readonly actor: components['schemas']['AuditPersonDto'] | null;
+      /** Format: date-time */
+      readonly at: string;
+      /** @description Safe details (ids, field names, counts, reasons); never personal data or secrets. */
+      readonly details: {
+        readonly [key: string]: string | number | boolean;
+      };
+      /** Format: uuid */
+      readonly id: string;
+      /** @enum {string} */
+      readonly outcome: 'success' | 'denied';
+      /** @description The person it was done to, if any. */
+      readonly target: components['schemas']['AuditPersonDto'] | null;
+    };
+    readonly AuditPageDto: {
+      readonly entries: readonly components['schemas']['AuditEntryDto'][];
+      readonly page: number;
+      readonly pageSize: number;
+      readonly total: number;
+    };
+    readonly AuditPersonDto: {
+      /** Format: uuid */
+      readonly id: string;
+      readonly name: string;
+    };
     readonly BusinessDto: {
       /**
        * @description Fixed at sign-up; money is stored in minor units.
@@ -1917,6 +1966,65 @@ export interface operations {
       };
       /** @description Conflicts with existing data. */
       readonly 409: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly AuditLogController_list: {
+    readonly parameters: {
+      readonly query?: {
+        /** @description access: sign-ins, sign-outs, passwords and sessions; staff: people, roles, invites and the business itself; catalogue: products, units, suppliers, purchase orders; stock: counts, expired-stock approvals and sync decisions; other: alerts, notifications and exports. */
+        readonly category?: 'access' | 'staff' | 'catalogue' | 'stock' | 'other';
+        readonly page?: number;
+        readonly pageSize?: number;
+      };
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['AuditPageDto'];
+        };
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /**
+       * @description Not signed in, or the credentials are wrong.
+       *
+       *     Missing, invalid or expired access token, or the session was ended.
+       */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /**
+       * @description Not allowed.
+       *
+       *     Signed in, but the role does not allow this.
+       */
+      readonly 403: {
         headers: {
           readonly [name: string]: unknown;
         };

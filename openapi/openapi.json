@@ -48,6 +48,118 @@
         ],
         "type": "object"
       },
+      "AuditEntryDto": {
+        "properties": {
+          "action": {
+            "description": "What happened, e.g. auth.signed_in, staff.created, product.updated.",
+            "type": "string"
+          },
+          "actor": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AuditPersonDto"
+              }
+            ],
+            "description": "Who did it (null for an unknown or signed-out caller).",
+            "nullable": true,
+            "type": "object"
+          },
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "details": {
+            "additionalProperties": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            },
+            "description": "Safe details (ids, field names, counts, reasons); never personal data or secrets.",
+            "type": "object"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "success",
+              "denied"
+            ],
+            "type": "string"
+          },
+          "target": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AuditPersonDto"
+              }
+            ],
+            "description": "The person it was done to, if any.",
+            "nullable": true,
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "action",
+          "outcome",
+          "actor",
+          "target",
+          "details"
+        ],
+        "type": "object"
+      },
+      "AuditPageDto": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/AuditEntryDto"
+            },
+            "type": "array"
+          },
+          "page": {
+            "type": "number"
+          },
+          "pageSize": {
+            "type": "number"
+          },
+          "total": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "entries",
+          "page",
+          "pageSize",
+          "total"
+        ],
+        "type": "object"
+      },
+      "AuditPersonDto": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
       "BusinessDto": {
         "properties": {
           "currency": {
@@ -1433,6 +1545,102 @@
         "summary": "Mark an alert read or dismissed (for the caller only)",
         "tags": [
           "reports"
+        ]
+      }
+    },
+    "/audit": {
+      "get": {
+        "description": "Who did what and when: sign-ins (and failed attempts on known accounts), sign-outs, password changes, staff and role changes, product, unit, supplier and purchase-order changes, count reviews, expired-stock approvals, sync decisions and exports, including refused attempts. Details hold ids, field names, counts and reasons only. Filter with `category`.",
+        "operationId": "AuditLogController_list",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "type": "number"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "number"
+            }
+          },
+          {
+            "description": "access: sign-ins, sign-outs, passwords and sessions; staff: people, roles, invites and the business itself; catalogue: products, units, suppliers, purchase orders; stock: counts, expired-stock approvals and sync decisions; other: alerts, notifications and exports.",
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "enum": [
+                "access",
+                "staff",
+                "catalogue",
+                "stock",
+                "other"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditPageDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not signed in, or the credentials are wrong.\n\nMissing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not allowed.\n\nSigned in, but the role does not allow this."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "The business's audit log, newest first (owner and admin)",
+        "tags": [
+          "audit"
         ]
       }
     },
