@@ -39,6 +39,20 @@ export const COST_FIELD_NAMES: ReadonlySet<string> = new Set([
   'costOfSalesMinor',
   'grossProfitMinor',
   'marginPct',
+  // costing reports: cost of goods sold, gross margin and how much of the sales value is costed.
+  // Reports need `report.view`, which an Attendant lacks, so these never reach an Attendant today; they are listed
+  // so that a future route (or a write response) that carries them cannot leak them.
+  'costOfGoodsSoldMinor',
+  'grossMarginMinor',
+  'grossMarginBps',
+  'costedSalesMinor',
+  'costedSalesCount',
+  'uncostedSalesMinor',
+  'uncostedSalesCount',
+  'coverageBps',
+  'costedFromLaterDeliveryCount',
+  'unvaluedProductCount',
+  'unvaluedQtyBase',
 ]);
 
 const MAX_DEPTH = 32;

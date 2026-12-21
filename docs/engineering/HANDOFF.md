@@ -171,7 +171,7 @@ Stop. Wait for your review. **Prompt 4 has not been started.**
 Scope is the approved plan `PROMPT_9_IMPLEMENTATION_PLAN.md`. Test-only plus one new workflow file and documentation; no production code, migration or existing test was changed. Results and every verification command are in `PROMPT_9_GROUP_1_COMPLETION_REPORT.md`.
 
 - **Defect found (F-1), not fixed, awaiting approval:** `PUT /suppliers/:id` and `PUT /purchase-orders/:id` with an id that belongs to another business return 500 `internal_error` instead of a 4xx. Row-level security stops the write, so isolation holds; only the status code and an error log line are wrong. The sweep pins today's behaviour and fails when it is fixed.
-- **Still open (need your decision):** D-P9-3 (Cache-Control no-store), D-P9-6 (make the security workflow a required check), D-P9-7 (Dependabot, not added), D-P9-9 (read-only `operator retention-report`, blocked), D-P9-10 (extend log redaction), D-P9-11 (decision IDs; the duplicate D-067 is not renumbered). D-013 and D-018 stay open: no retention deletion, erasure, backup or hosting work was done.
+- **Still open (need your decision):** D-P9-3 (Cache-Control no-store; **closed by D-076**), D-P9-6 (make the security workflow a required check), D-P9-7 (Dependabot, not added), D-P9-9 (read-only `operator retention-report`, blocked), D-P9-10 (extend log redaction), D-P9-11 (decision IDs; the duplicate D-067 is not renumbered). D-013 and D-018 stay open: no retention deletion, erasure, backup or hosting work was done.
 
 ## Platform Operator dashboard sign-in and credential reset (D-071, D-072, 2026-12-16): merged to `main` (PR #9, `dcfbecd`), not deployed
 
@@ -180,3 +180,7 @@ Merged through PR #9 (branch `feature/operator-session-auth`, merge commit `dcfb
 ## Production-readiness hardening (D-075, 2026-12-17): on branch `feature/production-readiness-hardening`, awaiting review
 
 Documentation corrections (stale statuses, D-018 Render proposal, `DEPLOYMENT_AND_RECOVERY_RUNBOOK.md` draft); new signed command `operator sessions prune` (dry run by default, required `--older-than-days`, 90-day policy, counts only, signed audit, application still cannot delete sessions; no migration); start-up warnings for `OPERATOR_MFA_KEY` and `TRUST_PROXY` in staging and production. Still open: D-018 and D-013, email delivery, backups, monitoring, export and erasure, provisioning of the production operators.
+
+## Production security hardening (D-076, 2026-12-21): on branch `feature/production-security-hardening`, awaiting review
+
+Not pushed, merged or deployed. In staging and production the API now refuses to start without `OPERATOR_MFA_KEY`, an explicit `TRUST_PROXY` (`false` or a number of proxy hops; `true` is refused) and `API_INSTANCE_COUNT=1` (a declaration, not a check). Every response is `Cache-Control: no-store` unless the route sets its own (health, readiness and the API documentation are left alone). The costing-report field names are on the cost-redaction list, with a drift guard test; role, audit-isolation and forced-password-change tests were added. Details and the open points (proxy hop count on the real host, shared rate limiter, D-018): `DECISION_LOG.md` D-076.
