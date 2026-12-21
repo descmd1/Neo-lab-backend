@@ -128,6 +128,8 @@ What is **not** decided and therefore not built: whether/when a business's event
 What can be built without that policy (BE-21): TLS, encryption at rest configuration, daily backups with a tested restore, and **data export** (completeness-tested). Staff removal in P0 = deactivate the user (cannot log in, tokens revoked), keeping the row so history remains attributable; this is reversible and destroys nothing.
 Options to choose from later: (a) disable-only, no erasure; (b) anonymize personal fields, keep events; (c) full purge after a grace period you set; combined with a backup-retention period you set. Needed before: any `DELETE /account` or erasure feature. Impact if deferred: BE-21 ships without erasure; this must be resolved before pilot with real shops' personal data if counsel says erasure on request is required.
 
+**Narrow exception (D-075, 2026-12-17): operator dashboard sessions only.** The signed `operator sessions prune` command may delete dead Platform Operator sessions older than a retention period the person running it supplies (90 days is the approved operating policy). This does **not** resolve D-013 and authorises no deletion of business records, user information, stock events or any audit record.
+
 ### D-014 Business timezone — Proposed
 
 `business.timezone` (IANA), chosen at onboarding with default derived from currency (NGN -> `Africa/Lagos`, GHS -> `Africa/Accra`, GBP -> `Europe/London`, USD -> prompt, EUR -> prompt). Drives alert dedupe day, "3 days to expiry", weekly summary boundaries.
@@ -149,6 +151,8 @@ Plan says "web push (FCM)". Standards Web Push with VAPID keys works on Android 
 ### D-018 Hosting / CI / backups — **Open (blocks only the auto-deploy half of BE-01, and BE-21 backup config)**
 
 Need: where staging/prod run (container host + managed Postgres with PITR + object storage), which CI (GitHub Actions assumed), Sentry org, and alert destination (Slack vs WhatsApp). Proposal for backups: provider-managed daily snapshot + PITR where available, 30-day retention, quarterly documented restore drill.
+
+**Hosting proposal recorded 2026-12-17 (a PROPOSAL; D-018 stays OPEN).** The owner has named **Render** as the intended hosting platform. Not decided and still needed from the owner: the Render plan and region; whether the database is Render's managed PostgreSQL (and, for the chosen plan, whether point-in-time recovery and what backup retention it offers: to be verified against Render's current documentation, which this project has not accessed); object storage for photos (D-016); the error-reporting tool and the alert destination; who holds the production secrets. Constraints this proposal must respect, all already built or documented: one API instance only (in-memory rate limits, D-030/D-044); `TRUST_PROXY=true` behind Render's proxy; the runtime database role must not be the owner (row-level security); the database-owner credential must never be an environment variable of the internet-facing API; migrations are an explicit deploy step, never run at boot. The working procedure is drafted in `DEPLOYMENT_AND_RECOVERY_RUNBOOK.md`.
 
 ### D-019 Timeline / pilot size — Assumed
 
@@ -328,7 +332,7 @@ Node **24.7 or later** (`engines`, README; `.nvmrc` 24; the Dockerfile uses `nod
 
 ## Decisions still requiring your approval
 
-1. **D-013** data erasure and retention: **Open.** Nothing built: no deletion, no purge job, no retention rule (including for the audit logs). **Must remain open and unimplemented** (your instruction).
+1. **D-013** data erasure and retention: **Open.** Nothing built for business records, personal data, stock events or any audit log: no deletion, no purge job, no retention rule. **Must remain open and unimplemented** (your instruction). **One narrow exception, D-075 (2026-12-17):** the signed `operator sessions prune` command may delete dead Platform Operator dashboard sessions older than the supplied retention period (90-day policy); it touches no other table and does not resolve D-013.
 2. **D-018** hosting, secrets store, backups and deploy: **Open.** Nothing built. Needed for the TRUST_PROXY setting, external audit shipping and where the database-owner credential lives. **Must remain open and unimplemented** (your instruction).
 
 Everything else in Prompt 3 is approved as of 2026-12-06 (see the table at the top of this section).
@@ -636,7 +640,7 @@ _Options and consequences._
 
 ### D-069 Attendant void window is measured on the server clock (Prompt 9 step 2A, Finding C)
 
-**Status:** Implemented and integration-tested on branch `prompt-9/step-2a-attendant-void-security`; not yet reviewed or merged. **Amends:** the Attendant rule in D-012 ("undo their own sale within 10 minutes").
+**Status:** Implemented and integration-tested; reviewed and merged to `main` through PR #8 (merge commit `8c4081e`). **Amends:** the Attendant rule in D-012 ("undo their own sale within 10 minutes").
 
 **Problem.** The window compared the void's client `occurredAt` with the sale's client `occurredAt`. A device clock is the device owner's to set, so an Attendant could set the void's time to just after an old sale and remove it long afterwards. Refused attempts were not audited.
 
@@ -658,7 +662,7 @@ _Options and consequences._
 
 ### D-071 Platform Operator dashboard sign-in: password + TOTP sessions for routine work; signed commands kept for provisioning and recovery (2026-12-16)
 
-**Status.** Proposed by the owner on 2026-12-16 as a formal amendment of D-045, implemented on branch `feature/operator-session-auth`; not yet reviewed or merged. D-070 (signed HTTP requests) was never merged; this entry replaces its authentication part.
+**Status.** Proposed by the owner on 2026-12-16 as a formal amendment of D-045; implemented, reviewed and merged to `main` through PR #9 (merge commit `dcfbecd`). D-070 (signed HTTP requests) was never merged; this entry replaces its authentication part.
 
 **Why D-045 existed.** On 2026-12-06 the owner required that typed names are not proof of identity, that Owner recovery involve two genuinely distinct, independently authenticated operators, and that the shared database-owner credential is not identity (D-043). The engineer designed Ed25519 operator identities: a private key on the operator's own machine, signed commands, signed append-only audit, and chose them over passwords or TOTP because "the secret would have to be stored where the database credential can read it".
 
@@ -689,7 +693,7 @@ _Options and consequences._
 
 ### D-072 Resetting another operator's dashboard credentials needs two operators; password change needs MFA (2026-12-16)
 
-**Status.** Decided by the owner on 2026-12-16 (resolves the open item in D-071); implemented on `feature/operator-session-auth`, not yet reviewed or merged. Migration `0015_operator_credential_reset`.
+**Status.** Decided by the owner on 2026-12-16 (resolves the open item in D-071); implemented, reviewed and merged to `main` through PR #9 (merge commit `dcfbecd`). Migration `0015_operator_credential_reset`. Merged is not the same as live: nothing has been deployed and no production migration has been applied (see `DEPLOYMENT_AND_RECOVERY_RUNBOOK.md`).
 
 **Decisions.** (1) Giving a colleague dashboard credentials, or resetting anyone's existing credentials, needs a second, distinct, active operator. (2) An operator changing their own password must present the current password **and** a current authenticator code (or a recovery code). (3) A reset is attributable to the requester, the approver and the target. D-043 (two-person Owner recovery), the signed command line and the dashboard password + TOTP model are unchanged.
 
@@ -716,3 +720,18 @@ _Options and consequences._
 **Unchanged.** Metadata holds ids, field names, counts and fixed reasons only (the audit-metadata test enforces the allowed keys and that no email, phone or typed text appears). Stock movements (sales, deliveries, spoilage) stay in the stock event history, not in the audit log.
 
 **Trade-offs.** Failed sign-ins on a known account add rows to that business's log; the existing per-address, per-account and progressive-delay limits bound how fast an attacker can add them. Paging is by offset (simple; fine at pilot volumes).
+
+### D-075 Production-readiness hardening: operator-session retention (a narrow exception under D-013) and start-up warnings (2026-12-17)
+
+**Status.** Approved by the owner on 2026-12-17; implemented on `feature/production-readiness-hardening`, pushed and included in pull request #10 (refreshed from main). Not deployed.
+
+**1. Operator-session retention.** New signed command `operator sessions prune --key <file> --older-than-days N [--apply]`.
+
+- **Policy (owner-approved):** dead sessions are kept **90 days** after they die; the operating schedule is a monthly run with `--older-than-days 90`. The command has **no default**: `--older-than-days` must always be supplied (a whole number from 1 to 3650), so no retention period is assumed in code.
+- **Dry run is the default.** Nothing is deleted without `--apply`. A dry run reports counts only.
+- **What is eligible:** a session that was revoked or expired (including idle-expired and an abandoned pending sign-in) **more than N days ago** (strictly older; a session dead exactly N days is kept). A session that can still be used is never eligible, and the delete statement repeats "already dead" as a second guard.
+- **Audit:** every run (dry run and apply) writes a **signed** operator audit row (`operator.sessions_prune_dry_run` or `operator.sessions_pruned`) with counts only. Output and audit never contain a session id, token hash, operator or address.
+- **Privilege:** unchanged. It uses the owner connection like the other operator commands; **the application role still cannot delete operator sessions** (tested). No migration was added; the alternative (a database function granted to the application and a scheduled worker, migration 0016) was considered and **not** built.
+- **Scope under D-013:** a narrow exception for security-session artifacts. D-013 stays **open**; this authorises no deletion of business records, personal data, stock events, `operator_audit`, `audit_log` or any other table.
+
+**2. Start-up warnings.** In staging and production only, the API logs one WARN line per risky-but-valid setting at start: `OPERATOR_MFA_KEY_UNSET` (dashboard sign-in disabled, answers 503) and `TRUST_PROXY_DISABLED` (every client behind a proxy shares one address for rate limits). They are advice only: they never throw, never change the configuration, never alter authentication or rate limiting, never block startup (even if logging fails), and contain variable names, never values. The worker does not emit them.

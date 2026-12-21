@@ -54,6 +54,7 @@ Invitation: `{id, email, status: UNUSED|USED|EXPIRED|REVOKED, note, issuedBy, cr
 - Token: `ops.` + 256 random bits; only its SHA-256 is stored. Rotated at each stage change.
 - Pending stages (`password_change`, `mfa_enrolment`, `mfa_required`): 5 minutes (`OPERATOR_CHALLENGE_MINUTES`).
 - Active: 15 minutes idle (`OPERATOR_SESSION_IDLE_MINUTES`, each request extends it), 8 hours hard limit (`OPERATOR_SESSION_MAX_HOURS`).
+- Dead sessions are removed only by the signed command `operator sessions prune` (90-day policy, D-075); the application cannot delete them.
 - Every request re-checks the database: session not revoked or expired, operator still `active`. Logout, `revoke-all`,
   a password change, a credential reset and disabling an operator all take effect on the next request.
 

@@ -151,3 +151,19 @@ If the target has lost their **signing key** as well, credentials cannot be rese
 **Rotating `OPERATOR_MFA_KEY`.** 1) set `OPERATOR_MFA_KEY_PREVIOUS` to the current key and `OPERATOR_MFA_KEY` to a new one; restart. 2) Each operator's secret is re-encrypted with the new key the next time they complete a code check. 3) After every operator has signed in once (or been reset), remove `OPERATOR_MFA_KEY_PREVIOUS`. If the key is lost, nobody can sign in to the dashboard until credentials are reset with `set-credentials`; no business data is affected.
 
 **Sessions.** 15 minutes idle, 8 hours at most; an operator can end all their sessions from the dashboard. **Audit.** Dashboard events are in `operator_audit` (unsigned; session-attributed); command-line events are signed (`operator audit-verify`). **Limits.** Rate limiting is in memory: run one API instance only.
+
+## 9. Retention of dead dashboard sessions (D-075)
+
+Dashboard sessions that were revoked or expired are kept for 90 days and can then be removed. This is a narrow exception under D-013 and removes nothing else.
+
+```
+# dry run (the default): counts only, nothing is deleted
+operator sessions prune --key <key file> --older-than-days 90
+# delete exactly those sessions
+operator sessions prune --key <key file> --older-than-days 90 --apply
+```
+
+- `--older-than-days` is **required**; there is no default. 90 is the approved policy.
+- Only sessions dead for **more than** that many days are removed; a session that can still be used is never touched.
+- It prints counts only (eligible, revoked among them, deleted, still live, total) and writes a **signed** audit row with the same counts; it never shows a session id, operator or address.
+- Run it **monthly**: first the dry run, read the counts, then `--apply`. It needs a person with their key (the passphrase is typed), so it is a calendar task, not a scheduled job. It uses the database-owner connection like the other operator commands; the application itself still cannot delete sessions.
