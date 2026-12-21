@@ -106,6 +106,7 @@ describe('POST /auth/register', () => {
         email: t.email,
         phone: null,
         role: 'owner',
+        mustChangePassword: false,
       },
       business: {
         id: t.businessId,

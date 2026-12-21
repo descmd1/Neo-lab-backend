@@ -168,12 +168,24 @@ export class SessionService {
     if (parsed === undefined) return;
     await this.db.withBusiness(parsed.businessId, async (trx) => {
       const token = await trx
-        .selectFrom('refresh_token')
-        .select('session_id')
-        .where('token_hash', '=', parsed.hash)
+        .selectFrom('refresh_token as t')
+        .innerJoin('auth_session as s', 's.id', 't.session_id')
+        .select(['t.session_id', 's.user_id', 's.revoked_at'])
+        .where('t.token_hash', '=', parsed.hash)
         .executeTakeFirst();
       if (token !== undefined) {
         await this.revoke(trx, token.session_id, 'logout', this.clock.now());
+        // recorded once: signing out an already-ended session again changes nothing
+        if (token.revoked_at === null) {
+          await this.audit.record(trx, {
+            businessId: parsed.businessId,
+            actorUserId: token.user_id,
+            targetUserId: token.user_id,
+            action: 'auth.signed_out',
+            outcome: 'success',
+            metadata: {},
+          });
+        }
       }
     });
   }
@@ -197,6 +209,7 @@ export class SessionService {
           'u.role as role',
           'u.display_name as display_name',
           'u.status as status',
+          'u.must_change_password as must_change_password',
           's.id as session_id',
           's.device_id as device_id',
           's.expires_at as expires_at',
@@ -221,6 +234,7 @@ export class SessionService {
         displayName: row.display_name,
         sessionId: row.session_id,
         deviceId: row.device_id,
+        mustChangePassword: row.must_change_password,
       };
     });
   }

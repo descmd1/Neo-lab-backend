@@ -6,7 +6,7 @@ import { startApi, type Api } from '../support/api.js';
 import { insertOperator, newOperator, type TestOperator } from '../support/operators.js';
 
 /**
- * D-073: the prune deletes sessions and writes its signed audit row in ONE transaction. If either step
+ * D-075: the prune deletes sessions and writes its signed audit row in ONE transaction. If either step
  * fails, neither may be kept: a failed audit write must undo the deletion, and a failed deletion must not
  * leave a "pruned" success record behind. The failures are real database failures, raised by temporary
  * triggers created by the test; the production code is exercised unchanged.

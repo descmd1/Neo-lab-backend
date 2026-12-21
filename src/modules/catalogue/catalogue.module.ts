@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { APP_CONFIG, type AppConfig } from '../../platform/config/config.js';
+import { AuthModule } from '../auth/auth.module.js';
 import { InventoryModule } from '../inventory/inventory.module.js';
 import {
   CategoriesController,
@@ -16,7 +17,7 @@ import { DisabledStorage, OBJECT_STORAGE, type ObjectStorage } from './storage/o
  * module (the PWA contract); this module only adds what that contract does not have.
  */
 @Module({
-  imports: [InventoryModule],
+  imports: [InventoryModule, AuthModule],
   controllers: [ProductCatalogueController, SeedCatalogueController, CategoriesController],
   providers: [
     CatalogueService,

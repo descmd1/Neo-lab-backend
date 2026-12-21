@@ -431,7 +431,7 @@ export async function setOperatorCredentials(
 }
 
 // ------------------------------------------------------------------------------------------
-// retention of dead dashboard sessions (D-073, a narrow security-session exception under D-013)
+// retention of dead dashboard sessions (D-075, a narrow security-session exception under D-013)
 // ------------------------------------------------------------------------------------------
 
 export const MAX_PRUNE_DAYS = 3650;
@@ -520,7 +520,7 @@ export async function pruneOperatorSessions(
     };
     await record(ctx, actor, {
       action: input.apply ? 'operator.sessions_pruned' : 'operator.sessions_prune_dry_run',
-      reason: 'Operator session retention (D-073)',
+      reason: 'Operator session retention (D-075)',
       outcome: 'success',
       metadata: {
         olderThanDays,

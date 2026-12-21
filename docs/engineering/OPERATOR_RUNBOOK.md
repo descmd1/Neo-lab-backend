@@ -152,7 +152,7 @@ If the target has lost their **signing key** as well, credentials cannot be rese
 
 **Sessions.** 15 minutes idle, 8 hours at most; an operator can end all their sessions from the dashboard. **Audit.** Dashboard events are in `operator_audit` (unsigned; session-attributed); command-line events are signed (`operator audit-verify`). **Limits.** Rate limiting is in memory: run one API instance only.
 
-## 9. Retention of dead dashboard sessions (D-073)
+## 9. Retention of dead dashboard sessions (D-075)
 
 Dashboard sessions that were revoked or expired are kept for 90 days and can then be removed. This is a narrow exception under D-013 and removes nothing else.
 

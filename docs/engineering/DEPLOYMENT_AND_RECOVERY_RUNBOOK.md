@@ -116,7 +116,7 @@ Before a production migration, and at least quarterly:
 
 ## 9. Routine maintenance
 
-- **Monthly:** operator session retention, `operator sessions prune --key <file> --older-than-days 90` (dry run first, then `--apply`), see `OPERATOR_RUNBOOK.md` section 9 and D-073.
+- **Monthly:** operator session retention, `operator sessions prune --key <file> --older-than-days 90` (dry run first, then `--apply`), see `OPERATOR_RUNBOOK.md` section 9 and D-075.
 
 ## 10. Not covered here (open items, see the delivery report)
 

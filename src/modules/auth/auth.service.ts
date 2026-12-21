@@ -62,10 +62,16 @@ export class AuthService {
       return this.fail('unknown_identifier', subjectKey, ip);
     }
     if (!(await this.passwords.verify(dto.password, user.password_hash))) {
+      // the account is known, so the attempt is recorded in its business's audit log (no identifier
+      // or password is stored; an unknown identifier has no business to record it in)
+      await this.recordFailedSignIn(user.business_id, user.id, 'bad_password');
       return this.fail('bad_password', subjectKey, ip);
     }
     // the password is proven correct here, so telling the person why they cannot sign in is safe
-    if (user.status !== 'active') throw new ApiException('account_deactivated');
+    if (user.status !== 'active') {
+      await this.recordFailedSignIn(user.business_id, user.id, 'deactivated');
+      throw new ApiException('account_deactivated');
+    }
 
     const upgradedHash = this.passwords.needsRehash(user.password_hash)
       ? await this.passwords.hash(dto.password)
@@ -78,12 +84,21 @@ export class AuthService {
           .where('id', '=', user.id)
           .execute();
       }
-      return this.sessions.start(trx, {
+      const session = await this.sessions.start(trx, {
         businessId: user.business_id,
         userId: user.id,
         deviceId: dto.deviceId,
         deviceLabel: dto.deviceLabel,
       });
+      await this.audit.record(trx, {
+        businessId: user.business_id,
+        actorUserId: user.id,
+        targetUserId: user.id,
+        action: 'auth.signed_in',
+        outcome: 'success',
+        metadata: { via: identifier.includes('@') ? 'email' : 'phone' },
+      });
+      return session;
     });
     this.rate.clearSignInFailures('login', subjectKey, ip);
     return toSessionResponse(issued, {
@@ -126,7 +141,7 @@ export class AuthService {
     await this.db.withBusiness(auth.businessId, async (trx) => {
       await trx
         .updateTable('app_user')
-        .set({ password_hash: hash })
+        .set({ password_hash: hash, must_change_password: false })
         .where('id', '=', auth.userId)
         .execute();
       await this.sessions.revokeUserSessions(trx, auth.userId, 'password_changed', auth.sessionId);
@@ -173,7 +188,10 @@ export class AuthService {
 
       await trx
         .updateTable('app_user')
-        .set({ password_hash: await this.passwords.hash(dto.newPassword) })
+        .set({
+          password_hash: await this.passwords.hash(dto.newPassword),
+          must_change_password: false,
+        })
         .where('id', '=', user.id)
         .execute();
       // this code and any other still-open code for the person are spent
@@ -193,6 +211,26 @@ export class AuthService {
         outcome: 'success',
       });
     });
+  }
+
+  /** Never throws: a failed audit write must not change what the person is told. */
+  private async recordFailedSignIn(
+    businessId: string,
+    userId: string,
+    reason: 'bad_password' | 'deactivated',
+  ): Promise<void> {
+    try {
+      await this.audit.recordStandalone({
+        businessId,
+        actorUserId: null,
+        targetUserId: userId,
+        action: 'auth.sign_in_failed',
+        outcome: 'denied',
+        metadata: { reason },
+      });
+    } catch {
+      this.logger.warn('Could not record a failed sign-in in the audit log');
+    }
   }
 
   private fail(reason: FailureReason, subjectKey: string, ip: string): never {

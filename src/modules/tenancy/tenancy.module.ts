@@ -1,3 +1,5 @@
+import { AuditLogController } from './audit-log.controller.js';
+import { AuditLogService } from './audit-log.service.js';
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module.js';
 import { InviteService } from './invite.service.js';
@@ -15,8 +17,15 @@ import {
 /** Businesses and the people in them: sign-up, staff invites, staff management, `/me`. */
 @Module({
   imports: [AuthModule],
-  controllers: [OnboardingController, MeController, InviteController, StaffController],
+  controllers: [
+    OnboardingController,
+    MeController,
+    InviteController,
+    StaffController,
+    AuditLogController,
+  ],
   providers: [
+    AuditLogService,
     OnboardingService,
     InviteService,
     StaffService,

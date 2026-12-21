@@ -67,6 +67,15 @@ export interface AuditDeniedRule {
  */
 export const AuditDenied = (rule: AuditDeniedRule) => SetMetadata(AUDIT_DENIED_METADATA, rule);
 
+export const PASSWORD_CHANGE_OPEN_METADATA = 'afro:password-change-open';
+
+/**
+ * D-073: a person signed in with a temporary password (an account an owner or admin created for
+ * them) may call ONLY routes marked with this until they choose their own password. Every other
+ * authenticated route answers 403 `password_change_required`.
+ */
+export const OpenDuringPasswordChange = () => SetMetadata(PASSWORD_CHANGE_OPEN_METADATA, true);
+
 /**
  * The authenticated caller. The business id here is the only tenant identifier any handler may
  * use: it comes from the verified token and the database, never from the URL, body or a header.

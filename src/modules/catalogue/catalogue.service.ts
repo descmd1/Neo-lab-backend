@@ -5,6 +5,7 @@ import { APP_CONFIG, type AppConfig } from '../../platform/config/config.js';
 import { Database, type Tx } from '../../platform/database/database.js';
 import { ApiException } from '../../platform/http/errors.js';
 import type { AuthContext } from '../auth/auth-context.js';
+import { AuditService } from '../auth/audit.service.js';
 import type { CatalogueTemplate } from '../inventory/domain/contract.js';
 import { catalogueTemplates } from '../inventory/domain/templates.js';
 import { InventoryService } from '../inventory/inventory.service.js';
@@ -116,6 +117,7 @@ export class CatalogueService {
   constructor(
     private readonly db: Database,
     private readonly inventory: InventoryService,
+    private readonly audit: AuditService,
     @Inject(OBJECT_STORAGE) private readonly storage: ObjectStorage,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
@@ -547,6 +549,16 @@ export class CatalogueService {
           id,
           status: 'created',
           unitIds: units.map((u) => u.id),
+        });
+      }
+      const created = results.filter((r) => r.status === 'created').length;
+      if (created > 0) {
+        await this.audit.record(trx, {
+          businessId: auth.businessId,
+          actorUserId: auth.userId,
+          action: 'catalogue.bulk_added',
+          outcome: 'success',
+          metadata: { created, skipped: results.length - created },
         });
       }
       return results;

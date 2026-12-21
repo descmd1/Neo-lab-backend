@@ -48,6 +48,118 @@
         ],
         "type": "object"
       },
+      "AuditEntryDto": {
+        "properties": {
+          "action": {
+            "description": "What happened, e.g. auth.signed_in, staff.created, product.updated.",
+            "type": "string"
+          },
+          "actor": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AuditPersonDto"
+              }
+            ],
+            "description": "Who did it (null for an unknown or signed-out caller).",
+            "nullable": true,
+            "type": "object"
+          },
+          "at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "details": {
+            "additionalProperties": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            },
+            "description": "Safe details (ids, field names, counts, reasons); never personal data or secrets.",
+            "type": "object"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "success",
+              "denied"
+            ],
+            "type": "string"
+          },
+          "target": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AuditPersonDto"
+              }
+            ],
+            "description": "The person it was done to, if any.",
+            "nullable": true,
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "action",
+          "outcome",
+          "actor",
+          "target",
+          "details"
+        ],
+        "type": "object"
+      },
+      "AuditPageDto": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/AuditEntryDto"
+            },
+            "type": "array"
+          },
+          "page": {
+            "type": "number"
+          },
+          "pageSize": {
+            "type": "number"
+          },
+          "total": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "entries",
+          "page",
+          "pageSize",
+          "total"
+        ],
+        "type": "object"
+      },
+      "AuditPersonDto": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
       "BusinessDto": {
         "properties": {
           "currency": {
@@ -144,6 +256,47 @@
         },
         "required": [
           "email"
+        ],
+        "type": "object"
+      },
+      "CreateStaffDto": {
+        "properties": {
+          "displayName": {
+            "example": "Amaka Obi",
+            "maxLength": 200,
+            "type": "string"
+          },
+          "email": {
+            "description": "Provide an email address, a phone number, or both.",
+            "example": "amaka@example.com",
+            "maxLength": 254,
+            "type": "string"
+          },
+          "phone": {
+            "description": "E.164 format",
+            "example": "+2348012345678",
+            "type": "string"
+          },
+          "role": {
+            "description": "Only the owner can add a manager (admin).",
+            "enum": [
+              "manager",
+              "attendant"
+            ],
+            "type": "string"
+          },
+          "temporaryPassword": {
+            "description": "Temporary password the owner or admin gives the person (same rules as any password). The person must replace it at first sign-in.",
+            "format": "password",
+            "maxLength": 128,
+            "minLength": 10,
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "displayName",
+          "temporaryPassword"
         ],
         "type": "object"
       },
@@ -244,6 +397,7 @@
               "unauthenticated",
               "invalid_credentials",
               "forbidden",
+              "password_change_required",
               "user_mismatch",
               "wrong_business",
               "account_deactivated",
@@ -467,6 +621,10 @@
             "format": "uuid",
             "type": "string"
           },
+          "mustChangePassword": {
+            "description": "D-073: true when the account was created by an owner or admin with a temporary password. Until the person changes it, every route except GET /me and POST /auth/change-password answers 403 password_change_required.",
+            "type": "boolean"
+          },
           "phone": {
             "nullable": true,
             "type": "string"
@@ -485,7 +643,8 @@
           "displayName",
           "email",
           "phone",
-          "role"
+          "role",
+          "mustChangePassword"
         ],
         "type": "object"
       },
@@ -907,7 +1066,8 @@
             "type": "string"
           },
           "registrationCode": {
-            "description": "Registration code issued by the platform operator. Business sign-up is invite-only during the pilot.",
+            "description": "Optional (D-073: sign-up is open). A registration code issued by a platform operator is still accepted, checked and spent when given, so codes already handed out keep working.",
+            "maxLength": 100,
             "type": "string"
           },
           "timezone": {
@@ -917,7 +1077,6 @@
           }
         },
         "required": [
-          "registrationCode",
           "businessName",
           "currency",
           "timezone",
@@ -1167,6 +1326,10 @@
       },
       "StaffMemberDto": {
         "properties": {
+          "awaitingFirstSignIn": {
+            "description": "Created by an owner or admin and has not chosen their own sign-in yet (D-073).",
+            "type": "boolean"
+          },
           "createdAt": {
             "format": "date-time",
             "type": "string"
@@ -1215,7 +1378,8 @@
           "role",
           "status",
           "createdAt",
-          "deactivatedAt"
+          "deactivatedAt",
+          "awaitingFirstSignIn"
         ],
         "type": "object"
       },
@@ -1381,6 +1545,102 @@
         "summary": "Mark an alert read or dismissed (for the caller only)",
         "tags": [
           "reports"
+        ]
+      }
+    },
+    "/audit": {
+      "get": {
+        "description": "Who did what and when: sign-ins (and failed attempts on known accounts), sign-outs, password changes, staff and role changes, product, unit, supplier and purchase-order changes, count reviews, expired-stock approvals, sync decisions and exports, including refused attempts. Details hold ids, field names, counts and reasons only. Filter with `category`.",
+        "operationId": "AuditLogController_list",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "minimum": 1,
+              "type": "number"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "number"
+            }
+          },
+          {
+            "description": "access: sign-ins, sign-outs, passwords and sessions; staff: people, roles, invites and the business itself; catalogue: products, units, suppliers, purchase orders; stock: counts, expired-stock approvals and sync decisions; other: alerts, notifications and exports.",
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "enum": [
+                "access",
+                "staff",
+                "catalogue",
+                "stock",
+                "other"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditPageDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not signed in, or the credentials are wrong.\n\nMissing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not allowed.\n\nSigned in, but the role does not allow this."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "The business's audit log, newest first (owner and admin)",
+        "tags": [
+          "audit"
         ]
       }
     },
@@ -4658,6 +4918,92 @@
           }
         ],
         "summary": "List the people in this business",
+        "tags": [
+          "staff"
+        ]
+      },
+      "post": {
+        "description": "Creates the account straight away with a temporary password the owner or manager chooses and hands over. The person signs in with their email or phone and that password, and must choose their own password before anything else works (403 password_change_required). Owner and manager add attendants; only the owner adds managers (403 otherwise, audited). An email or phone already in use answers 409.",
+        "operationId": "StaffController_create",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateStaffDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaffMemberDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not allowed.\n\nSigned in, but the role does not allow this."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Conflicts with existing data."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Too many attempts. Wait and try again."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Add a person to the business directly (D-073)",
         "tags": [
           "staff"
         ]

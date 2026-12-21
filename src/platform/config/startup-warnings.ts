@@ -3,7 +3,7 @@ import type { AppConfig } from './env.schema.js';
 
 /**
  * Start-up warnings for settings that are valid but dangerous to leave as they are in a real deployment
- * (D-073). They are ADVICE ONLY: nothing here throws, changes the configuration, alters authentication or
+ * (D-075). They are ADVICE ONLY: nothing here throws, changes the configuration, alters authentication or
  * rate limiting, or stops the application from starting. They apply to staging and production only, and a
  * message names a variable, never a value.
  */

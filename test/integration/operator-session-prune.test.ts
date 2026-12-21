@@ -12,7 +12,7 @@ import { insertOperator, newOperator, type TestOperator } from '../support/opera
 import { BASE, firstSignIn, opHeaders, provisionWebOperator } from '../support/operator-web.js';
 
 /**
- * D-073: `operator sessions prune`. A signed command that removes dashboard sessions dead for longer than a
+ * D-075: `operator sessions prune`. A signed command that removes dashboard sessions dead for longer than a
  * retention period the person supplies. Dry run unless apply; live sessions are never touched; counts only.
  */
 let api: Api;

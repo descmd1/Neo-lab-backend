@@ -56,7 +56,7 @@ import {
  *   operator registration-invite create --key <file> --note N --reason R --email E [--days D]
  *   operator registration-invite revoke --key <file> --id ID --reason R
  *   operator registration-invite list --key <file>
- *   operator sessions prune --key <file> --older-than-days N [--apply]   (D-073; dry run unless --apply)
+ *   operator sessions prune --key <file> --older-than-days N [--apply]   (D-075; dry run unless --apply)
  *   operator audit-verify
  *
  * Your key file is protected by a passphrase that is asked for on the terminal (never taken from an

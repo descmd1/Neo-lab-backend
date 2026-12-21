@@ -45,6 +45,7 @@ describe('OpenAPI document and generated client', () => {
     expect(Object.keys(doc.paths).sort()).toEqual([
       '/alerts',
       '/alerts/{id}',
+      '/audit',
       '/auth/accept-invite',
       '/auth/change-password',
       '/auth/login',
@@ -142,6 +143,7 @@ describe('OpenAPI document and generated client', () => {
       'DELETE /push/subscriptions/{id}',
       'DELETE /staff/invites/{id}',
       'GET /alerts',
+      'GET /audit',
       'GET /catalogue',
       'GET /catalogue/templates',
       'GET /categories',
@@ -180,6 +182,7 @@ describe('OpenAPI document and generated client', () => {
       'POST /products/from-catalogue',
       'POST /products/{id}/restore',
       'POST /push/subscriptions',
+      'POST /staff',
       'POST /staff/invites',
       'POST /staff/{id}/reset-code',
       'POST /stock/counts',

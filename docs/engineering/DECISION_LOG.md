@@ -128,7 +128,7 @@ What is **not** decided and therefore not built: whether/when a business's event
 What can be built without that policy (BE-21): TLS, encryption at rest configuration, daily backups with a tested restore, and **data export** (completeness-tested). Staff removal in P0 = deactivate the user (cannot log in, tokens revoked), keeping the row so history remains attributable; this is reversible and destroys nothing.
 Options to choose from later: (a) disable-only, no erasure; (b) anonymize personal fields, keep events; (c) full purge after a grace period you set; combined with a backup-retention period you set. Needed before: any `DELETE /account` or erasure feature. Impact if deferred: BE-21 ships without erasure; this must be resolved before pilot with real shops' personal data if counsel says erasure on request is required.
 
-**Narrow exception (D-073, 2026-12-17): operator dashboard sessions only.** The signed `operator sessions prune` command may delete dead Platform Operator sessions older than a retention period the person running it supplies (90 days is the approved operating policy). This does **not** resolve D-013 and authorises no deletion of business records, user information, stock events or any audit record.
+**Narrow exception (D-075, 2026-12-17): operator dashboard sessions only.** The signed `operator sessions prune` command may delete dead Platform Operator sessions older than a retention period the person running it supplies (90 days is the approved operating policy). This does **not** resolve D-013 and authorises no deletion of business records, user information, stock events or any audit record.
 
 ### D-014 Business timezone — Proposed
 
@@ -332,7 +332,7 @@ Node **24.7 or later** (`engines`, README; `.nvmrc` 24; the Dockerfile uses `nod
 
 ## Decisions still requiring your approval
 
-1. **D-013** data erasure and retention: **Open.** Nothing built for business records, personal data, stock events or any audit log: no deletion, no purge job, no retention rule. **Must remain open and unimplemented** (your instruction). **One narrow exception, D-073 (2026-12-17):** the signed `operator sessions prune` command may delete dead Platform Operator dashboard sessions older than the supplied retention period (90-day policy); it touches no other table and does not resolve D-013.
+1. **D-013** data erasure and retention: **Open.** Nothing built for business records, personal data, stock events or any audit log: no deletion, no purge job, no retention rule. **Must remain open and unimplemented** (your instruction). **One narrow exception, D-075 (2026-12-17):** the signed `operator sessions prune` command may delete dead Platform Operator dashboard sessions older than the supplied retention period (90-day policy); it touches no other table and does not resolve D-013.
 2. **D-018** hosting, secrets store, backups and deploy: **Open.** Nothing built. Needed for the TRUST_PROXY setting, external audit shipping and where the database-owner credential lives. **Must remain open and unimplemented** (your instruction).
 
 Everything else in Prompt 3 is approved as of 2026-12-06 (see the table at the top of this section).
@@ -701,9 +701,29 @@ _Options and consequences._
 
 **Trade-offs.** If the target also lost their signing key, credentials cannot be reset (disable and add a new operator by the two-person procedure). With only two operators, the target may be the approver of a reset someone else requested (they are distinct from the requester). A party with the database-owner credential can still write credentials directly (the shared credential is not identity, D-045); such a write carries no valid signed request and is not in the audit.
 
-### D-073 Production-readiness hardening: operator-session retention (a narrow exception under D-013) and start-up warnings (2026-12-17)
+### D-073 Open business sign-up; owners and admins create staff accounts directly (2026-12-20)
 
-**Status.** Approved by the owner on 2026-12-17; implemented on `feature/production-readiness-hardening`, not yet pushed or merged.
+**Status.** Decided by the owner on 2026-12-20 ("the current sign-up is too stressful for the end user"). Amends D-039 and D-042 (invite-only registration) and adds a second way to add staff next to D-011's invite codes. Migration `0016_staff_direct_accounts`.
+
+**Decisions.** (1) **Open sign-up:** `POST /auth/register` no longer needs a registration code. A code that is given is still checked against the email and spent, so codes already issued by a platform operator keep working. (2) **Direct staff accounts:** `POST /staff` lets the owner create a manager, and the owner or a manager create an attendant, with a temporary password chosen by the creator (same authority as `authorizeInvite`; refusals audited as before). (3) **First sign-in:** such an account has `must_change_password`; until the person changes it, every business route except `GET /me` and `POST /auth/change-password` answers **403 `password_change_required`** (enforced in `AccessGuard`, not only on screen). Changing the password, or a reset code, clears it. (4) On screen, manager is called "Admin" and attendant "Staff"; the API role names are unchanged.
+
+**What is unchanged.** Permissions (D-012), the single Owner per business, staff invite codes, registration-code and operator machinery (D-070 to D-072: still usable, no longer required), rate limits on sign-up.
+
+**Trade-offs.** Anyone can create a business (abuse is limited by the per-address sign-up rate limit only; email verification needs an email provider, D-018/D-013 still open). The "email already exists" answer is now visible to anyone (it was previously shown only to holders of a valid code). A temporary password is chosen and seen by the owner or admin, so it must be replaced at first sign-in (enforced).
+
+### D-074 Audit log for owners and admins; sign-ins and catalogue changes recorded (2026-12-20)
+
+**Status.** Decided by the owner on 2026-12-20 ("instead of sync status it should be an audit log, and audits should be logged accurately").
+
+**Decisions.** (1) `GET /audit` (permission `report.view`: owner and manager/admin) returns the business's `audit_log`, newest first, paged (`page`, `pageSize` ≤ 100), optionally filtered by `category` (access, staff, catalogue, stock, other), with the actor's and target's names. (2) Newly recorded, each in the same transaction as the change, exactly once: `auth.signed_in` (`via`: email/phone), `auth.sign_in_failed` (`reason`: bad_password/deactivated; only for an existing account, since an unknown identifier has no business), `auth.signed_out` (once per session), `product.created/updated/deleted` (`productId`; `fields` = names of the changed fields, never values), `product.units_replaced` (`unitCount`), `catalogue.bulk_added` (`created`, `skipped`), `supplier.saved` (`supplierId`), `purchase_order.saved` (`purchaseOrderId`, `status`). A change repeated with the same Idempotency-Key records nothing more.
+
+**Unchanged.** Metadata holds ids, field names, counts and fixed reasons only (the audit-metadata test enforces the allowed keys and that no email, phone or typed text appears). Stock movements (sales, deliveries, spoilage) stay in the stock event history, not in the audit log.
+
+**Trade-offs.** Failed sign-ins on a known account add rows to that business's log; the existing per-address, per-account and progressive-delay limits bound how fast an attacker can add them. Paging is by offset (simple; fine at pilot volumes).
+
+### D-075 Production-readiness hardening: operator-session retention (a narrow exception under D-013) and start-up warnings (2026-12-17)
+
+**Status.** Approved by the owner on 2026-12-17; implemented on `feature/production-readiness-hardening`, pushed and included in pull request #10 (refreshed from main). Not deployed.
 
 **1. Operator-session retention.** New signed command `operator sessions prune --key <file> --older-than-days N [--apply]`.
 

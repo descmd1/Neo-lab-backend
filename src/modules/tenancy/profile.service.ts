@@ -13,7 +13,7 @@ export class ProfileService {
     const row = await this.db.withBusiness(auth.businessId, async (trx) => {
       const user = await trx
         .selectFrom('app_user')
-        .select(['id', 'display_name', 'email', 'phone', 'role'])
+        .select(['id', 'display_name', 'email', 'phone', 'role', 'must_change_password'])
         .where('id', '=', auth.userId)
         .executeTakeFirst();
       const business = await trx
@@ -31,6 +31,7 @@ export class ProfileService {
         email: row.user.email,
         phone: row.user.phone,
         role: row.user.role,
+        mustChangePassword: row.user.must_change_password,
       },
       business: row.business,
       permissions: permissionsFor(row.user.role),

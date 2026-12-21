@@ -56,6 +56,8 @@ export interface AppUserTable {
   deactivated_at: Date | string | null;
   created_at: CreatedAt;
   updated_at: Timestamp;
+  /** D-073: created by an owner/admin with a temporary password; must choose their own first */
+  must_change_password: Generated<boolean>;
 }
 
 export interface DeviceTable {
