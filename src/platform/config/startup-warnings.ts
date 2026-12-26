@@ -17,7 +17,7 @@ export interface StartupWarning {
 /** Pure: reads the configuration and returns what to warn about (nothing outside staging and production). */
 export function startupWarnings(
   config: Pick<AppConfig, 'isProductionLike'> & {
-    trustProxy: boolean;
+    trustProxy: boolean | number;
     auth: { operator: { mfaKey: unknown } };
   },
 ): StartupWarning[] {
