@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { Inject, Injectable } from '@nestjs/common';
 import { sql, type RawBuilder } from 'kysely';
 import { CLOCK, type Clock } from '../../platform/clock.js';
+import { claimIdempotencyKey } from '../../platform/database/idempotency.js';
 import { Database, type Tx } from '../../platform/database/database.js';
 import { ApiException, isPgError } from '../../platform/http/errors.js';
 import type { AuthContext } from '../auth/auth-context.js';
@@ -67,6 +68,13 @@ import {
   type SupplierInput,
   type UnitInput,
 } from './schemas.js';
+import {
+  duplicateNameError,
+  duplicateNameMessage,
+  lockProductNames,
+  productNameHolder,
+} from './product-names.js';
+import { saleTotalMatches } from './domain/sale-total.js';
 
 const PWA_EVENT_TYPES: readonly StockEventType[] = [
   'stock_in',
@@ -927,6 +935,16 @@ export class InventoryService {
                 'An event with this id was already recorded with different content. The original was kept; this one was not stored.',
             });
           }
+          continue;
+        }
+        // D-005: a sale's total is its unit price (as charged, so discounts stay) times its quantity.
+        // Checked only for new events: a stored sale sent again is still a duplicate, not a refusal.
+        if (e.type === 'sale' && !saleTotalMatches(e.payload)) {
+          res.rejected.push({
+            id: e.id,
+            code: 'bad_payload',
+            message: 'The sale total does not match the unit price times the quantity.',
+          });
           continue;
         }
         const problem = this.validateEvent(auth, e, products, storedSales, refs, {
@@ -1902,35 +1920,29 @@ export class InventoryService {
   // -------------------------------------------------------------------------------------------
 
   /**
-   * Runs a catalogue/supplier/PO change once per Idempotency-Key. The receipt is inserted first in
-   * the same transaction, so a concurrent retry with the same key waits and then does nothing.
-   */
-  /**
-   * Runs a change once per Idempotency-Key. When `fn` returns an audit note, it is written to the
-   * audit log in the same transaction (so a record exists exactly when the change does, and a repeat
-   * of the same key records nothing).
+   * Runs a change once per Idempotency-Key. The receipt is claimed first in the same transaction, so
+   * a concurrent retry waits and then does nothing; a key reused for something else is a 409. When
+   * `fn` returns an audit note, it is written in the same transaction (so a record exists exactly
+   * when the change does, and a repeat of the same key records nothing).
    */
   async mutate(
     auth: AuthContext,
     key: string | undefined,
     kind: string,
+    content: unknown,
     fn: (trx: Tx) => Promise<AuditNote | null>,
   ): Promise<void> {
     await this.db.withBusiness(auth.businessId, async (trx) => {
       if (key !== undefined && key !== '') {
         if (key.length > 100) throw new ApiException('bad_request', 'Idempotency-Key is too long.');
-        const inserted = await trx
-          .insertInto('mutation_receipt')
-          .values({
-            business_id: auth.businessId,
-            idempotency_key: key,
-            kind,
-            user_id: auth.userId,
-          })
-          .onConflict((oc) => oc.columns(['business_id', 'idempotency_key']).doNothing())
-          .returning('idempotency_key')
-          .executeTakeFirst();
-        if (inserted === undefined) return; // already applied
+        const first = await claimIdempotencyKey(trx, {
+          businessId: auth.businessId,
+          userId: auth.userId,
+          key,
+          kind,
+          content,
+        });
+        if (!first) return; // already applied
       }
       const note = await fn(trx);
       if (note) {
@@ -2060,7 +2072,17 @@ export class InventoryService {
     key: string | undefined,
     input: ProductCreateInput & { id: string },
   ): Promise<void> {
-    await this.mutate(auth, key, 'product.create', async (trx) => {
+    await this.mutate(auth, key, 'product.create', input, async (trx) => {
+      await lockProductNames(trx, auth.businessId);
+      const existing = await trx
+        .selectFrom('product')
+        .select('id')
+        .where('id', '=', input.id)
+        .executeTakeFirst();
+      if (existing === undefined) {
+        const holder = await productNameHolder(trx, input.name);
+        if (holder !== undefined) throw duplicateNameError(holder);
+      }
       const created = await this.insertProduct(trx, auth.businessId, input);
       return created ? { action: 'product.created', metadata: { productId: input.id } } : null;
     });
@@ -2076,10 +2098,7 @@ export class InventoryService {
    */
   async createProducts(auth: AuthContext, input: ProductBulkInput): Promise<BulkCreateResult> {
     return this.db.withBusiness(auth.businessId, async (trx) => {
-      // two bulk adds for one business run one after the other, so both cannot pass the name check
-      await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`products.bulk:${auth.businessId}`}, 0))`.execute(
-        trx,
-      );
+      await lockProductNames(trx, auth.businessId);
       const result: BulkCreateResult = { created: [], rejected: [] };
       for (const product of input.products) {
         const clash = await this.productClash(trx, product);
@@ -2106,7 +2125,7 @@ export class InventoryService {
   private async productClash(
     trx: Tx,
     product: ProductBulkInput['products'][number],
-  ): Promise<{ code: BulkRejectCode; message: string } | undefined> {
+  ): Promise<{ code: BulkRejectCode; message: string; existingProductId?: string } | undefined> {
     const taken = async (condition: RawBuilder<boolean>): Promise<boolean> =>
       (await trx
         .selectFrom('product')
@@ -2115,10 +2134,12 @@ export class InventoryService {
         .limit(1)
         .executeTakeFirst()) !== undefined;
     if (await taken(sql<boolean>`id = ${product.id}`)) return undefined;
-    if (await taken(sql<boolean>`lower(name) = lower(${product.name}) AND archived_at IS NULL`))
+    const holder = await productNameHolder(trx, product.name);
+    if (holder !== undefined)
       return {
         code: 'duplicate_name',
-        message: `A product called "${product.name}" already exists.`,
+        message: duplicateNameMessage(product.name),
+        existingProductId: holder,
       };
     // SKU and barcode are unique including archived products
     if (product.sku && (await taken(sql<boolean>`sku = ${product.sku}`)))
@@ -2176,10 +2197,26 @@ export class InventoryService {
     productId: string,
     patch: ProductPatchInput,
   ): Promise<void> {
-    await this.mutate(auth, key, 'product.update', async (trx) => {
+    await this.mutate(auth, key, 'product.update', { productId, patch }, async (trx) => {
       await this.requireProduct(trx, productId);
       const set: Record<string, unknown> = {};
-      if (patch.name !== undefined) set.name = patch.name;
+      if (patch.name !== undefined) {
+        await lockProductNames(trx, auth.businessId);
+        const current = await trx
+          .selectFrom('product')
+          .select(['name', 'archived_at'])
+          .where('id', '=', productId)
+          .executeTakeFirstOrThrow();
+        // a new name must be free; keeping the name (or only its letter case) is always allowed
+        if (
+          current.archived_at === null &&
+          patch.name.toLowerCase() !== current.name.toLowerCase()
+        ) {
+          const holder = await productNameHolder(trx, patch.name, productId);
+          if (holder !== undefined) throw duplicateNameError(holder);
+        }
+        set.name = patch.name;
+      }
       if (patch.category !== undefined)
         set.category_id = await this.categoryId(trx, auth.businessId, patch.category);
       if (patch.sku !== undefined)
@@ -2203,7 +2240,7 @@ export class InventoryService {
     key: string | undefined,
     productId: string,
   ): Promise<void> {
-    await this.mutate(auth, key, 'product.delete', async (trx) => {
+    await this.mutate(auth, key, 'product.delete', { productId }, async (trx) => {
       await this.requireProduct(trx, productId);
       await trx
         .updateTable('product')
@@ -2220,7 +2257,7 @@ export class InventoryService {
     productId: string,
     units: UnitInput[],
   ): Promise<void> {
-    await this.mutate(auth, key, 'units.replace', async (trx) => {
+    await this.mutate(auth, key, 'units.replace', { productId, units }, async (trx) => {
       await this.requireProduct(trx, productId);
       await this.replaceUnits(trx, auth.businessId, productId, units);
       // touch the product so its updatedAt reflects the change
@@ -2241,7 +2278,7 @@ export class InventoryService {
     key: string | undefined,
     s: SupplierInput,
   ): Promise<void> {
-    await this.mutate(auth, key, 'supplier.upsert', async (trx) => {
+    await this.mutate(auth, key, 'supplier.upsert', { s }, async (trx) => {
       const values = {
         name: s.name,
         phone: s.phone === '' ? null : (s.phone ?? null),
@@ -2264,7 +2301,7 @@ export class InventoryService {
     key: string | undefined,
     po: PurchaseOrderInput,
   ): Promise<void> {
-    await this.mutate(auth, key, 'po.upsert', async (trx) => {
+    await this.mutate(auth, key, 'po.upsert', { po }, async (trx) => {
       const values = {
         supplier_id: po.supplierId,
         status: po.status,

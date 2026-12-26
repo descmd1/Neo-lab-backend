@@ -1,5 +1,6 @@
 import { NestFactory } from '@nestjs/core';
-import { AlertsScheduler } from './alerts-scheduler.js';
+import { AlertsScheduler, RETENTION_INTERVAL_MS } from './alerts-scheduler.js';
+import { DeviceRecordRetention } from './modules/tenancy/device-record-retention.js';
 import { WorkerModule } from './app.module.js';
 import { AlertsJob } from './modules/alerts/alerts.job.js';
 import { systemClock } from './platform/clock.js';
@@ -31,9 +32,16 @@ async function main(): Promise<void> {
     logger,
   );
   scheduler.start();
+  const retention = new AlertsScheduler(
+    app.get(DeviceRecordRetention),
+    RETENTION_INTERVAL_MS,
+    logger,
+    'device_retention',
+  );
+  retention.start();
   logger.info({ config: describeConfig(config) }, 'alerts worker started');
   const shutdown = (): void => {
-    void scheduler.stop().then(() => app.close());
+    void Promise.all([scheduler.stop(), retention.stop()]).then(() => app.close());
   };
   process.once('SIGTERM', shutdown);
   process.once('SIGINT', shutdown);

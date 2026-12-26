@@ -185,7 +185,9 @@ export class ProductsController {
       'again changes nothing and lists them in `created`.',
   })
   @ApiBody(OBJECT_BODY)
-  @ApiOkResponse({ description: '{ created: id[], rejected: { id, code, message }[] }' })
+  @ApiOkResponse({
+    description: '{ created: id[], rejected: { id, code, message, existingProductId? }[] }',
+  })
   @ApiErrors(400, 409, 422)
   createMany(@CurrentAuth() auth: AuthContext, @Body() body: unknown): Promise<BulkCreateResult> {
     return this.inventory.createProducts(auth, parseOrThrow(productBulkSchema, body));
@@ -214,7 +216,7 @@ export class ProductsController {
   @IDEMPOTENCY
   @ApiOperation({ summary: 'Delete (archive) a product; its history is kept' })
   @ApiNoContentResponse({ description: 'Archived.' })
-  @ApiErrors(400, 404)
+  @ApiErrors(400, 404, 409)
   async remove(
     @CurrentAuth() auth: AuthContext,
     @Headers('idempotency-key') key: string | undefined,

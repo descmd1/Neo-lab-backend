@@ -365,6 +365,11 @@
       },
       "ErrorDetailDto": {
         "properties": {
+          "existingProductId": {
+            "description": "Only with rule `duplicate_name`: the product that already has the name.",
+            "format": "uuid",
+            "type": "string"
+          },
           "field": {
             "description": "Dotted path of the invalid field.",
             "example": "items.0.quantity",
@@ -1644,6 +1649,168 @@
         ]
       }
     },
+    "/audit/device-records": {
+      "post": {
+        "description": "Body DeviceAuditRecord. The signed-in user must be `byUserId` and `businessId` their business; only an owner or manager may record someone else's changes (`ofUserId`). At most 200 items and 128 KiB; `kind` is a known change type, `id` a UUID, `productName` at most 80 characters and dropped when the server knows the product. The audit log keeps a summary; the items are kept 90 days. Once per record id: the same id with other content is 409 `idempotency_conflict`. Limited per user and per device per 24 hours (429).",
+        "operationId": "AuditLogController_record",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not allowed."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Conflicts with existing data."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Error."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Too many attempts. Wait and try again."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Record a phone's unsent changes that were thrown away",
+        "tags": [
+          "audit"
+        ]
+      }
+    },
+    "/audit/device-records/{recordId}": {
+      "get": {
+        "description": "Available for 90 days after the record was received, then 404. Every successful read and every refused one is written to the audit log.",
+        "operationId": "AuditLogController_discardDetails",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "recordId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "{ recordId, receivedAt, expiresAt, actor, affected, deviceId, counts, items: { kind, id, productId?, currentName?, productName?, quantity?, unitId?, unitName?, occurredAt? }[] }"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not signed in, or the credentials are wrong.\n\nMissing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not allowed.\n\nSigned in, but the role does not allow this."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not found (also returned for records that belong to another business)."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "The items of one record of discarded changes (owner and manager)",
+        "tags": [
+          "audit"
+        ]
+      }
+    },
     "/auth/accept-invite": {
       "post": {
         "description": "Creates the account with the role the invite was issued for (the request cannot choose a role) and signs the person in. A code works once.",
@@ -1961,7 +2128,7 @@
     },
     "/auth/register": {
       "post": {
-        "description": "Needs a registration code issued by the platform operator. The owner signs up with an email address and password, and chooses the business currency and time zone. The currency cannot be changed once there is stock history. Each business has exactly one owner.",
+        "description": "Open to anyone (D-073). A registration code is optional; one that is given must match the email address and is spent. The owner signs up with an email address and password, and chooses the business currency and time zone. The currency cannot be changed once there is stock history. Each business has exactly one owner.",
         "operationId": "OnboardingController_register",
         "parameters": [],
         "requestBody": {
@@ -2026,7 +2193,7 @@
             "description": "Too many attempts. Wait and try again."
           }
         },
-        "summary": "Create a business and its owner account (invite-only)",
+        "summary": "Create a business and its owner account (open sign-up)",
         "tags": [
           "auth"
         ]
@@ -3343,7 +3510,7 @@
         },
         "responses": {
           "200": {
-            "description": "{ created: id[], rejected: { id, code, message }[] }"
+            "description": "{ created: id[], rejected: { id, code, message, existingProductId? }[] }"
           },
           "400": {
             "content": {
@@ -3425,7 +3592,7 @@
         },
         "responses": {
           "200": {
-            "description": "{ results: { templateKey, id, status, unitIds }[] }"
+            "description": "{ results: { templateKey, id, status, unitIds, existingProductId? }[] }"
           },
           "400": {
             "content": {
@@ -3544,6 +3711,16 @@
               }
             },
             "description": "Not found (also returned for records that belong to another business)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Conflicts with existing data."
           }
         },
         "security": [
@@ -4134,6 +4311,16 @@
               }
             },
             "description": "Not found (also returned for records that belong to another business)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Conflicts with existing data."
           }
         },
         "security": [

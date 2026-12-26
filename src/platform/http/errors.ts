@@ -64,6 +64,8 @@ export interface ErrorDetail {
   /** Machine-readable rule name, e.g. "isPositive". */
   rule: string;
   message: string;
+  /** on `duplicate_name`: the product of this business that already has the name */
+  existingProductId?: string;
 }
 
 export interface ErrorBody {

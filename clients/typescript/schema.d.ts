@@ -59,6 +59,46 @@ export interface paths {
     readonly patch?: never;
     readonly trace?: never;
   };
+  readonly '/audit/device-records': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * Record a phone's unsent changes that were thrown away
+     * @description Body DeviceAuditRecord. The signed-in user must be `byUserId` and `businessId` their business; only an owner or manager may record someone else's changes (`ofUserId`). At most 200 items and 128 KiB; `kind` is a known change type, `id` a UUID, `productName` at most 80 characters and dropped when the server knows the product. The audit log keeps a summary; the items are kept 90 days. Once per record id: the same id with other content is 409 `idempotency_conflict`. Limited per user and per device per 24 hours (429).
+     */
+    readonly post: operations['AuditLogController_record'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/audit/device-records/{recordId}': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    /**
+     * The items of one record of discarded changes (owner and manager)
+     * @description Available for 90 days after the record was received, then 404. Every successful read and every refused one is written to the audit log.
+     */
+    readonly get: operations['AuditLogController_discardDetails'];
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
   readonly '/auth/accept-invite': {
     readonly parameters: {
       readonly query?: never;
@@ -166,8 +206,8 @@ export interface paths {
     readonly get?: never;
     readonly put?: never;
     /**
-     * Create a business and its owner account (invite-only)
-     * @description Needs a registration code issued by the platform operator. The owner signs up with an email address and password, and chooses the business currency and time zone. The currency cannot be changed once there is stock history. Each business has exactly one owner.
+     * Create a business and its owner account (open sign-up)
+     * @description Open to anyone (D-073). A registration code is optional; one that is given must match the email address and is spent. The owner signs up with an email address and password, and chooses the business currency and time zone. The currency cannot be changed once there is stock history. Each business has exactly one owner.
      */
     readonly post: operations['OnboardingController_register'];
     readonly delete?: never;
@@ -1447,6 +1487,11 @@ export interface components {
     };
     readonly ErrorDetailDto: {
       /**
+       * Format: uuid
+       * @description Only with rule `duplicate_name`: the product that already has the name.
+       */
+      readonly existingProductId?: string;
+      /**
        * @description Dotted path of the invalid field.
        * @example items.0.quantity
        */
@@ -2045,6 +2090,147 @@ export interface operations {
        *     Signed in, but the role does not allow this.
        */
       readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly AuditLogController_record: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': {
+          readonly [key: string]: unknown;
+        };
+      };
+    };
+    readonly responses: {
+      readonly 204: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not allowed. */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Conflicts with existing data. */
+      readonly 409: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Error. */
+      readonly 413: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Too many attempts. Wait and try again. */
+      readonly 429: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly AuditLogController_discardDetails: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path: {
+        readonly recordId: string;
+      };
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      /** @description { recordId, receivedAt, expiresAt, actor, affected, deviceId, counts, items: { kind, id, productId?, currentName?, productName?, quantity?, unitId?, unitName?, occurredAt? }[] } */
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /**
+       * @description Not signed in, or the credentials are wrong.
+       *
+       *     Missing, invalid or expired access token, or the session was ended.
+       */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /**
+       * @description Not allowed.
+       *
+       *     Signed in, but the role does not allow this.
+       */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not found (also returned for records that belong to another business). */
+      readonly 404: {
         headers: {
           readonly [name: string]: unknown;
         };
@@ -3554,6 +3740,15 @@ export interface operations {
           readonly 'application/json': components['schemas']['ErrorResponseDto'];
         };
       };
+      /** @description Conflicts with existing data. */
+      readonly 409: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
     };
   };
   readonly ProductsController_update: {
@@ -3949,6 +4144,15 @@ export interface operations {
           readonly 'application/json': components['schemas']['ErrorResponseDto'];
         };
       };
+      /** @description Conflicts with existing data. */
+      readonly 409: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
     };
   };
   readonly ProductCatalogueController_units: {
@@ -4085,7 +4289,7 @@ export interface operations {
       };
     };
     readonly responses: {
-      /** @description { created: id[], rejected: { id, code, message }[] } */
+      /** @description { created: id[], rejected: { id, code, message, existingProductId? }[] } */
       readonly 200: {
         headers: {
           readonly [name: string]: unknown;
@@ -4154,7 +4358,7 @@ export interface operations {
       };
     };
     readonly responses: {
-      /** @description { results: { templateKey, id, status, unitIds }[] } */
+      /** @description { results: { templateKey, id, status, unitIds, existingProductId? }[] } */
       readonly 200: {
         headers: {
           readonly [name: string]: unknown;

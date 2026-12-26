@@ -15,6 +15,7 @@ import {
 import { normalizeIdentifier } from './identifiers.js';
 import { assertPasswordPolicy, PasswordService } from './password.service.js';
 import { RateLimitService } from './rate-limit.service.js';
+import { authorizeResetCode } from './rbac/staff-policy.js';
 import { SessionService } from './session.service.js';
 
 type FailureReason = 'unknown_identifier' | 'bad_password';
@@ -24,6 +25,15 @@ type FailureReason = 'unknown_identifier' | 'bad_password';
  * Business sign-up and staff invitations live in the tenancy module; both use SessionService and
  * PasswordService from here.
  */
+const temporaryPasswordReused = (): ApiException =>
+  new ApiException('validation_failed', 'Choose a password different from the temporary one.', [
+    {
+      field: 'newPassword',
+      rule: 'sameAsCurrent',
+      message: 'Choose a password different from the temporary one.',
+    },
+  ]);
+
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
@@ -40,8 +50,17 @@ export class AuthService {
   async login(dto: LoginDto, ip: string): Promise<SessionResponseDto> {
     const identifier = normalizeIdentifier(dto.identifier);
     const subjectKey = hashCode(identifier);
-    this.rate.assertSignInAllowed('login', subjectKey, ip);
+    return this.rate.attempt('login', subjectKey, ip, () =>
+      this.signIn(dto, identifier, subjectKey, ip),
+    );
+  }
 
+  private async signIn(
+    dto: LoginDto,
+    identifier: string,
+    subjectKey: string,
+    ip: string,
+  ): Promise<SessionResponseDto> {
     // 1. find the business and user for this identifier (the SECURITY DEFINER lookup)
     const found = await this.db.resolveLogin(identifier);
     // 2. read the credentials through ordinary row-level security, scoped to that business
@@ -120,11 +139,16 @@ export class AuthService {
 
   /** Changes the caller's own password and signs every other device out. */
   async changePassword(auth: AuthContext, dto: ChangePasswordDto): Promise<void> {
-    this.rate.assertSignInAllowed('password', auth.userId, '-');
+    await this.rate.attempt('password', auth.userId, '-', () =>
+      this.applyPasswordChange(auth, dto),
+    );
+  }
+
+  private async applyPasswordChange(auth: AuthContext, dto: ChangePasswordDto): Promise<void> {
     const user = await this.db.withBusiness(auth.businessId, (trx) =>
       trx
         .selectFrom('app_user')
-        .select(['password_hash', 'email', 'phone', 'display_name'])
+        .select(['password_hash', 'email', 'phone', 'display_name', 'must_change_password'])
         .where('id', '=', auth.userId)
         .executeTakeFirstOrThrow(),
     );
@@ -145,6 +169,10 @@ export class AuthService {
       user.phone ?? '',
       user.display_name,
     ]);
+    // the current password was just verified, so comparing the two inputs is enough
+    if (user.must_change_password && dto.newPassword === dto.currentPassword) {
+      throw temporaryPasswordReused();
+    }
     const hash = await this.passwords.hash(dto.newPassword);
     await this.db.withBusiness(auth.businessId, async (trx) => {
       await trx
@@ -174,25 +202,55 @@ export class AuthService {
       const now = this.clock.now();
       const reset = await trx
         .selectFrom('password_reset')
-        .select(['id', 'user_id', 'expires_at', 'used_at'])
+        .select(['id', 'user_id', 'expires_at', 'used_at', 'created_by'])
         .where('token_hash', '=', parsed.hash)
         .forUpdate()
         .executeTakeFirst();
       if (reset === undefined) throw new ApiException('invalid_code');
-      if (reset.used_at !== null) throw new ApiException('code_used');
-      if (reset.expires_at <= now) throw new ApiException('code_expired');
 
       const user = await trx
         .selectFrom('app_user')
-        .select(['id', 'email', 'phone', 'display_name', 'status'])
+        .select([
+          'id',
+          'email',
+          'phone',
+          'display_name',
+          'status',
+          'role',
+          'password_hash',
+          'must_change_password',
+        ])
         .where('id', '=', reset.user_id)
         .executeTakeFirstOrThrow();
+      // asked first: deactivating spends the person's codes, and they are still told why (D-078)
       if (user.status !== 'active') throw new ApiException('account_deactivated');
+      if (reset.used_at !== null) throw new ApiException('code_used');
+      if (reset.expires_at <= now) throw new ApiException('code_expired');
+      // a code is only as good as its issuer's authority NOW (operator recovery codes have no user issuer)
+      if (reset.created_by !== null) {
+        const issuer = await trx
+          .selectFrom('app_user')
+          .select(['id', 'role', 'status'])
+          .where('id', '=', reset.created_by)
+          .executeTakeFirst();
+        if (
+          issuer?.status !== 'active' ||
+          !authorizeResetCode(issuer, { id: user.id, role: user.role }).allowed
+        ) {
+          throw new ApiException('invalid_code');
+        }
+      }
       assertPasswordPolicy('newPassword', dto.newPassword, [
         user.email ?? '',
         user.phone ?? '',
         user.display_name,
       ]);
+      if (
+        user.must_change_password &&
+        (await this.passwords.verify(dto.newPassword, user.password_hash))
+      ) {
+        throw temporaryPasswordReused();
+      }
 
       await trx
         .updateTable('app_user')

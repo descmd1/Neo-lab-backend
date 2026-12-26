@@ -136,7 +136,7 @@ The login lookup that BE-04 needed is implemented as a narrowly scoped `SECURITY
 
 ### Schema (migrations 0001, 0002)
 
-`currency` (5 launch currencies, exponent 2), `business` (name, currency, IANA timezone), `app_user` (role owner/manager/attendant, exactly one owner per business, email/phone provisional pending D-011), `device`, `category`, `product`, `unit` (per-product factor), `supplier` (minimal), `sync_state`, `stock_event` (append-only), `batch`, `count_session`, `count_line`. Parents expose `UNIQUE (business_id, id)` and children use composite foreign keys, so cross-tenant references are rejected by the database. `batch` must point at a `stock_in` event for the same product and use the business currency. Business currency cannot change once events or batches exist. `schema_migrations` records a checksum per applied file.
+`currency` (5 launch currencies, exponent 2), `business` (name, currency, IANA timezone), `app_user` (role owner/manager/attendant, exactly one owner per business, email/phone provisional pending D-011), `device`, `category`, `product`, `unit` (per-product factor), `supplier` (minimal), `sync_state`, `stock_event` (append-only), `batch`, `count_session`, `count_line`, and `device_discard_record` (items of thrown-away changes, kept 90 days, D-079). Parents expose `UNIQUE (business_id, id)` and children use composite foreign keys, so cross-tenant references are rejected by the database. `batch` must point at a `stock_in` event for the same product and use the business currency. Business currency cannot change once events or batches exist. `schema_migrations` records a checksum per applied file.
 
 ### Money, quantities, time
 
@@ -187,9 +187,9 @@ Adds `app_user_owner_has_email`, `login_identity` and its trigger (with backfill
 
 Many independent businesses; each has exactly one Owner (unique index, created in the same transaction as the business) and any number of Managers and Attendants. Isolation is enforced twice: PostgreSQL (forced row-level security and composite tenant keys) and the backend (every request runs in one business's transaction). The permission model and its table are in `PERMISSIONS_MATRIX.md`; a unit test keeps that page equal to the code.
 
-### Registration is invite-only (D-039, D-042)
+### Registration is open; codes are optional (D-073, amends D-039 and D-042)
 
-`POST /auth/register` needs a `registrationCode` issued by an operator. `RegistrationInviteService.check` runs first (before password hashing and before the "email already exists" answer); `consume` spends the code with one atomic UPDATE inside the sign-up transaction, so racing sign-ups cannot both win and a failed sign-up leaves the code unspent. The table `registration_invite` is global (it exists before any business) and holds hashes only; the runtime role has column-level grants to read a code's state and mark it used, and nothing else. The code is always bound to one email address (CLI, service, sign-up check and a database constraint). To allow public registration later, replace this one class (check becomes "email verified", consume a no-op); the rest of sign-up does not care how permission was granted.
+`POST /auth/register` does **not** need a `registrationCode`: anyone can create a business, limited only by the per-address sign-up rate limit. A code that is given is still checked against its email address and spent, inside the sign-up transaction with one atomic UPDATE, so codes already issued keep working and cannot be used twice. The table `registration_invite` is global (it exists before any business) and holds hashes only; the runtime role has column-level grants to read a code's state and mark it used, and nothing else. **Registration codes are therefore not access control.** Restoring invite-only sign-up would be a new decision.
 
 ### Operator commands and identity (D-043, D-045)
 

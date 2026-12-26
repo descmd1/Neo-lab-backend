@@ -738,7 +738,7 @@ _Options and consequences._
 
 ### D-076 Production security hardening: start-up requirements, proxy address, response caching, cost-redaction safety net (2026-12-21)
 
-**Status.** Approved by the owner on 2026-12-21 (the hardening stage and its start-up error for `OPERATOR_MFA_KEY`). Implemented on `feature/production-security-hardening`; **not yet pushed or merged, not deployed.** Closes D-P9-3 (Cache-Control).
+**Status.** Approved by the owner on 2026-12-21 (the hardening stage and its start-up error for `OPERATOR_MFA_KEY`). Implemented on `feature/production-security-hardening`; pushed and open as pull request #13, **not merged, not deployed** (status 2026-12-26). Closes D-P9-3 (Cache-Control).
 
 **1. Start-up requirements (staging and production, API process only).** The API refuses to start (exit code 1, a message naming each variable and rule, never a value) unless: `OPERATOR_MFA_KEY` is set (an invalid one was already refused everywhere); `TRUST_PROXY` is set explicitly; `API_INSTANCE_COUNT` is `1`. Development and test are unaffected. The checks live in `src/platform/config/deployment-requirements.ts` and are called from `src/main.ts` only, because `parseConfig` is shared by the worker, the migration script and the operator CLI, which must not need API-only settings. The `OPERATOR_MFA_KEY_UNSET` start-up warning of D-075 can no longer fire in the API (the API will not start); the `TRUST_PROXY_DISABLED` warning stays for a deliberate `TRUST_PROXY=false`.
 
@@ -756,7 +756,7 @@ _Options and consequences._
 
 ### D-077 Release-blocker fixes found by end-to-end testing with the PWA (2026-12-26)
 
-**Status.** Approved by the owner on 2026-12-26. Implemented on `feature/release-blocker-fixes`, on top of D-076; not pushed, merged or deployed.
+**Status.** Approved by the owner on 2026-12-26. Implemented on `feature/release-blocker-fixes`, on top of D-076; pushed and open as pull request #14 (stacked on #13), **not merged, not deployed** (status 2026-12-26). The last sentence of item 2 and the operator sentence of item 3 are superseded by D-078.
 
 1. **`GET /reports/summary`** again carries `grossProfitMinor`, `marginPct`, `wasteValueMinor` and `stockValueMinor`. D-067 removed them while costing was inexact; they are now copies of the exact D-068 figures, and every existing field is unchanged. `grossProfitMinor` and `marginPct` cover **costed sales only** (`margin.coverageBps` says how much that is). They are left out, never sent as 0, when there is no figure: `grossProfitMinor` when there were sales but none is costed, `marginPct` when there is no costed revenue. `wasteValueMinor` has the weekly report's meaning (spoilage, downward adjustments, count shortfalls). `costOfSalesMinor` was not restored.
 2. **`POST /products/bulk`** (the PWA's `products.createMany`): 1 to 100 products in one transaction. Invalid input refuses the whole request. A taken name (not archived, any letter case), SKU or barcode leaves that product out and lists it in `rejected`. An id the business already has counts as created, so no mutation receipt is kept. Bulk adds of one business are serialised; `POST /products` and `from-catalogue` do not take that lock, and product names are not unique in the database.
@@ -764,3 +764,39 @@ _Options and consequences._
 4. **`TRUST_PROXY_DISABLED` warning** now advises a confirmed hop count instead of `true`.
 
 **Not done, by decision:** `GET /activity`, `POST /audit/device-records`, invite-only sign-up, refresh-token reuse behaviour. Sign-up stays open for the pilot; registration codes do not control access.
+
+### D-078 Backend completion: throttling, code revocation, device records, idempotency, names, sale totals (2026-12-26)
+
+**Status.** Approved by the owner on 2026-12-26. Implemented on `feature/final-backend-completion`, on top of D-077; not committed, pushed, merged or deployed. No migration.
+
+1. **Throttling under parallel requests.** A password or authenticator check reserves a place before it runs (`RateLimitService.attempt`), so checks still in progress count against the limits. A parallel burst gets no more tries than a sequence. In memory, like the counters (one API instance, D-030/D-044).
+2. **Temporary passwords.** The forced first change, and a reset code used while the change is still required, refuse the temporary password itself (400, `newPassword`, rule `sameAsCurrent`).
+3. **Codes follow authority.** Deactivating a person, or demoting a Manager, revokes the unused invites and spends the reset codes they issued; deactivation also spends the person's own open reset code. Redemption checks the issuer again, so older codes are covered. Operator-issued Owner recovery codes have no user issuer and are not affected.
+4. **Staff creation** (`POST /staff`) is limited per business and per address (`AUTH_MAX_ATTEMPTS_PER_IP`, default 30 per 15 minutes), counting refused duplicates.
+5. **`POST /audit/device-records`** exists. What it stores was redesigned before review: see D-079. The audit metadata rule (scalars, no personal information) has no exception.
+6. **Operator password change** answers a wrong current password with 400 (`currentPassword`), not 401.
+7. **Idempotency keys** remember a hash of the request. The same key with different content, or another kind of change, is 409. Receipts written earlier hold only the kind and are compared on that.
+8. **Product names** are unique among a business's live products (any letter case) on create, bulk add, starter-catalogue add, rename and restore, serialised by a per-business lock. Twins already stored stay. There is no unique index. **Consequence:** two offline phones that create the same name now get 409 on the second; the current PWA then removes that product locally, and sales it queued against it are refused and shown on its Sync screen.
+9. **Sale totals** (D-005): a new sale whose `totalMinor` differs from `unitPriceMinor x qty` by more than half a minor unit is rejected (`bad_payload`). The unit price as charged is still stored as sent, so discounts are unchanged.
+10. **Refresh tokens:** reuse detection is unchanged; see `REFRESH_TOKEN_LOST_RESPONSE.md`.
+
+**Deferred for the pilot (owner's decision):** `GET /activity` and push notifications. Frontend consequences are in `FRONTEND_HANDOVER.md`.
+
+### D-079 Structured name conflicts; privacy and storage of discarded-change records (2026-12-26)
+
+**Status.** Approved by the owner on 2026-12-26. Implemented on `feature/final-backend-completion`; not committed, pushed, merged or deployed. Migration `0017_device_discard_records`.
+
+1. **Duplicate names** (create, rename, restore) answer 409 `conflict`, message "A product with this name already exists.", with `details[0]` = `field: name`, `rule: duplicate_name`, `existingProductId`. Bulk and starter-catalogue rejections carry `existingProductId` too. The id is looked up under row-level security, so it is always a product of the caller's business. Reusing an `Idempotency-Key` for other content is now `idempotency_conflict`.
+2. **Summary and details are separate.** `audit_log` gets scalars only (record id, server device id, total, item count, counts by type). Items go to `device_discard_record`: forced row-level security, composite tenant keys, never updated, not deletable before expiry.
+3. **Retention:** details 90 days, cleaned hourly by the API and the worker. A pilot policy for these records only, separate from D-013: `DEVICE_DISCARD_RETENTION.md`.
+4. **Data minimisation:** fixed item types; UUID ids; no name for a product the server knows (matched by id, else by name); otherwise a name of at most 80 characters; no people's names, roles, client device id or client clock.
+5. **Limits:** 200 items; 128 KiB; 40 records per person and 20 per device in any 24 hours, counted in the database. The device is the one of the signed-in session. A new sign-in without a `deviceId` creates a new device, so the per-person limit is the one that bounds abuse, and a phone shared by two people counts as two devices.
+6. **Reading** (`GET /audit/device-records/{recordId}`) needs `report.view` (Owner, Manager); reads and refusals are audited.
+
+### D-080 Scheduled jobs under an ordinary database owner (2026-12-26)
+
+**Status.** Approved by the owner on 2026-12-26. Implemented on `feature/final-backend-completion`; not committed, pushed, merged or deployed. Migration `0018_business_directory`.
+
+1. **Fault.** `alerts_list_businesses()` (0011) read `business`, whose forced row-level security binds its owner. Under a migration role that is neither superuser nor `BYPASSRLS` it returned no rows without an error, so no alert was created and no discard detail was deleted.
+2. **Fix.** An ids-only `business_directory`, kept by a trigger, as `login_identity` (D-034): row-level security enabled, not forced, no policy; no runtime privilege. The function reads it and raises if row-level security would hide it. No tenant policy changes and no role gains an attribute.
+3. **Visibility.** A pass that fails is logged as an error with the SQLSTATE; a pass with failed businesses is `_job_incomplete`, not `_job_done`.

@@ -82,8 +82,17 @@ export class OperatorAuthService {
     this.rate.hitIp('operator-login', ip);
     const email = normalizeEmail(dto.email);
     const subject = hashCode(email);
-    this.rate.assertSignInAllowed('operator-login', subject, ip);
+    return this.rate.attempt('operator-login', subject, ip, () =>
+      this.signIn(dto, email, subject, ip),
+    );
+  }
 
+  private async signIn(
+    dto: { email: string; password: string },
+    email: string,
+    subject: string,
+    ip: string,
+  ): Promise<OperatorLoginResponseDto> {
     const found = await this.db.withBusiness(randomUUID(), (trx) =>
       trx
         .selectFrom('operator_credential as c')
@@ -196,7 +205,16 @@ export class OperatorAuthService {
     dto: { currentPassword: string; newPassword: string; code?: string; recoveryCode?: string },
   ): Promise<void> {
     this.rate.hitIp('operator-login', ip);
-    this.rate.assertSignInAllowed('operator-password', operator.operatorId, ip);
+    await this.rate.attempt('operator-password', operator.operatorId, ip, () =>
+      this.applyPasswordChange(operator, ip, dto),
+    );
+  }
+
+  private async applyPasswordChange(
+    operator: OperatorContext,
+    ip: string,
+    dto: { currentPassword: string; newPassword: string; code?: string; recoveryCode?: string },
+  ): Promise<void> {
     const cred = await this.credential(operator.operatorId);
     // Once an authenticator is enrolled, changing the password also needs a fresh code (D-072): a stolen
     // session or a shoulder-surfed password alone cannot take the account over. A first sign-in with a
@@ -208,10 +226,29 @@ export class OperatorAuthService {
         'Send your authenticator code (code) or a recoveryCode.',
       );
     }
-    if (needsFactor) this.rate.assertSignInAllowed('operator-mfa', operator.operatorId, ip);
+    if (!needsFactor) return this.writeNewPassword(operator, ip, dto, cred, false);
+    return this.rate.attempt('operator-mfa', operator.operatorId, ip, () =>
+      this.writeNewPassword(operator, ip, dto, cred, true),
+    );
+  }
+
+  private async writeNewPassword(
+    operator: OperatorContext,
+    ip: string,
+    dto: { currentPassword: string; newPassword: string; code?: string; recoveryCode?: string },
+    cred: Awaited<ReturnType<OperatorAuthService['credential']>>,
+    needsFactor: boolean,
+  ): Promise<void> {
     if (!(await this.passwords.verify(dto.currentPassword, cred.password_hash))) {
       this.rate.recordSignInFailure('operator-password', operator.operatorId, ip);
-      throw new ApiException('invalid_credentials');
+      // 400, not 401: the dashboard session is valid, only the typed password is wrong (D-078)
+      throw new ApiException('validation_failed', 'The current password is not correct.', [
+        {
+          field: 'currentPassword',
+          rule: 'incorrect',
+          message: 'The current password is not correct.',
+        },
+      ]);
     }
     assertPasswordPolicy('newPassword', dto.newPassword, [
       cred.email,
@@ -288,7 +325,17 @@ export class OperatorAuthService {
     code: string,
   ): Promise<OperatorEnrolmentConfirmedDto> {
     const keys = this.keys();
-    this.rate.assertSignInAllowed('operator-mfa', operator.operatorId, ip);
+    return this.rate.attempt('operator-mfa', operator.operatorId, ip, () =>
+      this.finishEnrolment(operator, ip, code, keys),
+    );
+  }
+
+  private async finishEnrolment(
+    operator: OperatorContext,
+    ip: string,
+    code: string,
+    keys: ReturnType<OperatorAuthService['keys']>,
+  ): Promise<OperatorEnrolmentConfirmedDto> {
     const cred = await this.credential(operator.operatorId);
     if (cred.totp_secret_enc === null || cred.totp_enrolled_at !== null) {
       throw new ApiException('conflict', 'Start enrolment first.');
@@ -335,7 +382,17 @@ export class OperatorAuthService {
     if ((dto.code === undefined) === (dto.recoveryCode === undefined)) {
       throw new ApiException('validation_failed', 'Send either code or recoveryCode.');
     }
-    this.rate.assertSignInAllowed('operator-mfa', operator.operatorId, ip);
+    return this.rate.attempt('operator-mfa', operator.operatorId, ip, () =>
+      this.checkSecondFactor(operator, ip, dto, keys),
+    );
+  }
+
+  private async checkSecondFactor(
+    operator: OperatorContext,
+    ip: string,
+    dto: { code?: string; recoveryCode?: string },
+    keys: ReturnType<OperatorAuthService['keys']>,
+  ): Promise<OperatorMfaVerifyResponseDto> {
     const cred = await this.credential(operator.operatorId);
     if (cred.totp_secret_enc === null || cred.totp_enrolled_at === null) {
       throw new ApiException('conflict', 'Authenticator is not enrolled.');

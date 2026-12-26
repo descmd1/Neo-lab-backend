@@ -81,13 +81,17 @@ export interface StartOptions {
   env?: Record<string, string>;
   clock?: FakeClock;
   db?: TestDatabase;
+  /** migrate as a schema owner that is neither superuser nor BYPASSRLS, like a managed database */
+  ordinaryOwner?: boolean;
   /** build the application yourself (e.g. add probe controllers); defaults to createApp */
   build?: (config: AppConfig, clock: FakeClock) => Promise<NestFastifyApplication>;
 }
 
 /** Boots the whole application against a throw-away real PostgreSQL database. */
 export async function startApi(options: StartOptions = {}): Promise<Api> {
-  const db = options.db ?? (await createTestDatabase({ migrate: true }));
+  const db =
+    options.db ??
+    (await createTestDatabase({ migrate: true, ordinaryOwner: options.ordinaryOwner === true }));
   const clock = options.clock ?? new FakeClock();
   const config = parseConfig({
     APP_ENV: 'test',

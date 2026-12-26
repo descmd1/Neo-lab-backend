@@ -154,3 +154,47 @@ describe('RateLimitService', () => {
     }).not.toThrow();
   });
 });
+
+describe('RateLimitService.attempt: checks still running count against the limit (D-078)', () => {
+  const held = () => {
+    let release = (): void => undefined;
+    const wait = new Promise<void>((resolve) => (release = resolve));
+    return { wait, release };
+  };
+
+  it('admits only as many checks as failures remain, and frees the places when they settle', async () => {
+    const { svc } = service();
+    const gate = held();
+    const running = [1, 2, 3].map(() => svc.attempt('login', 'acct', '1.1.1.1', () => gate.wait));
+    await expect(
+      svc.attempt('login', 'acct', '1.1.1.1', () => Promise.resolve()),
+    ).rejects.toMatchObject({ code: 'rate_limited' });
+    gate.release();
+    await Promise.all(running);
+    await expect(
+      svc.attempt('login', 'acct', '1.1.1.1', () => Promise.resolve('ok')),
+    ).resolves.toBe('ok');
+  });
+
+  it('after the delay admits one check at a time', async () => {
+    const { svc, clock } = service();
+    for (let i = 0; i < 3; i++) svc.recordSignInFailure('login', 'acct', '1.1.1.1');
+    clock.advanceSeconds(30);
+    const gate = held();
+    const first = svc.attempt('login', 'acct', '1.1.1.1', () => gate.wait);
+    await expect(
+      svc.attempt('login', 'acct', '1.1.1.1', () => Promise.resolve()),
+    ).rejects.toMatchObject({ code: 'rate_limited' });
+    gate.release();
+    await first;
+  });
+
+  it('gives the place back when the check throws', async () => {
+    const { svc } = service();
+    for (let i = 0; i < 5; i++) {
+      await expect(
+        svc.attempt('login', 'acct', '1.1.1.1', () => Promise.reject(new Error('database down'))),
+      ).rejects.toThrow('database down');
+    }
+  });
+});

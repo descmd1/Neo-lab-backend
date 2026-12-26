@@ -71,6 +71,8 @@ const ALL_MIGRATIONS = [
   '0014_operator_web_auth',
   '0015_operator_credential_reset',
   '0016_staff_direct_accounts',
+  '0017_device_discard_records',
+  '0018_business_directory',
 ];
 
 const EXPECTED_TABLES = [
@@ -81,6 +83,7 @@ const EXPECTED_TABLES = [
   'auth_session',
   'batch',
   'business',
+  'business_directory',
   'category',
   'count_line',
   'count_review',
@@ -88,6 +91,7 @@ const EXPECTED_TABLES = [
   'count_session',
   'currency',
   'device',
+  'device_discard_record',
   'expired_stock_approval',
   'invite',
   'login_identity',
@@ -163,13 +167,13 @@ describe('migrations from an empty database', () => {
         JOIN pg_namespace n ON n.oid = c.relnamespace
         WHERE n.nspname = 'public' AND c.relkind = 'r'
           AND c.relname NOT IN (
-            'currency', 'schema_migrations', 'login_identity', 'operator_audit', 'registration_invite',
+            'currency', 'schema_migrations', 'login_identity', 'business_directory', 'operator_audit', 'registration_invite',
             'operator_account', 'operator_request', 'operator_credential', 'operator_session', 'operator_credential_reset'
           )
         ORDER BY 1`);
       // 29: 20 before 0009, +2 for 0009 count_review (DEF-028), +1 for 0010 expired_stock_approval,
-      // +6 for 0011 alerts and push
-      expect(r.rows.length).toBe(29);
+      // +6 for 0011 alerts and push, +1 for 0017 device_discard_record
+      expect(r.rows.length).toBe(30);
       for (const row of r.rows) {
         expect(row.relrowsecurity, row.relname).toBe(true);
         expect(row.relforcerowsecurity, row.relname).toBe(true);
@@ -250,8 +254,12 @@ describe('upgrading a database that is at the 0009_count_review of main', () => 
         '0014_operator_web_auth',
         '0015_operator_credential_reset',
         '0016_staff_direct_accounts',
+        '0017_device_discard_records',
+        '0018_business_directory',
       ]);
-      expect(await migrateDown(c, dir, 7)).toEqual([
+      expect(await migrateDown(c, dir, 9)).toEqual([
+        '0018_business_directory',
+        '0017_device_discard_records',
         '0016_staff_direct_accounts',
         '0015_operator_credential_reset',
         '0014_operator_web_auth',
@@ -291,6 +299,10 @@ describe('rollback', () => {
     const db = await freshDb(true);
     const c = await db.ownerClient();
     try {
+      expect(await migrateDown(c, dir, 1)).toEqual(['0018_business_directory']);
+      expect(await migrateDown(c, dir, 1)).toEqual(['0017_device_discard_records']);
+      expect((await tableNames(c)).includes('device_discard_record')).toBe(false);
+      expect((await tableNames(c)).includes('audit_log')).toBe(true);
       expect(await migrateDown(c, dir, 1)).toEqual(['0016_staff_direct_accounts']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0015_operator_credential_reset']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0014_operator_web_auth']);
@@ -608,6 +620,8 @@ describe('migration 0006 on a database that already holds main 0005_sync_api dat
         '0014_operator_web_auth',
         '0015_operator_credential_reset',
         '0016_staff_direct_accounts',
+        '0017_device_discard_records',
+        '0018_business_directory',
       ]); // pinned at 0008 above
 
       // reverting 0008, 0007 and 0006 leaves main's 0005 schema and its data in place
@@ -907,7 +921,9 @@ describe('migration 0015 once credential resets exist', () => {
     const db = await freshDb(true);
     const c = await db.ownerClient();
     try {
-      // work on 0015 directly: take the later 0016 off first
+      // work on 0015 directly: take the later 0018, 0017 and 0016 off first
+      expect(await migrateDown(c, dir, 1)).toEqual(['0018_business_directory']);
+      expect(await migrateDown(c, dir, 1)).toEqual(['0017_device_discard_records']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0016_staff_direct_accounts']);
       // nothing used yet: 0015 reverts and re-applies
       expect(await migrateDown(c, dir, 1)).toEqual(['0015_operator_credential_reset']);

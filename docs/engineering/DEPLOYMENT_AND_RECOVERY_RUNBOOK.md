@@ -5,18 +5,37 @@ Anything that depends on how Render behaves is marked **VERIFY**: it must be con
 
 ## 1. What runs
 
-| Part                     | How it starts                                                 | Notes                                                                                                                                                                                                                                                    |
-| ------------------------ | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| API                      | `node dist/src/main.js` (the Docker image's `CMD`)            | Fastify/NestJS. Health: `GET /health` (process alive), `GET /ready` (database reachable and migrations current). **Exactly one instance** (in-memory rate limits, D-030/D-044).                                                                          |
-| Alerts worker (optional) | `node dist/src/worker.js` (same image)                        | Scheduled alerts job; any number may run, database locks keep them safe. Needs the same database settings as the API.                                                                                                                                    |
-| Migrations               | `node dist/scripts/migrate.js <up\|down\|status>`             | An **explicit deploy step, never run at boot**. Uses `MIGRATION_DATABASE_URL` (the schema-owner role), else `DATABASE_URL`. After `up` it grants the runtime role its privileges when `APP_DB_ROLE` is set. `down` is refused in staging and production. |
-| Operator command line    | `node dist/scripts/operator.js ...` (`pnpm operator` locally) | Run from a trusted place by a named operator with their own key file; uses `MIGRATION_DATABASE_URL`. **Never** run it inside, or give its credential to, the internet-facing API.                                                                        |
+| Part                  | How it starts                                                         | Notes                                                                                                                                                                                                                                                    |
+| --------------------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| API                   | `node dist/src/main.js` (the Docker image's `CMD`)                    | Fastify/NestJS. Health: `GET /health` (process alive), `GET /ready` (database reachable and migrations current). **Exactly one instance** (in-memory rate limits, D-030/D-044).                                                                          |
+| Alerts worker         | `node dist/src/worker.js` (same image, a separate background service) | Scheduled alerts job; any number may run, database locks keep them safe. **Without it no low-stock or near-expiry alert is ever created**: `GET /alerts` only reads what the worker stored. Environment and health check: section 1a.                    |
+| Migrations            | `node dist/scripts/migrate.js <up\|down\|status>`                     | An **explicit deploy step, never run at boot**. Uses `MIGRATION_DATABASE_URL` (the schema-owner role), else `DATABASE_URL`. After `up` it grants the runtime role its privileges when `APP_DB_ROLE` is set. `down` is refused in staging and production. |
+| Operator command line | `node dist/scripts/operator.js ...` (`pnpm operator` locally)         | Run from a trusted place by a named operator with their own key file; uses `MIGRATION_DATABASE_URL`. **Never** run it inside, or give its credential to, the internet-facing API.                                                                        |
+
+## 1a. Running the alerts worker
+
+Run it as a **background worker** (no public port), from the same image and commit as the API, with the command `node dist/src/worker.js`. Deploy it after the migrations, like the API.
+
+It reads the same configuration loader as the API, so it **refuses to start** (exit code 1) without all of:
+
+| Variable          | Value                                                                                                                          |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `APP_ENV`         | the API's value                                                                                                                |
+| `DATABASE_URL`    | the runtime role, as the API                                                                                                   |
+| `DATABASE_SSL`    | as the API                                                                                                                     |
+| `AUTH_JWT_SECRET` | at least 32 characters. The worker signs no tokens, but the loader requires it in staging and production. Use the API's value. |
+
+The worker also deletes discard details older than 90 days, hourly (`DEVICE_DISCARD_RETENTION.md`); the API does the same, so this does not depend on the worker running.
+
+Optional: `ALERTS_INTERVAL_SECONDS`, `DATABASE_POOL_MAX`, `LOG_LEVEL`. It does not need `OPERATOR_MFA_KEY`, `TRUST_PROXY`, `API_INSTANCE_COUNT` or `CORS_ORIGINS`, and must never be given `MIGRATION_DATABASE_URL`.
+
+**Health check: do not use the API's.** The worker serves no HTTP, so `/health` and `/ready` cannot answer. The image's Docker `HEALTHCHECK` calls `/health`, so a worker container run with plain Docker is reported unhealthy although it works: start it with `--no-healthcheck` (Compose: `healthcheck: { disable: true }`). On a host, create a service type with no HTTP health check (**VERIFY** how Render treats the image's `HEALTHCHECK` for background workers). Judge it by: the process is running (restart on exit), its log shows `alerts worker started`, and no repeated job errors follow. Nothing else reports that it has stopped; monitoring for that is not built.
 
 ## 2. Environment variables
 
 Set these in the host's secret store or environment settings (**VERIFY** how Render stores secrets and who can read them). Values are never committed and never pasted into chat, tickets or logs.
 
-### API service (and the worker, for the database lines)
+### API service (the worker's list is in section 1a)
 
 | Variable             | Production / staging value                                                                                                                                                                                                                            | Why                                                                                                                                                                                                                                                                                                                                                       |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -51,22 +70,41 @@ Generating secrets (run on a trusted machine, paste straight into the secret sto
 4. The API stays at one instance; the previous image tag is noted so the application (not the database) can be rolled back.
 5. After the new instance starts, read its first log lines: in staging and production the API **refuses to start** (exit code 1, message on stderr naming the variable and the rule, never a value) if `OPERATOR_MFA_KEY` is missing or invalid, `TRUST_PROXY` is not set explicitly (or is `true`), or `API_INSTANCE_COUNT` is not `1` (D-076). If `TRUST_PROXY=false` is set on purpose, the API starts and logs one WARN (`event: config_warning`, code `TRUST_PROXY_DISABLED`).
 
-## 4. Applying migrations 0013 to 0015 (and any later one)
+## 4. Applying migrations 0001 to 0018 (and any later one)
 
-Staging first, then production, each preceded by a verified backup.
+Staging first, then production, each preceded by a verified backup (an empty new database needs none). `migrate.js up` applies every pending file in order, so the same steps serve a new database (all of 0001 to 0018 pending) and an existing one.
 
 1. Take and verify a backup (section 5). Record its identifier.
-2. `migrate.js status`: expect `0013_operator_api`, `0014_operator_web_auth`, `0015_operator_credential_reset` pending on a database that has all earlier ones.
-3. `migrate.js up` with `MIGRATION_DATABASE_URL` and `APP_DB_ROLE` set (it applies the pending files in order, each in its own transaction, and then re-applies the runtime role's grants).
+2. `migrate.js status`: note what is pending and check it against the table below. Stop if it lists a migration this table does not, or names that differ: the database may come from another branch.
+3. `migrate.js up` with `MIGRATION_DATABASE_URL` and `APP_DB_ROLE` set (each file in its own transaction, then the runtime role's grants are re-applied). The runtime role must already exist.
 4. `migrate.js status`: expect no pending; `GET /ready` on the API returns ready.
-5. Read-only checks (as the owner): the tables `operator_credential`, `operator_session`, `operator_credential_reset` exist; the application role cannot read `operator_audit` and cannot `DELETE` from `operator_session` (the automated suite proves this on a disposable database; repeat one query by hand).
+5. Read-only checks (as the owner): the tables `operator_credential`, `operator_session`, `operator_credential_reset` exist and `app_user` has `must_change_password`; the application role cannot read `operator_audit` and cannot `DELETE` from `operator_session` (the automated suite proves this on a disposable database; repeat one query by hand).
 6. Deploy the application image that matches the migrations.
 
-What each migration changes: 0013 gives the application role narrow access for the operator API (read operator public identity; insert audit rows only for listed actions; insert and revoke invitations) and a trigger that stops a revoked invitation being un-revoked; 0014 adds operator credentials and sessions, replaces the audit-insert policy and adds the rule that no invitation exists without its audit row; 0015 adds two-person credential resets.
+| Migration                        | What it adds                                                                                |
+| -------------------------------- | ------------------------------------------------------------------------------------------- |
+| `0001_tenancy_identity`          | currencies, businesses, users, devices, row-level security conventions                      |
+| `0002_catalogue_inventory`       | categories, products, units, suppliers, stock events, batches, counts                       |
+| `0003_identity_access`           | sessions, refresh tokens, staff invites, password resets, business audit log                |
+| `0004_operator_access`           | registration invitations and operator-run Owner recovery                                    |
+| `0005_sync_api`                  | what the offline phone app needs: void and count events, sync tables, idempotency receipts  |
+| `0006_operator_identity`         | individual operator keys, two-person recovery, signed operator audit                        |
+| `0007_unit_immutability`         | a used unit's conversion factor can no longer change                                        |
+| `0008_sync_changes`              | extra conflict flag kinds                                                                   |
+| `0009_count_review`              | counts sent for review                                                                      |
+| `0010_expired_stock_approval`    | approval needed to sell from an expired batch                                               |
+| `0011_alerts_push`               | alerts and push subscriptions                                                               |
+| `0012_report_indexes`            | one report index (no data change)                                                           |
+| `0013_operator_api`              | narrow application-role access for operator invitations; a revoked invitation stays revoked |
+| `0014_operator_web_auth`         | operator dashboard credentials and sessions                                                 |
+| `0015_operator_credential_reset` | two-person operator credential reset                                                        |
+| `0016_staff_direct_accounts`     | `app_user.must_change_password` for accounts created by an Owner or Admin                   |
+| `0017_device_discard_records`    | 90-day table for the items of changes thrown away on a phone                                |
+| `0018_business_directory`        | ids-only list so the alerts and cleanup jobs work under an ordinary database owner          |
 
 **Rollback consequences (read before applying).**
 
-- The application can be rolled back to the previous image at any time; the new tables are additive.
+- **An older image does not become ready on a newer database.** `GET /ready` requires the applied migrations to be exactly the ones the image ships, so after a migration, rolling the application back alone leaves it failing its readiness check. A rollback across a migration means restoring the backup, or rolling forward with a fix. Rolling back between images with the same migrations is safe.
 - `migrate.js down` is **refused in staging and production**, by design. Reverting a migration there means restoring the verified backup.
 - 0015's own down step refuses once any credential-reset request exists (signed history must not be deleted), and 0014's down step deletes operator credentials and sessions. So after the first operator credential or reset exists, "roll back the schema" means **restore from backup**, and everything written since the backup (including business data) is lost. That is why the backup is verified first and why migrations go to staging first.
 
@@ -94,8 +132,9 @@ Before a production migration, and at least quarterly:
 
 1. `/health` and `/ready` are OK; `/docs` is not served in production.
 2. Operator signs in (password, authenticator), creates an invitation for a test address, copies the code, and the list shows it as `UNUSED`.
-3. A new business registers with that code and email; one Owner exists; the Owner signs in; the invitation shows `USED`; reusing the code and using another email are refused.
+3. A new business registers with that code and email; one Owner exists; the Owner signs in; the invitation shows `USED`; reusing the code and using another email are refused. (Sign-up is open, D-073: registering **without** a code also works, so codes do not control who can sign up.)
 4. Revoke a second invitation; it can no longer be redeemed.
+   5a. The worker is running and, after one interval, a product below its reorder level appears in `GET /alerts`.
 5. Attendant check: an Attendant account sees no cost or margin fields.
 6. Rate-limit check for `TRUST_PROXY`: failed operator logins from two different networks must not slow each other down. If they do, the proxy setting is wrong.
 7. Logs contain no passwords, codes, tokens or emails (spot check a few request lines).
@@ -116,6 +155,8 @@ Before a production migration, and at least quarterly:
 | Wrongly locked-out operators (rate limits)                                      | Restart the API (counters are in memory) after fixing `TRUST_PROXY`.                                                                                                                                                                                |
 
 ## 9. Routine maintenance
+
+- **Automatic:** discard details are deleted after 90 days (`DEVICE_DISCARD_RETENTION.md`). Check the logs for `device_retention_job_done`; `_job_failed` (the whole pass, with the database error code) and `_job_incomplete` (some businesses) are logged as errors. The same three names exist for `alerts`. Daily limits: `DEVICE_RECORDS_PER_USER_DAILY` (default 40), `DEVICE_RECORDS_PER_DEVICE_DAILY` (default 20), API only, optional.
 
 - **Monthly:** operator session retention, `operator sessions prune --key <file> --older-than-days 90` (dry run first, then `--apply`), see `OPERATOR_RUNBOOK.md` section 9 and D-075.
 

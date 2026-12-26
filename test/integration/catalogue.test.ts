@@ -177,7 +177,14 @@ describe('list and search', () => {
   it('pages without gaps or repeats, and refuses a cursor it did not make', async () => {
     const s = await shop();
     for (let i = 0; i < 7; i += 1) await addProduct(s.owner, { name: `Item ${i}` });
-    await addProduct(s.owner, { name: 'Item 3' }); // same name: the id breaks the tie
+    // twins can only come from data stored before D-078; the id still breaks the tie
+    const twin = await addProduct(s.owner, { name: 'Item 7' });
+    const owner = await api.db.ownerClient();
+    try {
+      await owner.query(`UPDATE product SET name = 'Item 3' WHERE id = $1`, [twin.id]);
+    } finally {
+      await owner.end();
+    }
     const seen: string[] = [];
     let cursor: string | null = null;
     let pages = 0;

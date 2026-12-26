@@ -3,6 +3,11 @@ import { Inject, Injectable } from '@nestjs/common';
 import { sql } from 'kysely';
 import { APP_CONFIG, type AppConfig } from '../../platform/config/config.js';
 import { Database, type Tx } from '../../platform/database/database.js';
+import {
+  duplicateNameError,
+  lockProductNames,
+  productNameHolder,
+} from '../inventory/product-names.js';
 import { ApiException } from '../../platform/http/errors.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { AuditService } from '../auth/audit.service.js';
@@ -81,6 +86,8 @@ export interface BulkResult {
   id: string;
   status: 'created' | 'exists' | 'duplicate_name';
   unitIds: string[];
+  /** only for `duplicate_name` */
+  existingProductId?: string;
 }
 
 export interface ConversionView {
@@ -217,7 +224,12 @@ export class CatalogueService {
 
   async restoreProduct(auth: AuthContext, id: string): Promise<void> {
     await this.db.withBusiness(auth.businessId, async (trx) => {
-      await this.productRow(trx, id);
+      await lockProductNames(trx, auth.businessId);
+      const row = await this.productRow(trx, id);
+      if (row.archived_at !== null) {
+        const holder = await productNameHolder(trx, row.name, id);
+        if (holder !== undefined) throw duplicateNameError(holder);
+      }
       await trx.updateTable('product').set({ archived_at: null }).where('id', '=', id).execute();
     });
   }
@@ -488,6 +500,7 @@ export class CatalogueService {
     if (problems.length > 0) throw new ApiException('validation_failed', undefined, problems);
 
     return this.db.withBusiness(auth.businessId, async (trx) => {
+      await lockProductNames(trx, auth.businessId);
       const results: BulkResult[] = [];
       for (const item of input.items) {
         const t = templates.get(item.templateKey);
@@ -508,15 +521,15 @@ export class CatalogueService {
           continue;
         }
         const name = item.name ?? t.name;
-        const same = await trx
-          .selectFrom('product')
-          .select('id')
-          .where(sql<boolean>`lower(name) = lower(${name})`)
-          .where('archived_at', 'is', null)
-          .limit(1)
-          .executeTakeFirst();
-        if (same !== undefined) {
-          results.push({ templateKey: t.key, id, status: 'duplicate_name', unitIds: [] });
+        const holder = await productNameHolder(trx, name);
+        if (holder !== undefined) {
+          results.push({
+            templateKey: t.key,
+            id,
+            status: 'duplicate_name',
+            unitIds: [],
+            existingProductId: holder,
+          });
           continue;
         }
         const prices = new Map(

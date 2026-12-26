@@ -1,5 +1,7 @@
 import { AuditLogController } from './audit-log.controller.js';
 import { AuditLogService } from './audit-log.service.js';
+import { DeviceRecordRetention } from './device-record-retention.js';
+import { DeviceRecordService } from './device-record.service.js';
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module.js';
 import { InviteService } from './invite.service.js';
@@ -26,6 +28,8 @@ import {
   ],
   providers: [
     AuditLogService,
+    DeviceRecordService,
+    DeviceRecordRetention,
     OnboardingService,
     InviteService,
     StaffService,

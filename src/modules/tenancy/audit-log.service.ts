@@ -15,7 +15,7 @@ const CATEGORY_PATTERNS: Record<AuditCategory, string[]> = {
   staff: ['staff.%', 'invite.%', 'privilege_escalation_denied', 'business.%'],
   catalogue: ['product.%', 'catalogue.%', 'supplier.%', 'purchase_order.%'],
   stock: ['stock.%', 'count.%', 'sync.%'],
-  other: ['alert.%', 'push.%', 'report.%'],
+  other: ['alert.%', 'push.%', 'report.%', 'device.%'],
 };
 
 type Detail = string | number | boolean | null;

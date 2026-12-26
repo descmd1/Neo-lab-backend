@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { CLOCK, type Clock } from '../../platform/clock.js';
 import { Database } from '../../platform/database/database.js';
+import { isPgError } from '../../platform/http/errors.js';
 import { AlertsService } from './alerts.service.js';
 import { PushDeliveryService, type DeliveryTally } from './push-delivery.service.js';
 
@@ -77,6 +78,7 @@ export class AlertsJob {
           event: 'alerts_job_business_failed',
           businessId,
           error: err instanceof Error ? err.name : 'unknown',
+          code: isPgError(err) ? err.code : undefined,
         });
       }
     }

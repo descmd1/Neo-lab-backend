@@ -170,7 +170,7 @@ describe('operator sign-in: provisioning, password, authenticator', () => {
       });
     expect(
       (await change('wrong-current-password', 'A-Long-Unusual-Passphrase-77')).statusCode,
-    ).toBe(401);
+    ).toBe(400);
     expect((await change(op.temporaryPassword, 'short')).statusCode).toBe(400);
     expect((await change(op.temporaryPassword, 'password123')).statusCode).toBe(400);
     expect((await change(op.temporaryPassword, op.temporaryPassword)).statusCode).toBe(400);
@@ -215,7 +215,11 @@ describe('operator sign-in: provisioning, password, authenticator', () => {
     const code = totpNow(op.totpSecret, api.clock.now());
     expect(
       (await change({ currentPassword: 'not-the-password-1', newPassword: next, code })).statusCode,
-    ).toBe(401);
+    ).toBe(400);
+    // the session that typed it wrong is still signed in (D-078)
+    expect((await call('GET', `${BASE}/me`, { headers: opHeaders(op.token) })).statusCode).toBe(
+      200,
+    );
     // nothing changed: the old password still signs in
     expect(
       (

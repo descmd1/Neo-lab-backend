@@ -74,6 +74,9 @@ const baseSchema = z.object({
   AUTH_MAX_FAILED_LOGINS: intFromString(1, 100).default(5),
   AUTH_MAX_FAILED_LOGINS_PER_ACCOUNT: intFromString(1, 10_000).default(50),
   AUTH_MAX_ATTEMPTS_PER_IP: intFromString(1, 10_000).default(30),
+  // records of discarded changes accepted in any 24 hours (D-079)
+  DEVICE_RECORDS_PER_USER_DAILY: intFromString(1, 1000).default(40),
+  DEVICE_RECORDS_PER_DEVICE_DAILY: intFromString(1, 1000).default(20),
   AUTH_REGISTRATION_INVITE_TTL_DAYS: intFromString(1, 90).default(14),
   AUTH_ATTEMPT_WINDOW_SECONDS: intFromString(1, 86_400).default(900),
   AUTH_ARGON2_MEMORY_KIB: intFromString(8, 1_048_576).default(19_456),
@@ -97,6 +100,7 @@ export interface AppConfig {
   readinessTimeoutMs: number;
   corsOrigins: string[];
   bodyLimitBytes: number;
+  deviceRecords: { perUserDaily: number; perDeviceDaily: number };
   /** false = socket address; a number = trusted proxy hops; true = trust every hop (not allowed when deployed) */
   trustProxy: boolean | number;
   apiDocsEnabled: boolean;
@@ -279,6 +283,10 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
     readinessTimeoutMs: e.READINESS_TIMEOUT_MS,
     corsOrigins,
     bodyLimitBytes: e.BODY_LIMIT_BYTES,
+    deviceRecords: {
+      perUserDaily: e.DEVICE_RECORDS_PER_USER_DAILY,
+      perDeviceDaily: e.DEVICE_RECORDS_PER_DEVICE_DAILY,
+    },
     trustProxy: e.TRUST_PROXY,
     apiDocsEnabled:
       e.ENABLE_API_DOCS === undefined ? !productionLike : e.ENABLE_API_DOCS === 'true',

@@ -16,6 +16,7 @@ import { trustProxyOption } from './platform/http/trust-proxy.js';
 import { createValidationPipe } from './platform/http/validation.js';
 import { createRootLogger, NestPinoLogger } from './platform/logging/logger.js';
 import { requestContext } from './platform/logging/request-context.js';
+import { MAX_DISCARD_BODY_BYTES } from './modules/tenancy/device-record.schema.js';
 
 /** Paths that hold nothing private and are not forced to no-store: health probes and the public API documentation. */
 export function isPublicUncachedPath(url: string): boolean {
@@ -71,6 +72,10 @@ export async function createApp(
   });
 
   const fastify = adapter.getInstance();
+  // the record of discarded changes is small by design (D-079): refuse a large one before reading it
+  fastify.addHook('onRoute', (route) => {
+    if (route.url === '/audit/device-records') route.bodyLimit = MAX_DISCARD_BODY_BYTES;
+  });
   // product photos arrive as the raw image; their own size limit (MEDIA_MAX_BYTES) applies
   fastify.addContentTypeParser(
     ['image/jpeg', 'image/png', 'image/webp'],

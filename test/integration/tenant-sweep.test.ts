@@ -235,6 +235,20 @@ async function seed(label: string, overrides: Record<string, unknown>): Promise<
   s.ids.alert = alerts[0]?.id ?? randomUUID();
   expect(alerts.length, `${label}: expected a low-stock alert`).toBeGreaterThan(0);
 
+  s.ids.deviceRecord = randomUUID();
+  ok(
+    await req('POST', '/audit/device-records', s.attendant, {
+      id: s.ids.deviceRecord,
+      businessId: s.businessId,
+      action: 'outbox.discard',
+      byUserId: s.attendantId,
+      ofUserId: s.attendantId,
+      counts: { sale: 1 },
+      items: [{ kind: 'sale', id: s.ids.sale, productId: rice.id, qty: 1 }],
+    }),
+    204,
+  );
+
   const sub = await req('POST', '/push/subscriptions', s.attendant, {
     endpoint: `https://push.example.test/${marker}-${randomUUID()}`,
     keys: {
@@ -370,6 +384,7 @@ function plan(b: Shop): Record<string, Spec> {
     'GET /reports/weekly': list('/reports/weekly'),
     'GET /reports/export.csv': list(`/reports/export.csv?kind=sales&${range}`),
 
+    'GET /audit/device-records/:recordId': byId(`/audit/device-records/${i.deviceRecord}`),
     'GET /products/:id': byId(`/products/${i.product}`),
     'GET /products/:id/units': byId(`/products/${i.product}/units`),
     'GET /products/:id/convert': byId(
@@ -470,6 +485,17 @@ function plan(b: Shop): Record<string, Spec> {
           ],
         },
       ],
+    }),
+    'POST /audit/device-records': write('/audit/device-records', {
+      id: '9b2f6f0e-6d3c-4d8e-9a7b-0f3b6f1c2a11',
+      at: new Date().toISOString(),
+      deviceId: 'phone-1',
+      businessId: b.businessId,
+      action: 'outbox.discard',
+      byUserId: b.ownerId,
+      ofUserId: b.attendantId,
+      counts: { sale: 1 },
+      items: [],
     }),
     'PATCH /products/:id': write(`/products/${i.product}`, { name: 'renamed by A' }),
     'DELETE /products/:id': write(`/products/${i.product}`),
@@ -647,7 +673,7 @@ describe("another business's ids are refused on every route that takes an id", (
           probed += 1;
         }
       }
-      expect(probed).toBe(3 * 8);
+      expect(probed).toBe(3 * 9);
     });
   }
 });
@@ -685,7 +711,7 @@ describe('writes aimed at another business change nothing there', () => {
       expect(outcomes.length).toBe(
         3 * Object.values(plan(victim)).filter((x) => x.cls === 'write').length,
       );
-      expect(outcomes.length).toBe(3 * 28); // a new write route must be added to the plan
+      expect(outcomes.length).toBe(3 * 29); // a new write route must be added to the plan
       const after = await digest(victim.businessId);
       const changed = Object.keys(before).filter((t) => before[t] !== after[t]);
       expect(changed, `tables of ${to} that changed:\n${outcomes.join('\n')}`).toEqual([]);

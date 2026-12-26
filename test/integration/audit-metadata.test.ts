@@ -32,6 +32,9 @@ const CANARY = {
 /** allowed metadata keys per action (an action with no metadata maps to an empty list) */
 const ALLOWED: Record<string, string[]> = {
   'business.registered': ['currency', 'registrationInviteId', 'openSignUp'],
+  'device.changes_discarded': ['recordId', 'deviceId', 'total', 'itemCount', 'count:sale'],
+  'device.discard_details_viewed': ['recordId'],
+  'device.discard_details_denied': ['permission', 'role', 'resourceType', 'resourceId', 'deviceId'],
   // audit log: access and catalogue changes (ids, field names, counts, fixed reasons only)
   'auth.signed_in': ['via'],
   'auth.sign_in_failed': ['reason'],
@@ -432,6 +435,25 @@ describe('audit metadata holds no personal information', () => {
       token: owner.accessToken,
       body: { acknowledgeChangesSinceCount: true },
     });
+
+    const discardId = randomUUID();
+    await call('POST', '/audit/device-records', {
+      token: owner.accessToken,
+      body: {
+        id: discardId,
+        at: minutesAgo(1),
+        deviceId: owner.deviceId,
+        businessId: t.businessId,
+        action: 'outbox.discard',
+        byUserId: owner.user.id,
+        byUserName: CANARY.renamed,
+        ofUserId: owner.user.id,
+        counts: { sale: 1 },
+        items: [{ kind: 'sale', id: randomUUID(), productName: 'Rice', qty: 1 }],
+      },
+    });
+    await call('GET', `/audit/device-records/${discardId}`, { token: owner.accessToken });
+    await call('GET', `/audit/device-records/${discardId}`, { token: attToken });
 
     const c = await api.db.ownerClient();
     try {
