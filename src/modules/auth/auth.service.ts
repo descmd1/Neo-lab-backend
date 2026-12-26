@@ -130,7 +130,15 @@ export class AuthService {
     );
     if (!(await this.passwords.verify(dto.currentPassword, user.password_hash))) {
       this.rate.recordSignInFailure('password', auth.userId, '-');
-      throw new ApiException('invalid_credentials');
+      // 400, not 401: the session is valid, only the typed password is wrong (D-077). A 401 here makes
+      // a client discard its session.
+      throw new ApiException('validation_failed', 'The current password is not correct.', [
+        {
+          field: 'currentPassword',
+          rule: 'incorrect',
+          message: 'The current password is not correct.',
+        },
+      ]);
     }
     assertPasswordPolicy('newPassword', dto.newPassword, [
       user.email ?? '',

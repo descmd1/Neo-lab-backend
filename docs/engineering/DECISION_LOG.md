@@ -753,3 +753,14 @@ _Options and consequences._
 **6. Role, audit and forced-password tests (no behaviour change).** PR #11 and #12 were reviewed and found correct; tests were added for the temporary-password restriction on every protected route (and after a token refresh), and for audit-log tenant isolation, role limits and the absence of a write route. No permission was changed.
 
 **Still open / not done.** D-018 (hosting; the proxy hop count and where `OPERATOR_MFA_KEY` is stored), a shared rate limiter, the worker is still not started by the Docker image, no prod photo storage, D-013.
+
+### D-077 Release-blocker fixes found by end-to-end testing with the PWA (2026-12-26)
+
+**Status.** Approved by the owner on 2026-12-26. Implemented on `feature/release-blocker-fixes`, on top of D-076; not pushed, merged or deployed.
+
+1. **`GET /reports/summary`** again carries `grossProfitMinor`, `marginPct`, `wasteValueMinor` and `stockValueMinor`. D-067 removed them while costing was inexact; they are now copies of the exact D-068 figures, and every existing field is unchanged. `grossProfitMinor` and `marginPct` cover **costed sales only** (`margin.coverageBps` says how much that is). They are left out, never sent as 0, when there is no figure: `grossProfitMinor` when there were sales but none is costed, `marginPct` when there is no costed revenue. `wasteValueMinor` has the weekly report's meaning (spoilage, downward adjustments, count shortfalls). `costOfSalesMinor` was not restored.
+2. **`POST /products/bulk`** (the PWA's `products.createMany`): 1 to 100 products in one transaction. Invalid input refuses the whole request. A taken name (not archived, any letter case), SKU or barcode leaves that product out and lists it in `rejected`. An id the business already has counts as created, so no mutation receipt is kept. Bulk adds of one business are serialised; `POST /products` and `from-catalogue` do not take that lock, and product names are not unique in the database.
+3. **Wrong current password** on `POST /auth/change-password` is `400 validation_failed` (field `currentPassword`), not `401`: the session is valid, and the PWA discards a session on 401. The check and its attempt counter are unchanged. The Platform Operator password change still answers 401.
+4. **`TRUST_PROXY_DISABLED` warning** now advises a confirmed hop count instead of `true`.
+
+**Not done, by decision:** `GET /activity`, `POST /audit/device-records`, invite-only sign-up, refresh-token reuse behaviour. Sign-up stays open for the pilot; registration codes do not control access.

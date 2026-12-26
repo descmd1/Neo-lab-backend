@@ -100,7 +100,7 @@ Not run against production. Apply to staging first, after a verified backup.
 **Required before production (none done, none attempted):**
 
 1. Generate `OPERATOR_MFA_KEY` and store it in the host's secret store (Render); name its rotation owner; never commit it. Without it the operator sign-in answers 503.
-2. Set `TRUST_PROXY=true` on Render and verify the client address the API sees; run a single API instance.
+2. Set `TRUST_PROXY` to the confirmed number of proxy hops (not `true`, which D-076 refuses in staging and production) on Render and verify the client address the API sees; run a single API instance.
 3. Take a verified database backup, then apply migrations 0013 to 0015 to staging, then production.
 4. Provision at least two operators with their own keys (needed for approvals and Owner recovery), then each one's dashboard credentials.
 5. Backup and restore readiness, monitoring and alerting (including on operator audit activity), and error reporting.
@@ -164,7 +164,7 @@ Not run against production. Apply to staging first, after a verified backup.
 >
 > ### Not production-ready yet (see `docs/engineering/FINAL_OPERATOR_AUTH_DELIVERY_REPORT.md` section 9)
 >
-> Needs `OPERATOR_MFA_KEY`, `TRUST_PROXY=true`, a single API instance, a verified backup and migrations 0013 to 0015, two provisioned operators, a session prune, and decisions on email delivery and audit-email retention.
+> Needs `OPERATOR_MFA_KEY`, `TRUST_PROXY` as a confirmed proxy hop count or `false` (D-076), a single API instance, a verified backup and migrations 0013 to 0015, two provisioned operators, a session prune, and decisions on email delivery and audit-email retention.
 >
 > ### Frontend
 >

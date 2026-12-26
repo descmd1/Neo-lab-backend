@@ -32,6 +32,7 @@ import {
 import type { AuthContext } from '../auth/auth-context.js';
 import type {
   Batch,
+  BulkCreateResult,
   CatalogueTemplate,
   Conflict,
   CostHistoryPoint,
@@ -56,6 +57,7 @@ import {
   pullQuerySchema,
   costHistoryQuerySchema,
   parseOrThrow,
+  productBulkSchema,
   productCreateSchema,
   productPatchSchema,
   purchaseOrderSchema,
@@ -169,6 +171,24 @@ export class ProductsController {
     const id = input.id ?? (typeof raw.productId === 'string' ? raw.productId : undefined);
     if (id === undefined) parseOrThrow(productCreateSchema.required({ id: true }), body);
     await this.inventory.createProduct(auth, key, { ...input, id: id ?? '' });
+  }
+
+  @Post('bulk')
+  @HttpCode(200)
+  @RequirePermission('catalogue.write')
+  @ApiOperation({
+    summary: 'Create several products with their units in one request',
+    description:
+      'Body { products } with 1 to 100 products, each with client-generated product and unit ids. ' +
+      'Invalid input is refused as a whole (400, nothing created). A product whose name, SKU or barcode ' +
+      'is already taken is left out and listed in `rejected`; the others are created. Sending the same ids ' +
+      'again changes nothing and lists them in `created`.',
+  })
+  @ApiBody(OBJECT_BODY)
+  @ApiOkResponse({ description: '{ created: id[], rejected: { id, code, message }[] }' })
+  @ApiErrors(400, 409, 422)
+  createMany(@CurrentAuth() auth: AuthContext, @Body() body: unknown): Promise<BulkCreateResult> {
+    return this.inventory.createProducts(auth, parseOrThrow(productBulkSchema, body));
   }
 
   @Patch(':id')

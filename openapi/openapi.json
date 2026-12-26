@@ -3325,6 +3325,88 @@
         ]
       }
     },
+    "/products/bulk": {
+      "post": {
+        "description": "Body { products } with 1 to 100 products, each with client-generated product and unit ids. Invalid input is refused as a whole (400, nothing created). A product whose name, SKU or barcode is already taken is left out and listed in `rejected`; the others are created. Sending the same ids again changes nothing and lists them in `created`.",
+        "operationId": "ProductsController_createMany",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": true,
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "{ created: id[], rejected: { id, code, message }[] }"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Missing, invalid or expired access token, or the session was ended."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Signed in, but the role does not allow this."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Conflicts with existing data."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Refers to something that does not exist, or breaks a rule."
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Create several products with their units in one request",
+        "tags": [
+          "catalogue"
+        ]
+      }
+    },
     "/products/from-catalogue": {
       "post": {
         "description": "All or nothing. Each item carries a client-generated product `id`, so repeating the request changes nothing (`status: exists`). A product whose name is already in use is skipped with `status: duplicate_name`. `reorderLevelBase` is an exact decimal string (a JSON number is refused).",
@@ -4722,7 +4804,7 @@
     },
     "/reports/summary": {
       "get": {
-        "description": "from and to are local calendar days (YYYY-MM-DD) in the business time zone, both included; at most 366 days. Money figures are exact (integer minor units, cumulative half-up rounding per delivery batch, D-005) and cover only what has a recorded cost: see the coverage fields. Owner and Manager only.",
+        "description": "from and to are local calendar days (YYYY-MM-DD) in the business time zone, both included; at most 366 days. Also carries grossProfitMinor, marginPct, wasteValueMinor and stockValueMinor at the top level. grossProfitMinor and marginPct cover costed sales only and are absent when no figure can be given (see margin.coverageBps). wasteValueMinor is the known cost of spoilage, downward adjustments and count shortfalls. Money figures are exact (integer minor units, cumulative half-up rounding per delivery batch, D-005) and cover only what has a recorded cost: see the coverage fields. Owner and Manager only.",
         "operationId": "ReportsController_summary",
         "parameters": [],
         "responses": {

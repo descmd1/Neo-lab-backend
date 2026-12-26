@@ -640,6 +640,26 @@ export interface paths {
     readonly patch?: never;
     readonly trace?: never;
   };
+  readonly '/products/bulk': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * Create several products with their units in one request
+     * @description Body { products } with 1 to 100 products, each with client-generated product and unit ids. Invalid input is refused as a whole (400, nothing created). A product whose name, SKU or barcode is already taken is left out and listed in `rejected`; the others are created. Sending the same ids again changes nothing and lists them in `created`.
+     */
+    readonly post: operations['ProductsController_createMany'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
   readonly '/products/from-catalogue': {
     readonly parameters: {
       readonly query?: never;
@@ -842,7 +862,7 @@ export interface paths {
     };
     /**
      * Sales, movers, waste and reorder figures for a date range
-     * @description from and to are local calendar days (YYYY-MM-DD) in the business time zone, both included; at most 366 days. Money figures are exact (integer minor units, cumulative half-up rounding per delivery batch, D-005) and cover only what has a recorded cost: see the coverage fields. Owner and Manager only.
+     * @description from and to are local calendar days (YYYY-MM-DD) in the business time zone, both included; at most 366 days. Also carries grossProfitMinor, marginPct, wasteValueMinor and stockValueMinor at the top level. grossProfitMinor and marginPct cover costed sales only and are absent when no figure can be given (see margin.coverageBps). wasteValueMinor is the known cost of spoilage, downward adjustments and count shortfalls. Money figures are exact (integer minor units, cumulative half-up rounding per delivery batch, D-005) and cover only what has a recorded cost: see the coverage fields. Owner and Manager only.
      */
     readonly get: operations['ReportsController_summary'];
     readonly put?: never;
@@ -4041,6 +4061,75 @@ export interface operations {
       };
       /** @description Conflicts with existing data. */
       readonly 409: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly ProductsController_createMany: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': {
+          readonly [key: string]: unknown;
+        };
+      };
+    };
+    readonly responses: {
+      /** @description { created: id[], rejected: { id, code, message }[] } */
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Signed in, but the role does not allow this. */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Conflicts with existing data. */
+      readonly 409: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Refers to something that does not exist, or breaks a rule. */
+      readonly 422: {
         headers: {
           readonly [name: string]: unknown;
         };

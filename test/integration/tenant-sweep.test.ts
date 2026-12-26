@@ -450,6 +450,27 @@ function plan(b: Shop): Record<string, Spec> {
         },
       ],
     }),
+    'POST /products/bulk': write('/products/bulk', {
+      products: [
+        {
+          id: i.product,
+          name: 'overwrite in bulk',
+          category: '',
+          reorderLevelBase: 0,
+          isFavourite: false,
+          units: [
+            {
+              id: i.unit,
+              name: 'kg',
+              factor: 1,
+              isBase: true,
+              isDefaultSale: true,
+              allowFraction: true,
+            },
+          ],
+        },
+      ],
+    }),
     'PATCH /products/:id': write(`/products/${i.product}`, { name: 'renamed by A' }),
     'DELETE /products/:id': write(`/products/${i.product}`),
     'PUT /products/:id/units': write(`/products/${i.product}/units`, [
@@ -664,7 +685,7 @@ describe('writes aimed at another business change nothing there', () => {
       expect(outcomes.length).toBe(
         3 * Object.values(plan(victim)).filter((x) => x.cls === 'write').length,
       );
-      expect(outcomes.length).toBe(3 * 27); // a new write route must be added to the plan
+      expect(outcomes.length).toBe(3 * 28); // a new write route must be added to the plan
       const after = await digest(victim.businessId);
       const changed = Object.keys(before).filter((t) => before[t] !== after[t]);
       expect(changed, `tables of ${to} that changed:\n${outcomes.join('\n')}`).toEqual([]);
