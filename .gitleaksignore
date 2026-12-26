@@ -1,4 +1,4 @@
-# Gitleaks: exact fingerprints of three reviewed false positives (PR #9). Nothing else is suppressed.
+# Gitleaks: exact fingerprints of reviewed false positives. Nothing else is suppressed.
 # Each fingerprint is <commit>:<file>:<rule>:<line>, so it matches one line in one commit only.
 # Investigation and evidence: docs/engineering/PR_9_GITLEAKS_INVESTIGATION.md
 #
@@ -8,3 +8,6 @@
 # Disposable integration-test password fixtures (throwaway operator accounts in test databases the harness drops):
 3f280ad21341a3c7bd927980815f5dc83ed30ac4:test/integration/operator-api.test.ts:generic-api-key:174
 3f280ad21341a3c7bd927980815f5dc83ed30ac4:test/integration/operator-api.test.ts:generic-api-key:179
+#
+# Made-up temporary password of throwaway accounts in a disposable integration-test database (D-078 tests):
+d8d83eb963f436cdcf3afb6fd8946a20cab74357:test/integration/completion.test.ts:generic-api-key:239
