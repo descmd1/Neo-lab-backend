@@ -34,7 +34,7 @@ export function startupWarnings(
     warnings.push({
       code: 'TRUST_PROXY_DISABLED',
       message:
-        'TRUST_PROXY is false: every client behind a reverse proxy appears to share one address, so per-address rate limits are shared by everyone. Set TRUST_PROXY=true when the API runs behind a trusted proxy.',
+        'TRUST_PROXY is false: every client behind a reverse proxy appears to share one address, so per-address rate limits are shared by everyone. When the API runs behind a proxy, set TRUST_PROXY to the confirmed number of trusted proxy hops (1 to 10); keep "false" if clients reach it directly.',
     });
   }
   return warnings;

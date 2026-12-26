@@ -117,7 +117,7 @@ export interface WeeklySummary {
   generatedAt: string;
 }
 
-/** The report the PWA already knew (`GET /reports/summary`), without any cost-based figure. */
+/** The report the PWA already knew (`GET /reports/summary`). Cost figures are exact (D-068). */
 export interface ReportSummary {
   from: string;
   to: string;
@@ -150,6 +150,18 @@ export interface ReportSummary {
   }[];
   margin: MarginReport;
   stockValue: { valueMinor: number; complete: boolean };
+  /*
+   * Flat copies of figures above, under the names the PWA reads (D-077). All are cost figures: they are on the
+   * cost-redaction list, and the route needs `report.view`.
+   */
+  /** `margin.grossMarginMinor`; absent when there were sales but none has a known cost */
+  grossProfitMinor?: number;
+  /** `margin.grossMarginBps / 100`, a percentage of the COSTED sales; absent when there are none to divide by */
+  marginPct?: number;
+  /** known cost of every loss in the period (spoilage, downward adjustments, count shortfalls), as in the weekly report */
+  wasteValueMinor: number;
+  /** `stockValue.valueMinor`; see `stockValue.complete` */
+  stockValueMinor: number;
   withheld: WithheldFigure[];
   generatedAt: string;
 }

@@ -56,6 +56,14 @@ describe('startupWarnings', () => {
     ).toEqual(['OPERATOR_MFA_KEY_UNSET']);
   });
 
+  it('advises a proxy hop count and never TRUST_PROXY=true', () => {
+    const message = startupWarnings(deployed('production')).find(
+      (w) => w.code === 'TRUST_PROXY_DISABLED',
+    )?.message;
+    expect(message).toContain('number of trusted proxy hops (1 to 10)');
+    expect(message).not.toMatch(/TRUST_PROXY=true/i);
+  });
+
   it('is silent when both are set correctly', () => {
     expect(
       startupWarnings(deployed('production', { OPERATOR_MFA_KEY: goodKey(), TRUST_PROXY: 'true' })),

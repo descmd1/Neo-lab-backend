@@ -38,7 +38,11 @@ export class ReportsController {
   @RequirePermission('report.view')
   @ApiOperation({
     summary: 'Sales, movers, waste and reorder figures for a date range',
-    description: `${PERIOD}${WITHHELD}`,
+    description:
+      `${PERIOD}Also carries grossProfitMinor, marginPct, wasteValueMinor and stockValueMinor at the top level. ` +
+      'grossProfitMinor and marginPct cover costed sales only and are absent when no figure can be given ' +
+      '(see margin.coverageBps). wasteValueMinor is the known cost of spoilage, downward adjustments and ' +
+      `count shortfalls. ${WITHHELD}`,
   })
   @ApiOkResponse({ description: 'ReportSummary' })
   @ApiErrors(400)

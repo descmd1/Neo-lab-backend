@@ -439,6 +439,43 @@ describe('brute-force protection', () => {
 });
 
 describe('POST /auth/change-password', () => {
+  it('answers a wrong current password with 400 and leaves the session fully working', async () => {
+    const t = await api.register();
+    const change = (currentPassword: string) =>
+      api.call('POST', '/auth/change-password', {
+        token: t.owner.accessToken,
+        body: { currentPassword, newPassword: 'another-long-passphrase-42' },
+      });
+    const wrong = await change('definitely-not-the-password');
+    expect(wrong.statusCode, wrong.body).toBe(400);
+    expect(wrong.json()).toMatchObject({
+      code: 'validation_failed',
+      details: [
+        {
+          field: 'currentPassword',
+          rule: 'incorrect',
+          message: 'The current password is not correct.',
+        },
+      ],
+    });
+    expect((await api.call('GET', '/me', { token: t.owner.accessToken })).statusCode).toBe(200);
+    const refreshed = await api.call('POST', '/auth/refresh', {
+      body: { refreshToken: t.owner.refreshToken },
+    });
+    expect(refreshed.statusCode, refreshed.body).toBe(200);
+    expect((await change(STRONG_PASSWORD)).statusCode).toBe(204);
+  });
+
+  it('still answers 401 when there is no valid session', async () => {
+    for (const token of [undefined, 'not-a-real-token']) {
+      const res = await api.call('POST', '/auth/change-password', {
+        ...(token === undefined ? {} : { token }),
+        body: { currentPassword: STRONG_PASSWORD, newPassword: 'another-long-passphrase-42' },
+      });
+      expect(res.statusCode).toBe(401);
+    }
+  });
+
   it('changes the password, signs other devices out and keeps this one', async () => {
     const t = await api.register();
     const second = (await api.login(t.email)).json<{ accessToken: string; refreshToken: string }>();
@@ -466,8 +503,8 @@ describe('POST /auth/change-password', () => {
       token: t.owner.accessToken,
       body: { currentPassword: 'not-my-password-1', newPassword: 'a-brand-new-passphrase-42' },
     });
-    expect(res.statusCode).toBe(401);
-    expect(res.json<ErrorBody>().code).toBe('invalid_credentials');
+    expect(res.statusCode).toBe(400);
+    expect(res.json<ErrorBody>().code).toBe('validation_failed');
     expect((await api.login(t.email)).statusCode).toBe(200);
   });
 
@@ -598,7 +635,8 @@ describe('progressive delay (pilot decision: slow the guesser, not the owner)', 
             newPassword: 'another-long-passphrase-1',
           },
         });
-        expect(res.statusCode).toBe(401);
+        // the third attempt is still a wrong password, not a throttle: AUTH_MAX_ATTEMPTS_PER_IP is 2 here
+        expect(res.statusCode).toBe(400);
       }
       const ok = await t.call('POST', '/auth/change-password', {
         token: b.owner.accessToken,

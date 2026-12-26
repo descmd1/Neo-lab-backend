@@ -274,6 +274,32 @@ export const productCreateSchema = z.object({
 });
 export type ProductCreateInput = z.infer<typeof productCreateSchema>;
 
+/** The most products one bulk request may carry (the PWA splits larger selections). */
+export const PRODUCTS_BULK_MAX = 100;
+
+/** POST /products/bulk (D-077): the PWA's whole products with their client-generated ids. */
+export const productBulkSchema = z.object({
+  products: z
+    .array(productCreateSchema.required({ id: true }))
+    .min(1)
+    .max(PRODUCTS_BULK_MAX)
+    .superRefine((products, ctx) => {
+      const productIds = new Set<string>();
+      const unitIds = new Set<string>();
+      products.forEach((p, i) => {
+        if (productIds.has(p.id.toLowerCase()))
+          ctx.addIssue({ code: 'custom', path: [i, 'id'], message: 'is used twice' });
+        productIds.add(p.id.toLowerCase());
+        p.units.forEach((u, j) => {
+          if (unitIds.has(u.id.toLowerCase()))
+            ctx.addIssue({ code: 'custom', path: [i, 'units', j, 'id'], message: 'is used twice' });
+          unitIds.add(u.id.toLowerCase());
+        });
+      });
+    }),
+});
+export type ProductBulkInput = z.infer<typeof productBulkSchema>;
+
 export const supplierSchema = z.object({
   id: uuid,
   name: z.string().trim().min(1).max(200),
