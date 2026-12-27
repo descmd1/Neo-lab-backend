@@ -70,7 +70,7 @@ export interface paths {
     readonly put?: never;
     /**
      * Record a phone's unsent changes that were thrown away
-     * @description Body DeviceAuditRecord. The signed-in user must be `byUserId` and `businessId` their business; only an owner or manager may record someone else's changes (`ofUserId`). At most 200 items and 128 KiB; `kind` is a known change type, `id` a UUID, `productName` at most 80 characters and dropped when the server knows the product. The audit log keeps a summary; the items are kept 90 days. Once per record id: the same id with other content is 409 `idempotency_conflict`. Limited per user and per device per 24 hours (429).
+     * @description Body DeviceAuditRecord. The signed-in user must be `byUserId` and `businessId` their business; only an owner or manager may record someone else's changes (`ofUserId`). At most 500 items and 128 KiB; `kind` is a known change type, `id` a UUID, `productName` is dropped when the server knows the product and otherwise stored cut to 80 characters. The audit log keeps a summary; the items are kept 90 days. Once per record id: the same id with other content is 409 `idempotency_conflict`. Limited per user and per device per 24 hours (429).
      */
     readonly post: operations['AuditLogController_record'];
     readonly delete?: never;
@@ -728,7 +728,10 @@ export interface paths {
       readonly cookie?: never;
     };
     readonly get?: never;
-    /** Create or update a purchase order */
+    /**
+     * Create or update a purchase order
+     * @description A new order is `draft` or `sent`. `draft` → `sent` → `received`; a draft or sent order can be `cancelled`; nothing goes back, and a received or cancelled order cannot be changed (409 with `details[0].rule` `invalid_status_transition`, `order_closed` or `supplier_fixed`). A sent or received order needs a line; each line names a product of the business and one of its units, once (400).
+     */
     readonly put: operations['SuppliersController_purchaseOrder'];
     readonly post?: never;
     readonly delete?: never;
@@ -1118,7 +1121,7 @@ export interface paths {
     };
     /**
      * Every stock movement of one product, in replay order
-     * @description Owner and Manager get the full history. An Attendant gets a restricted operational history: only sales, voids, deliveries and spoilage, without adjustments, counts or variance, without user, device, sequence, note or flag details, and without any cost. Deliveries, sales, voids, spoilage, adjustments and counts with the server-computed change, the FEFO batch allocations of each removal, and for a count the expected stock and variance at its replay position. Quantities are exact decimal strings in base units. Cost fields are removed for roles without cost.view.
+     * @description Owner and Manager get the full history. An Attendant gets a restricted operational history: only sales, voids, deliveries and spoilage, without adjustments, counts or variance, without user, device, sequence, note or flag details, and without any cost. Deliveries, sales, voids, spoilage, adjustments and counts with the server-computed change, the FEFO batch allocations of each removal, and for a count the expected stock and variance at its replay position. Quantities are exact decimal strings in base units. Cost fields are removed for roles without cost.view. Without `limit` every movement is returned. With `limit` only the newest that many are, oldest first; send the first `eventId` received as `before` for the ones older than it.
      */
     readonly get: operations['StockController_movements'];
     readonly put?: never;
@@ -5498,7 +5501,12 @@ export interface operations {
   };
   readonly StockController_movements: {
     readonly parameters: {
-      readonly query?: never;
+      readonly query?: {
+        /** @description eventId of a movement of this product */
+        readonly before?: unknown;
+        /** @description 1 to 500 */
+        readonly limit?: unknown;
+      };
       readonly header?: never;
       readonly path: {
         readonly productId: string;

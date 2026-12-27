@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { Logger } from '@nestjs/common';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DeviceRecordRetention } from '../../src/modules/tenancy/device-record-retention.js';
+import {
+  migrateDown,
+  migrateUp,
+  resolveMigrationsDir,
+} from '../../src/platform/database/migrator.js';
 import { startApi, type Api, type Session, type Tenant } from '../support/api.js';
 
 /** D-079: what is kept of changes thrown away on a phone, for how long, and who may see it. */
@@ -190,20 +196,32 @@ describe('what is stored', () => {
 });
 
 describe('size and content limits', () => {
-  it('accepts 200 items and names of 80 characters; refuses more', async () => {
+  it('accepts 500 items and refuses more; a long name is stored cut to 80 characters', async () => {
     const { t, attendant } = await shop();
     const items = (n: number) => Array.from({ length: n }, () => saleItem());
-    expect((await post(attendant, record(t, attendant, { items: items(200) }))).statusCode).toBe(
+    expect((await post(attendant, record(t, attendant, { items: items(500) }))).statusCode).toBe(
       204,
     );
-    expect((await post(attendant, record(t, attendant, { items: items(201) }))).statusCode).toBe(
+    expect((await post(attendant, record(t, attendant, { items: items(501) }))).statusCode).toBe(
       400,
     );
     const named = (productName: string) =>
       post(attendant, record(t, attendant, { items: [saleItem({ productName })] }));
     expect((await named('n'.repeat(80))).statusCode).toBe(204);
-    expect((await named('n'.repeat(81))).statusCode).toBe(400);
-    expect(await details(t.businessId)).toBe(2);
+    // several names joined into one, as the app sends for a bulk add (D-087)
+    const joined = Array.from({ length: 40 }, (_, i) => `Unsent product ${i} \u{1F35A}`).join(', ');
+    const body = record(t, attendant, { items: [saleItem({ productName: joined })] });
+    expect((await post(attendant, body)).statusCode).toBe(204);
+    expect((await post(attendant, body)).statusCode).toBe(204); // the retry is still the same record
+    const [row] = await sql<{ items: { productName: string }[] }>(
+      'SELECT items FROM device_discard_record WHERE record_id = $1',
+      [body.id],
+    );
+    const stored = row?.items[0]?.productName ?? '';
+    expect(Array.from(stored).length).toBeLessThanOrEqual(80);
+    expect(joined.startsWith(stored)).toBe(true);
+    expect((await named('n'.repeat(10_001))).statusCode).toBe(400);
+    expect(await details(t.businessId)).toBe(3);
   });
 
   it.each([
@@ -392,5 +410,77 @@ describe('90-day retention', () => {
     expect(left.map((r) => r.record_id).sort()).toEqual([fresh.id, nearly].sort());
     expect(await details(other.t.businessId)).toBe(0);
     expect(await summaries(t.businessId)).toBe(before);
+  });
+
+  it('is unaffected by an application clock that runs ahead of the database', async () => {
+    const { t, attendant } = await shop();
+    const expired = await aged(t.businessId, attendant.user.id, attendant.deviceId, 95);
+    const nearly = await aged(t.businessId, attendant.user.id, attendant.deviceId, 89);
+    api.clock.advanceDays(30);
+    try {
+      const result = await api.app.get(DeviceRecordRetention).runOnce();
+      expect(result.failed).toBe(0);
+      const left = await sql<{ record_id: string }>(
+        'SELECT record_id FROM device_discard_record WHERE business_id = $1',
+        [t.businessId],
+      );
+      expect(left.map((r) => r.record_id)).toEqual([nearly]);
+      expect(left.map((r) => r.record_id)).not.toContain(expired);
+    } finally {
+      api.clock.advanceDays(-30);
+    }
+  });
+
+  it('logs a business that fails and still cleans the others', async () => {
+    const stuck = await shop();
+    const fine = await shop();
+    for (const s of [stuck, fine])
+      await aged(s.t.businessId, s.attendant.user.id, s.attendant.deviceId, 100);
+    const logged = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const blocker = await api.db.ownerClient();
+    try {
+      await blocker.query('BEGIN');
+      await blocker.query('SELECT 1 FROM device_discard_record WHERE business_id = $1 FOR UPDATE', [
+        stuck.t.businessId,
+      ]);
+      const result = await api.app.get(DeviceRecordRetention).runOnce();
+      expect(result.failed).toBe(1);
+      expect(await details(fine.t.businessId)).toBe(0);
+      expect(await details(stuck.t.businessId)).toBe(1);
+      expect(logged).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'device_retention_business_failed',
+          businessId: stuck.t.businessId,
+          code: '55P03',
+        }),
+      );
+    } finally {
+      await blocker.query('ROLLBACK');
+      await blocker.end();
+      logged.mockRestore();
+    }
+    // the next pass picks it up
+    expect((await api.app.get(DeviceRecordRetention).runOnce()).failed).toBe(0);
+    expect(await details(stuck.t.businessId)).toBe(0);
+  }, 30_000);
+});
+
+describe('rolling back the larger item limit (migration 0020)', () => {
+  it('keeps records already stored with more than 200 items', async () => {
+    const { t, attendant } = await shop();
+    const items = Array.from({ length: 300 }, () => saleItem());
+    expect((await post(attendant, record(t, attendant, { items }))).statusCode).toBe(204);
+    const client = await api.db.ownerClient();
+    const dir = resolveMigrationsDir(undefined);
+    try {
+      expect(await migrateDown(client, dir, 1)).toEqual(['0020_discard_items']);
+      expect(await details(t.businessId)).toBe(1);
+      // and new ones are held to the old limit again
+      expect((await post(attendant, record(t, attendant, { items }))).statusCode).toBe(422);
+      await migrateUp(client, dir);
+    } finally {
+      await client.end();
+    }
+    expect((await post(attendant, record(t, attendant, { items }))).statusCode).toBe(204);
   });
 });

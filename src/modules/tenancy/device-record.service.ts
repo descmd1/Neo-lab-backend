@@ -8,7 +8,11 @@ import { claimIdempotencyKey } from '../../platform/database/idempotency.js';
 import { ApiException } from '../../platform/http/errors.js';
 import type { AuthContext } from '../auth/auth-context.js';
 import { AuditService } from '../auth/audit.service.js';
-import type { DeviceRecordInput, DiscardItemInput } from './device-record.schema.js';
+import {
+  MAX_DISCARD_NAME,
+  type DeviceRecordInput,
+  type DiscardItemInput,
+} from './device-record.schema.js';
 
 /** Pilot retention for discard details (D-079). Separate from D-013, which stays open. */
 export const DISCARD_RETENTION_DAYS = 90;
@@ -145,7 +149,7 @@ export class DeviceRecordService {
         ])
         .where('r.record_id', '=', recordId)
         // expired is gone, whether or not the cleanup has run yet
-        .where('r.expires_at', '>', this.clock.now())
+        .where('r.expires_at', '>', sql<Date>`now()`)
         .executeTakeFirst();
       if (row === undefined) throw new ApiException('not_found');
 
@@ -258,6 +262,10 @@ export class DeviceRecordService {
           productName = undefined;
           matchedByName = true;
         }
+      }
+      // cut only now: matching above needs the whole name
+      if (productName !== undefined) {
+        productName = Array.from(productName).slice(0, MAX_DISCARD_NAME).join('').trimEnd();
       }
       let unitId = i.unitId;
       let unitName = i.unitName;

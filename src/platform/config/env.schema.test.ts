@@ -8,7 +8,7 @@ const DEV = {
 const PROD = {
   APP_ENV: 'production',
   DATABASE_URL: 'postgres://u:secret-pw@db.internal:5432/afro',
-  DATABASE_SSL: 'require',
+  DATABASE_SSL: 'verify-full',
   CORS_ORIGINS: 'https://app.example.com',
   AUTH_JWT_SECRET: 'test-only-'.repeat(5), // synthetic, 45 characters; not a real secret
 };
@@ -73,12 +73,18 @@ describe('parseConfig', () => {
     const c = parseConfig(PROD);
     expect(c.isProductionLike).toBe(true);
     expect(c.apiDocsEnabled).toBe(false);
-    expect(c.database.ssl).toBe('require');
+    expect(c.database.ssl).toBe('verify-full');
   });
 
   it.each([
     ['missing DATABASE_SSL', { DATABASE_SSL: undefined }, 'DATABASE_SSL: required'],
-    ['DATABASE_SSL=disable', { DATABASE_SSL: 'disable' }, 'must not be "disable"'],
+    ['DATABASE_SSL=disable', { DATABASE_SSL: 'disable' }, 'must be "verify-full"'],
+    ['DATABASE_SSL=require', { DATABASE_SSL: 'require' }, 'must be "verify-full"'],
+    [
+      'sslmode in the URL',
+      { DATABASE_URL: 'postgres://app:pw@db.internal:5432/afro?sslmode=no-verify' },
+      'must not set sslmode',
+    ],
     ['wildcard CORS', { CORS_ORIGINS: '*' }, 'wildcard'],
     ['debug logging', { LOG_LEVEL: 'debug' }, 'debug/trace is not allowed'],
     ['test database name', { DATABASE_URL: 'postgres://u:p@h/test' }, 'named "test"'],
@@ -281,5 +287,57 @@ describe('alerts worker and push settings (D-065)', () => {
     ] as const) {
       expect(problems({ ...DEV, [name]: value })).toEqual([expect.stringContaining(name)]);
     }
+  });
+});
+
+describe('TLS parameters in DATABASE_URL', () => {
+  const url = 'postgres://u:secret-pw@db.internal:5432/afro';
+  const rejected = /DATABASE_URL: must not set sslmode or other ssl parameters/;
+
+  it.each([
+    'sslmode=no-verify',
+    'sslmode=disable',
+    'sslmode=verify-full',
+    'ssl=false',
+    'ssl=0',
+    'sslrootcert=/tmp/ca.pem',
+    'sslcert=/tmp/c.pem',
+    'sslkey=/tmp/k.pem',
+    'sslnegotiation=direct',
+    'application_name=api&sslmode=require',
+    // percent-encoded names, which the driver decodes
+    '%73slmode=no-verify',
+    'ssl%6Dode=disable',
+    '%73%73%6C=0',
+    'uselibpqcompat=true&%73slmode=require',
+    's\tslmode=no-verify',
+    // mixed case, encoded or not
+    'SSLMode=no-verify',
+    'Ssl=false',
+    '%53SLMODE=disable',
+  ])('refuses %j in staging and production, without echoing the URL', (query) => {
+    for (const APP_ENV of ['staging', 'production']) {
+      const found = problems({ ...PROD, APP_ENV, DATABASE_URL: `${url}?${query}` });
+      expect(found.join('\n'), APP_ENV).toMatch(rejected);
+      expect(found.join('\n')).not.toContain('secret-pw');
+    }
+  });
+
+  it('accepts a production URL without them, with verify-full', () => {
+    for (const DATABASE_URL of [
+      url,
+      `${url}?application_name=api&connect_timeout=5`,
+      // "ssl" inside a value or in the password is not a parameter name
+      'postgres://u:ssl%3Dx@db.internal:5432/afro?application_name=sslmode',
+    ])
+      expect(parseConfig({ ...PROD, DATABASE_URL }).database.ssl, DATABASE_URL).toBe('verify-full');
+  });
+
+  it('leaves local development as it was', () => {
+    const c = parseConfig({
+      APP_ENV: 'development',
+      DATABASE_URL: 'postgres://u:pw@localhost:54329/afro_dev?sslmode=disable',
+    });
+    expect(c.database.ssl).toBe('disable');
   });
 });

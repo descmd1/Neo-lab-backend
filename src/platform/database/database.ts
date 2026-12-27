@@ -3,6 +3,7 @@ import { Kysely, PostgresDialect, sql, type Transaction } from 'kysely';
 import pg from 'pg';
 import { APP_CONFIG, type AppConfig } from '../config/config.js';
 import type { DB } from './db-types.js';
+import { databaseSsl } from './ssl.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -16,18 +17,12 @@ export function createPool(config: AppConfig['database']): pg.Pool {
       return pg.types.getTypeParser(oid, format) as unknown;
     }) as pg.CustomTypesConfig['getTypeParser'],
   };
-  const ssl =
-    config.ssl === 'disable'
-      ? false
-      : config.ssl === 'verify-full'
-        ? { rejectUnauthorized: true }
-        : { rejectUnauthorized: false };
   return new pg.Pool({
     connectionString: config.url,
     max: config.poolMax,
     connectionTimeoutMillis: config.connectTimeoutMs,
     idleTimeoutMillis: 30_000,
-    ssl,
+    ssl: databaseSsl(config),
     // queries are bounded so a stuck statement cannot hold a request or a connection forever
     statement_timeout: 30_000,
     types,

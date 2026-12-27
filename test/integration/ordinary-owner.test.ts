@@ -250,14 +250,18 @@ describe('migration 0018 on a database that already has businesses', () => {
         expect(await listed()).toEqual([]); // the fault: nothing found, no error
 
         const dir = resolveMigrationsDir(undefined);
-        expect(await migrateUp(c, dir)).toEqual(['0018_business_directory']);
+        expect(await migrateUp(c, dir, { upTo: '0018_business_directory' })).toEqual([
+          '0018_business_directory',
+        ]);
         expect(await listed()).toEqual([{ business_id: id }]);
         const forced = await c.query<{ relforcerowsecurity: boolean }>(
           `SELECT relforcerowsecurity FROM pg_class WHERE relname = 'business'`,
         );
         expect(forced.rows[0]?.relforcerowsecurity).toBe(true);
         expect(await migrateDown(c, dir, 1)).toEqual(['0018_business_directory']);
-        expect(await migrateUp(c, dir)).toEqual(['0018_business_directory']);
+        expect(await migrateUp(c, dir, { upTo: '0018_business_directory' })).toEqual([
+          '0018_business_directory',
+        ]);
         expect(await listed()).toEqual([{ business_id: id }]);
       } finally {
         await c.end();

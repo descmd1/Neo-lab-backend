@@ -11,7 +11,7 @@ const deployed = (appEnv: 'staging' | 'production', extra: Record<string, string
   parseConfig({
     APP_ENV: appEnv,
     DATABASE_URL: `postgres://runtime:${DB_PASSWORD_CANARY}@db.example.com:5432/afro_${appEnv}`,
-    DATABASE_SSL: 'require',
+    DATABASE_SSL: 'verify-full',
     AUTH_JWT_SECRET: JWT,
     CORS_ORIGINS: 'https://app.example.com',
     ...extra,

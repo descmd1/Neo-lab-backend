@@ -20,6 +20,7 @@ import {
 import type { OperatorContext } from '../auth/operator-session.service.js';
 import { OperatorSessionService } from '../auth/operator-session.service.js';
 import { assertPasswordPolicy, PasswordService } from '../auth/password.service.js';
+import { isOperatorTemporaryPassword } from '../auth/operator-temporary-password.js';
 import { RateLimitService } from '../auth/rate-limit.service.js';
 import type {
   OperatorEnrolmentConfirmedDto,
@@ -121,13 +122,17 @@ export class OperatorAuthService {
       await this.refusal(found.operator_id, 'operator.session_login_refused', 'operator_disabled');
       throw new ApiException('account_deactivated');
     }
-    this.rate.clearSignInFailures('operator-login', subject, ip);
-    const stage = found.must_change_password
-      ? 'password_change'
-      : found.totp_enrolled_at === null
-        ? 'mfa_enrolment'
-        : 'mfa_required';
-    const issued = await this.db.withBusiness(randomUUID(), async (trx) => {
+    const outcome = await this.db.withBusiness(randomUUID(), async (trx) => {
+      // D-088: the password was checked outside this transaction, so look again with the row locked.
+      // A reset, change or disable has either committed (seen here) or waits and ends this session.
+      const current = await this.lockCredential(trx, found.operator_id);
+      if (current?.password_hash !== found.password_hash) return { kind: 'bad_password' as const };
+      if (current.status !== 'active') return { kind: 'disabled' as const };
+      const stage = current.must_change_password
+        ? ('password_change' as const)
+        : current.totp_enrolled_at === null
+          ? ('mfa_enrolment' as const)
+          : ('mfa_required' as const);
       const session = await this.sessions.create(trx, found.operator_id, stage);
       await this.audit.record(trx, {
         operatorId: found.operator_id,
@@ -136,13 +141,62 @@ export class OperatorAuthService {
         reason: 'Password accepted; waiting for the next step',
         metadata: { nextStep: stage },
       });
-      return session;
+      return { kind: 'ok' as const, stage, session };
     });
+    if (outcome.kind === 'bad_password') {
+      this.rate.recordSignInFailure('operator-login', subject, ip);
+      await this.refusal(found.operator_id, 'operator.session_login_refused', 'bad_password');
+      throw new ApiException('invalid_credentials');
+    }
+    if (outcome.kind === 'disabled') {
+      await this.refusal(found.operator_id, 'operator.session_login_refused', 'operator_disabled');
+      throw new ApiException('account_deactivated');
+    }
+    this.rate.clearSignInFailures('operator-login', subject, ip);
     return {
-      status: NEXT[stage],
-      sessionToken: issued.token,
-      expiresAt: issued.expiresAt.toISOString(),
+      status: NEXT[outcome.stage],
+      sessionToken: outcome.session.token,
+      expiresAt: outcome.session.expiresAt.toISOString(),
     };
+  }
+
+  /**
+   * Locks the operator's credential row until the transaction ends. Every change to a sign-in takes
+   * this lock (the command line's reset and disable included), so what is read after it is current.
+   */
+  private async lockCredential(trx: Tx, operatorId: string) {
+    const credential = await trx
+      .selectFrom('operator_credential')
+      .select(['password_hash', 'must_change_password', 'totp_secret_enc', 'totp_enrolled_at'])
+      .where('operator_id', '=', operatorId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (credential === undefined) return undefined;
+    // a separate statement, so a disable that committed while we waited for the lock is seen
+    const account = await trx
+      .selectFrom('operator_account')
+      .select('status')
+      .where('id', '=', operatorId)
+      .executeTakeFirst();
+    return { ...credential, status: account?.status };
+  }
+
+  /**
+   * For a request that already has a session: it must still be live once the lock is held, because
+   * the check made on arrival may be out of date.
+   */
+  private async lockLiveSession(trx: Tx, operator: OperatorContext) {
+    const current = await this.lockCredential(trx, operator.operatorId);
+    const session = await trx
+      .selectFrom('operator_session')
+      .select('id')
+      .where('id', '=', operator.sessionId)
+      .where('revoked_at', 'is', null)
+      .executeTakeFirst();
+    if (current?.status !== 'active' || session === undefined) {
+      throw new ApiException('unauthenticated');
+    }
+    return current;
   }
 
   /** Never throws: the caller refuses the request whatever happens here. */
@@ -187,6 +241,8 @@ export class OperatorAuthService {
 
   async revokeAll(operator: OperatorContext): Promise<void> {
     await this.db.withBusiness(randomUUID(), async (trx) => {
+      // so that a sign-in under way is either finished (and ended here) or starts after this
+      await this.lockCredential(trx, operator.operatorId);
       const n = await this.sessions.revokeAll(trx, operator.operatorId, 'revoked_by_operator');
       await this.audit.record(trx, {
         operatorId: operator.operatorId,
@@ -255,6 +311,20 @@ export class OperatorAuthService {
       cred.email.split('@')[0] ?? '',
       operator.handle,
     ]);
+    // D-089: as for business users (D-085), the temporary password is refused under any spelling
+    if (isOperatorTemporaryPassword(dto.newPassword)) {
+      throw new ApiException(
+        'validation_failed',
+        'Choose a password different from the temporary one.',
+        [
+          {
+            field: 'newPassword',
+            rule: 'sameAsCurrent',
+            message: 'Choose a password different from the temporary one.',
+          },
+        ],
+      );
+    }
     if (await this.passwords.verify(dto.newPassword, cred.password_hash)) {
       throw new ApiException(
         'validation_failed',
@@ -265,6 +335,8 @@ export class OperatorAuthService {
     const now = this.clock.now();
     const keys = needsFactor ? this.keys() : undefined;
     const changed = await this.db.withBusiness(randomUUID(), async (trx) => {
+      // a reset or change since the check above ended this session, and must not be overwritten
+      await this.lockLiveSession(trx, operator);
       if (needsFactor && keys !== undefined) {
         const factor = await this.consumeSecondFactor(
           trx,
@@ -304,8 +376,9 @@ export class OperatorAuthService {
     const keys = this.keys();
     const cred = await this.credential(operator.operatorId);
     const secret = newTotpSecret();
-    await this.db.withBusiness(randomUUID(), (trx) =>
-      trx
+    await this.db.withBusiness(randomUUID(), async (trx) => {
+      await this.lockLiveSession(trx, operator);
+      await trx
         .updateTable('operator_credential')
         .set({
           totp_secret_enc: encryptSecret(keys.current, operator.operatorId, secret),
@@ -313,8 +386,8 @@ export class OperatorAuthService {
         })
         .where('operator_id', '=', operator.operatorId)
         .where('totp_enrolled_at', 'is', null)
-        .execute(),
-    );
+        .execute();
+    });
     return { secret, otpauthUri: otpauthUri(secret, cred.email) };
   }
 
@@ -346,6 +419,11 @@ export class OperatorAuthService {
     if (step === undefined) await this.mfaFailed(operator, ip);
     const recovery = newRecoveryCodes();
     const session = await this.db.withBusiness(randomUUID(), async (trx) => {
+      const current = await this.lockLiveSession(trx, operator);
+      // the code was checked against this secret: not against one started since
+      if (current.totp_secret_enc !== cred.totp_secret_enc) {
+        throw new ApiException('conflict', 'Start enrolment again.');
+      }
       const ok = await trx
         .updateTable('operator_credential')
         .set({
@@ -399,6 +477,7 @@ export class OperatorAuthService {
     }
     const now = this.clock.now();
     const session = await this.db.withBusiness(randomUUID(), async (trx) => {
+      await this.lockLiveSession(trx, operator);
       const factor = await this.consumeSecondFactor(trx, operator.operatorId, cred, keys, dto, now);
       if (!factor.ok) return undefined;
       // A recovery code means the authenticator is unavailable (lost, replaced or compromised). It signs the

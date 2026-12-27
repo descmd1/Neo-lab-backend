@@ -20,6 +20,7 @@ import type {
   StaffMemberDto,
   UpdateStaffDto,
 } from './dto/tenancy.dto.js';
+import { lookalikeForm } from '../auth/password-lookalike.js';
 import { loadActor, recordDenial } from './staff-support.js';
 
 const HOUR_MS = 3_600_000;
@@ -120,6 +121,8 @@ export class StaffService {
     this.rate.hitIp('staff-create', ip);
     this.rate.hitIp('staff-create-business', auth.businessId);
     const passwordHash = await this.passwords.hash(dto.temporaryPassword);
+    // D-085: kept so the person can never make it their own password
+    const temporaryHash = await this.passwords.hash(lookalikeForm(dto.temporaryPassword));
     const outcome = await this.db.withBusiness(auth.businessId, async (trx) => {
       const actor = await loadActor(trx, auth);
       const decision = authorizeInvite(actor.role, dto.role);
@@ -145,6 +148,7 @@ export class StaffService {
           email: dto.email ?? null,
           phone: dto.phone ?? null,
           password_hash: passwordHash,
+          temporary_password_hash: temporaryHash,
           must_change_password: true,
         })
         .returning(STAFF_COLUMNS)

@@ -20,8 +20,11 @@ export const DISCARD_KINDS = [
 ] as const;
 export const DiscardKind = z.enum(DISCARD_KINDS);
 
-export const MAX_DISCARD_ITEMS = 200;
+export const MAX_DISCARD_ITEMS = 500;
+/** a name is stored cut to this; a longer one is accepted, because refusing loses the whole record */
 export const MAX_DISCARD_NAME = 80;
+/** a phone may join several names into one; the body limit is the real bound */
+const MAX_DISCARD_NAME_SENT = 10_000;
 /** whole request, in bytes; larger is refused before it is read */
 export const MAX_DISCARD_BODY_BYTES = 128 * 1024;
 
@@ -38,7 +41,7 @@ const item = z.object({
   kind: DiscardKind,
   id: z.uuid(),
   productId: z.uuid().optional(),
-  productName: typed(MAX_DISCARD_NAME).optional(),
+  productName: typed(MAX_DISCARD_NAME_SENT).optional(),
   qty: quantity.optional(),
   unitId: z.uuid().optional(),
   unitName: typed(50).optional(),

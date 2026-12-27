@@ -149,6 +149,52 @@ describe('a temporary password cannot become the permanent one', () => {
     expect((await reset(temporary)).statusCode).toBe(400);
     expect((await reset(chosen)).statusCode).toBe(204);
   });
+
+  /** the temporary password, spelt so that it looks the same */
+  const lookalikes = {
+    'full-width characters': Array.from(temporary)
+      .map((c) => String.fromCodePoint((c.codePointAt(0) ?? 0) + 0xfee0))
+      .join(''),
+    'a Cyrillic letter': temporary.replace('e', '\u0435'),
+    'a zero-width space': temporary.replace('-', '\u200b-'),
+    'a non-breaking hyphen': temporary.replace('-', '\u2011'),
+  };
+
+  it('refuses a look-alike of it at the forced change and through a reset code', async () => {
+    const s = await newStaff();
+    const issued = await api.call('POST', `/staff/${s.id}/reset-code`, {
+      token: s.t.owner.accessToken,
+    });
+    const code = issued.json<{ code: string }>().code;
+    for (const [name, newPassword] of Object.entries(lookalikes)) {
+      const changed = await api.call('POST', '/auth/change-password', {
+        token: s.token,
+        body: { currentPassword: temporary, newPassword },
+      });
+      const reset = await api.call('POST', '/auth/reset-password', {
+        body: { code, newPassword },
+      });
+      for (const res of [changed, reset]) {
+        expect(res.statusCode, `${name}: ${res.body}`).toBe(400);
+        expect(res.json<{ details: { rule: string }[] }>().details[0]?.rule).toBe('sameAsCurrent');
+      }
+    }
+    // the current password typed in another form does not let the plain one through
+    const swapped = await api.call('POST', '/auth/change-password', {
+      token: s.token,
+      body: { currentPassword: lookalikes['full-width characters'], newPassword: temporary },
+    });
+    expect(swapped.statusCode, swapped.body).toBe(400);
+    // nothing changed: still the temporary password, still to be replaced
+    expect((await api.call('GET', '/products', { token: s.token })).statusCode).toBe(403);
+    const fresh = await api.call('POST', '/auth/change-password', {
+      token: s.token,
+      body: { currentPassword: temporary, newPassword: chosen },
+    });
+    expect(fresh.statusCode, fresh.body).toBe(204);
+    expect((await api.login(s.email, chosen)).statusCode).toBe(200);
+    expect((await api.login(s.email, temporary)).statusCode).toBe(401);
+  });
 });
 
 describe('codes die with the authority that issued them', () => {

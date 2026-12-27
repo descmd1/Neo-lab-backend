@@ -73,6 +73,8 @@ const ALL_MIGRATIONS = [
   '0016_staff_direct_accounts',
   '0017_device_discard_records',
   '0018_business_directory',
+  '0019_temporary_password',
+  '0020_discard_items',
 ];
 
 const EXPECTED_TABLES = [
@@ -256,8 +258,12 @@ describe('upgrading a database that is at the 0009_count_review of main', () => 
         '0016_staff_direct_accounts',
         '0017_device_discard_records',
         '0018_business_directory',
+        '0019_temporary_password',
+        '0020_discard_items',
       ]);
-      expect(await migrateDown(c, dir, 9)).toEqual([
+      expect(await migrateDown(c, dir, 11)).toEqual([
+        '0020_discard_items',
+        '0019_temporary_password',
         '0018_business_directory',
         '0017_device_discard_records',
         '0016_staff_direct_accounts',
@@ -299,6 +305,8 @@ describe('rollback', () => {
     const db = await freshDb(true);
     const c = await db.ownerClient();
     try {
+      expect(await migrateDown(c, dir, 1)).toEqual(['0020_discard_items']);
+      expect(await migrateDown(c, dir, 1)).toEqual(['0019_temporary_password']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0018_business_directory']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0017_device_discard_records']);
       expect((await tableNames(c)).includes('device_discard_record')).toBe(false);
@@ -622,6 +630,8 @@ describe('migration 0006 on a database that already holds main 0005_sync_api dat
         '0016_staff_direct_accounts',
         '0017_device_discard_records',
         '0018_business_directory',
+        '0019_temporary_password',
+        '0020_discard_items',
       ]); // pinned at 0008 above
 
       // reverting 0008, 0007 and 0006 leaves main's 0005 schema and its data in place
@@ -922,6 +932,8 @@ describe('migration 0015 once credential resets exist', () => {
     const c = await db.ownerClient();
     try {
       // work on 0015 directly: take the later 0018, 0017 and 0016 off first
+      expect(await migrateDown(c, dir, 1)).toEqual(['0020_discard_items']);
+      expect(await migrateDown(c, dir, 1)).toEqual(['0019_temporary_password']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0018_business_directory']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0017_device_discard_records']);
       expect(await migrateDown(c, dir, 1)).toEqual(['0016_staff_direct_accounts']);

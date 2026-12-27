@@ -800,3 +800,64 @@ _Options and consequences._
 1. **Fault.** `alerts_list_businesses()` (0011) read `business`, whose forced row-level security binds its owner. Under a migration role that is neither superuser nor `BYPASSRLS` it returned no rows without an error, so no alert was created and no discard detail was deleted.
 2. **Fix.** An ids-only `business_directory`, kept by a trigger, as `login_identity` (D-034): row-level security enabled, not forced, no policy; no runtime privilege. The function reads it and raises if row-level security would hide it. No tenant policy changes and no role gains an attribute.
 3. **Visibility.** A pass that fails is logged as an error with the SQLSTATE; a pass with failed businesses is `_job_incomplete`, not `_job_done`.
+
+### D-081 Stock history: cached log and movement pages (2026-12-26)
+
+Stock is still never stored: it is replayed from the whole log. Truncating or windowing the replay would give wrong balances (FEFO and counts depend on everything before them), so reads are made cheaper instead.
+
+- The converted log, and the replay of it, are kept in memory per business (`event-cache.ts`). `stock_event` is append-only and `seq` is allocated under a row lock, so each use asks for `count(*)` and `max(seq)` and fetches only what is newer; anything that does not add up reloads all. A transaction that has written never stores. Bounded by `STOCK_CACHE_MAX_EVENTS` (default 100,000 across businesses; 0 turns it off), least recently used first out.
+- `GET /stock/:productId/movements` takes optional `limit` (1 to 500) and `before` (an `eventId`). Without them the response is what it was.
+- Measured locally, one process, 50 products: at 80,000 events `GET /sync/pull` went from 2.4 s to 0.2 s and `GET /stock` from 2.3 s to 0.6 s; a push of one sale from 2.2 s to 1.4 s; the first read after a restart is still about 3 s.
+- **Still grows with history:** writes replay the log (to check for conflicts), the first read after a restart, a business larger than the cache, and the worker's alerts. The lasting fix is stored balance snapshots, which need their own design (backdated events change the past). Revisit at about 50,000 events in one business.
+- A change to stored events made by hand by the database owner is not noticed until the process restarts.
+
+### D-082 Purchase orders: references and status rules (2026-12-26)
+
+- A new order is `draft` or `sent`. `draft` → `sent` → `received`; a draft or sent order can be `cancelled`. Nothing goes back. A received or cancelled order accepts only an identical repeat. The supplier of a sent order is fixed. Refusals are `409 conflict` with `details[0].rule`.
+- A sent or received order needs a line; a line names a product of the business and one of its units, once (`400 validation_failed`). Archived products are allowed.
+- `receivedAt` is set by the server if missing, then kept. Saves of one order are serialised by an advisory lock.
+- No migration: the rules are in the service. Rows saved before this are not rewritten; a legacy row that breaks a rule can still be cancelled.
+- A partly received order is recorded as `received` with `receivedQty` below `qty`; there is no separate partial state.
+
+### D-083 Database TLS must verify the server (2026-12-26)
+
+Staging and production accept only `DATABASE_SSL=verify-full`, and refuse `ssl*` parameters in `DATABASE_URL` (the driver lets them override the setting). `DATABASE_SSL_CA` (PEM) is for a private authority. `require`, which encrypted without checking the certificate, remains for local use. **A deployment configured with `require` stops at start-up until changed.**
+
+### D-084 Discard-record cleanup uses the database clock (2026-12-26)
+
+The cleanup selected rows by the application clock while the delete guard uses the database's, so an application clock running ahead made a business's whole delete fail. Both the cleanup and the read filter now use `now()`. A locked business is skipped after 5 seconds, logged (`device_retention_business_failed`) and retried on the next pass; others continue. Retention stays 90 days.
+
+### D-085 Sign-in and password changes are rechecked under lock; the temporary password is remembered (2026-12-27)
+
+**Status.** Implemented on `feature/final-backend-completion`; not committed, pushed or deployed. Migration `0019_temporary_password`.
+
+1. Sign-in and password change verify the password outside a transaction (hashing is slow), then lock the person's row (`FOR NO KEY UPDATE`) and check hash and status again before writing. A reset or deactivation either committed first and is seen, or waits and then revokes the new session.
+2. **Temporary password.** One Argon2id hash per directly created account, of the password as it looks (NFKC, invisible characters and outer spaces removed, the short look-alike list). It is compared against and never used to sign in. **Retention:** one hash for the life of the account; there is no other password history. Passwords that merely resemble it (inner spaces, capitals, extra text) are allowed.
+3. **Accounts that already replaced their temporary password before 0019** cannot be protected: the old hash is gone. Accounts still on it are covered. For those, a temporary password that was itself given with outer spaces or look-alike characters is matched only as it was typed or folded.
+4. **Not covered here:** operator accounts (their temporary password is D-089, their sign-in race D-088), and look-alikes outside the list.
+
+### D-086 A conflict adjustment holds when a phone's clock ran ahead (2026-12-27)
+
+Resolving a stock conflict with `adjust` records a count dated now. A count replaces what is dated before it, so events a fast phone dated later were still subtracted afterwards (7 became 6). When any event of the product is dated at or after the server's time, the difference to the manager's figure is now recorded as an `adjustment` (reason `correction`), placed after any count of the product; it is relative, so later correct sales are not swallowed. Otherwise a count is recorded as before. Replay order (D-057) is unchanged, so **a count made on a phone whose clock is ahead still replaces sales dated before it**.
+
+### D-087 Larger and longer discarded-change records (2026-12-27)
+
+The app can lose nothing but never deliver its record when the server refuses it. A record may now hold 500 items (was 200; migration `0020_discard_items`), and a long `productName` is matched against the catalogue in full and then stored cut to 80 characters instead of refused. The 128 KiB request limit, the 256 KiB stored limit and the daily limits are unchanged. Amends D-079 points 4 and 5.
+
+### D-088 An operator credential change cannot be outrun by a sign-in (2026-12-27)
+
+Operator sign-in checked the password in one transaction and created the session in another. A credential reset or disable landing between them left a session that had just been issued from the old password; after a reset that could be a session allowed to set up a new authenticator. A password change could likewise overwrite a reset made while it was hashing.
+
+**Now.** Everything that creates, promotes or changes a credential takes the `operator_credential` row lock first and re-reads under it: sign-in re-checks the hash and account status before creating the session, and password change, enrolment and second-factor checks require the caller's session to be still live. `revokeAll` and the offline disable command take the same lock. A promotion that finds no live session answers 401. No migration.
+
+**Proof.** `test/integration/operator-signin-race.test.ts`: 9 tests, all fail without the change.
+
+### D-089 An operator's temporary password is refused under any spelling (2026-12-27)
+
+**Status.** Implemented on `feature/final-backend-completion`; not deployed. No migration.
+
+The forced operator password change refused only a byte-identical password, so adding a space kept the temporary one. Operator temporary passwords are only ever generated by the command line (`Tmp-` and 20 characters), so a new password that has this form once outer spaces, invisible characters and the short look-alike list (D-085) are removed is refused, at the forced change and at every later one.
+
+**Why the form and not a stored hash, as for business users.** Nothing extra is stored, it covers accounts that replaced their temporary password before this change, and it also refuses temporary passwords from earlier resets. **Cost:** nobody can choose a password of exactly that form. Capitals, inner spaces and added text are still allowed. The chosen password is hashed as typed (NFKC only), and MFA is unchanged.
+
+**Proof.** `test/integration/operator-temporary-password.test.ts` and `src/modules/auth/operator-temporary-password.test.ts`.

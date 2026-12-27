@@ -35,9 +35,9 @@ export class AuditLogController {
     summary: "Record a phone's unsent changes that were thrown away",
     description:
       'Body DeviceAuditRecord. The signed-in user must be `byUserId` and `businessId` their business; ' +
-      "only an owner or manager may record someone else's changes (`ofUserId`). At most 200 items and " +
-      '128 KiB; `kind` is a known change type, `id` a UUID, `productName` at most 80 characters and ' +
-      'dropped when the server knows the product. The audit log keeps a summary; the items are kept ' +
+      "only an owner or manager may record someone else's changes (`ofUserId`). At most 500 items and " +
+      '128 KiB; `kind` is a known change type, `id` a UUID, `productName` is dropped when the server ' +
+      'knows the product and otherwise stored cut to 80 characters. The audit log keeps a summary; the items are kept ' +
       '90 days. Once per record id: the same id with other content is 409 `idempotency_conflict`. ' +
       'Limited per user and per device per 24 hours (429).',
   })

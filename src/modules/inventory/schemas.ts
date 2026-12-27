@@ -338,6 +338,11 @@ export const conflictResolutionSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('void') }),
 ]);
 
+export const movementsQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(500).optional(),
+  before: uuid.transform((v) => v.toLowerCase()).optional(),
+});
+
 export const costHistoryQuerySchema = z.object({
   productId: uuid.optional(),
   supplierId: uuid.optional(),

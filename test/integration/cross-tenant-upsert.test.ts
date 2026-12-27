@@ -116,10 +116,42 @@ describe('cross-business supplier and purchase-order upserts (F-1)', () => {
       ).toBe(204);
     }
     expect((await rows(a.businessId, 'supplier', supplierId))[0]?.name).toBe('Second');
+    // a sent order must name what is ordered (D-082)
+    const productId = randomUUID();
+    const unitId = randomUUID();
+    expect(
+      (
+        await api.call('POST', '/products', {
+          token: a.owner,
+          body: {
+            id: productId,
+            name: 'Rice',
+            category: '',
+            reorderLevelBase: 0,
+            isFavourite: false,
+            units: [
+              {
+                id: unitId,
+                name: 'kg',
+                factor: 1,
+                isBase: true,
+                isDefaultSale: true,
+                allowFraction: true,
+              },
+            ],
+          },
+        })
+      ).statusCode,
+    ).toBe(204);
     for (const status of ['draft', 'sent']) {
       expect(
-        (await put(`/purchase-orders/${poId}`, a.owner, { supplierId, status, lines: [] }))
-          .statusCode,
+        (
+          await put(`/purchase-orders/${poId}`, a.owner, {
+            supplierId,
+            status,
+            lines: [{ productId, unitId, qty: 1 }],
+          })
+        ).statusCode,
       ).toBe(204);
     }
     expect((await rows(a.businessId, 'purchase_order', poId))[0]?.status).toBe('sent');

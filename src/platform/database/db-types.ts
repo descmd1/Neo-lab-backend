@@ -52,6 +52,8 @@ export interface AppUserTable {
   email: string | null;
   phone: string | null;
   password_hash: string;
+  /** D-085: compared against only; see migration 0019 */
+  temporary_password_hash: string | null;
   status: Generated<'active' | 'deactivated'>;
   deactivated_at: Date | string | null;
   created_at: CreatedAt;
