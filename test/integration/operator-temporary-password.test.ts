@@ -82,6 +82,8 @@ const spellings = (temporary: string): [string, string][] => [
   ['a trailing space', `${temporary} `],
   ['spaces and tabs around it', `  \t${temporary}\t  `],
   ['a next-line character', `${temporary}\u0085`],
+  ['a control character', `${temporary}\u0001`],
+  ['a braille blank', `${temporary}\u2800`],
   ['a non-breaking space', `${temporary}\u00a0`],
   ['a zero-width space', `${temporary.slice(0, 6)}\u200b${temporary.slice(6)}`],
   ['a Cyrillic letter', temporary.replace('p', '\u0440')],

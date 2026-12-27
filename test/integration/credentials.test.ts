@@ -231,6 +231,8 @@ describe('the temporary password stays refused', () => {
     'with a tab and a non-breaking space': `\t${temporary}\u00a0`,
     'with a Cyrillic letter': temporary.replace('e', '\u0435'),
     'with a zero-width space and a space': ` ${temporary.replace('-', '\u200b-')}`,
+    'with a control character after it': `${temporary}\u0001`,
+    'with a braille blank after it': `${temporary}\u2800`,
   };
 
   async function direct(t: Tenant, temporaryPassword = temporary) {

@@ -31,10 +31,19 @@ for (const [from, to] of [
   });
 }
 
+/**
+ * Draws nothing: default-ignorable characters, the annotation marks Unicode leaves out of that set,
+ * and control characters. Tabs and line breaks are controls too, but they are white space and are
+ * treated as such below.
+ */
+const INVISIBLE = /(?!\p{White_Space})[\p{Default_Ignorable_Code_Point}\p{Cc}\ufff9-\ufffb]/gu;
+
 export function lookalikeForm(password: string): string {
   const visible = password
     .normalize('NFKC')
-    .replace(/\p{Default_Ignorable_Code_Point}/gu, '')
+    .replace(INVISIBLE, '')
+    // the empty braille cell shows as a space, though Unicode does not count it as one
+    .replace(/\u2800/gu, ' ')
     // not trim(): it leaves U+0085, which Unicode also counts as white space
     .replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '');
   return Array.from(visible)
