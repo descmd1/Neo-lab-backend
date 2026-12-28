@@ -136,7 +136,9 @@ export function mapDatabaseError(err: unknown): ErrorCode | undefined {
   if (c === '23502' || c === '23514' || c === '23P01' || c.startsWith('22')) {
     return c === '22P02' ? 'bad_request' : 'constraint_violation';
   }
-  if (c === '40001' || c === '40P01') return 'conflict';
+  // deadlock or serialization failure: the transaction was rolled back whole, so trying again is
+  // safe. A 409 would tell a client the request was refused for good (D-090).
+  if (c === '40001' || c === '40P01') return 'service_unavailable';
   if (c.startsWith('08') || c === '57014' || c === '57P01' || c === '53300') {
     return 'service_unavailable';
   }

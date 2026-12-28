@@ -862,3 +862,12 @@ The forced operator password change refused only a byte-identical password, so a
 **Why the form and not a stored hash, as for business users.** Nothing extra is stored, it covers accounts that replaced their temporary password before this change, and it also refuses temporary passwords from earlier resets. **Cost:** nobody can choose a password of exactly that form. Capitals, inner spaces and added text are still allowed. The chosen password is hashed as typed (NFKC only), and MFA is unchanged.
 
 **Proof.** `test/integration/operator-temporary-password.test.ts` and `src/modules/auth/operator-temporary-password.test.ts`.
+
+### D-090 A deadlock is a retry, and a taken code names itself (2026-12-28)
+
+**Status.** Implemented on `feature/final-backend-completion`; not deployed. No migration.
+
+1. PostgreSQL `40P01` and `40001` answer 503 `service_unavailable` instead of 409 `conflict`. The transaction is rolled back whole, so sending the request again is safe, and the app treats a 409 as a final refusal (a whole sync batch was parked). There are no server-side retries. The lock orders that allow a deadlock (resolving a flag, changing a stored photo, renaming a category) are unchanged.
+2. `POST /products` refuses a taken code or barcode with `details` rule `duplicate_sku` or `duplicate_barcode`, checked after the name, for a new id only. Deleted products keep their codes. The unique indexes remain the guard for races, which answer 409 without details.
+
+**Proof.** `test/integration/transient-failures.test.ts` and `test/integration/product-codes.test.ts`.

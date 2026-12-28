@@ -2162,10 +2162,37 @@ export class InventoryService {
       if (existing === undefined) {
         const holder = await productNameHolder(trx, input.name);
         if (holder !== undefined) throw duplicateNameError(holder);
+        await this.refuseTakenCode(trx, input);
       }
       const created = await this.insertProduct(trx, auth.businessId, input);
       return created ? { action: 'product.created', metadata: { productId: input.id } } : null;
     });
+  }
+
+  /**
+   * 409 naming the code that is already used (D-090). Archived products keep their codes, and
+   * row-level security keeps the look-up to this business. The unique indexes stay the final guard.
+   */
+  private async refuseTakenCode(
+    trx: Tx,
+    input: { sku?: string | null | undefined; barcode?: string | null | undefined },
+  ): Promise<void> {
+    for (const field of ['sku', 'barcode'] as const) {
+      const value = input[field];
+      if (!value) continue;
+      const holder = await trx
+        .selectFrom('product')
+        .select('id')
+        .where(field, '=', value)
+        .limit(1)
+        .executeTakeFirst();
+      if (holder === undefined) continue;
+      const message =
+        field === 'sku'
+          ? 'A product with this code already exists.'
+          : 'A product with this barcode already exists.';
+      throw new ApiException('conflict', message, [{ field, rule: `duplicate_${field}`, message }]);
+    }
   }
 
   /**

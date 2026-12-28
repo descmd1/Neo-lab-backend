@@ -19,8 +19,8 @@ describe('mapDatabaseError', () => {
     ['22003', 'constraint_violation'],
     ['22P02', 'bad_request'],
     [IMMUTABLE_SQLSTATE, 'immutable_record'],
-    ['40001', 'conflict'],
-    ['40P01', 'conflict'],
+    ['40001', 'service_unavailable'],
+    ['40P01', 'service_unavailable'],
     ['08006', 'service_unavailable'],
     ['57014', 'service_unavailable'],
   ])('maps SQLSTATE %s to %s', (sqlstate, expected) => {
@@ -64,6 +64,16 @@ describe('resolveError', () => {
     const serialised = JSON.stringify(r);
     expect(serialised).not.toContain('product_sku_key');
     expect(serialised).not.toContain('abc');
+  });
+
+  it.each(['40001', '40P01'])('answers %s as a retryable 503, and logs it', (sqlstate) => {
+    const r = resolveError(pgError(sqlstate));
+    expect(r).toEqual({
+      code: 'service_unavailable',
+      message: ERROR_CODES.service_unavailable.message,
+      unexpected: true,
+    });
+    expect(ERROR_CODES[r.code].status).toBe(503);
   });
 
   it('maps fastify client errors by status code', () => {

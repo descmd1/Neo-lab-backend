@@ -46,6 +46,10 @@ The response to act on:
 
 Branch on `details[0].rule`, never on the message. The same shape comes from `PATCH /products/{id}` (rename) and `POST /products/{id}/restore`.
 
+**A taken code or barcode.** `POST /products` answers 409 `conflict` with `details[0]` `{ "field": "sku", "rule": "duplicate_sku" }` or `{ "field": "barcode", "rule": "duplicate_barcode" }`, without `existingProductId`. Deleted products keep their codes. Let the person change the code and send the create again with the same product id and key. `PATCH /products/{id}` and `POST /products/from-catalogue` still answer a bare 409 for a taken code, as can a `PATCH` that takes the code at the same moment as a create.
+
+**503 means try again.** A deadlock or serialization failure in the database answers 503 `service_unavailable` (it was 409 before). Nothing of that request was saved, including a whole `POST /sync/events` batch: send it again unchanged.
+
 **Way A, rename and retry.** Only for a create the server **definitely refused** (409 `duplicate_name`). Change the name on the local product and in the queued mutation, then send it again with the **same product id**. A refused request stores nothing, so the same `Idempotency-Key` is still usable, and the held sales then upload against the original id.
 
 **Changing a product that may already exist on the server.** `POST /products` never updates. Sent again with an existing id:
