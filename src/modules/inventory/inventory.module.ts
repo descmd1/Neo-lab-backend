@@ -7,6 +7,7 @@ import {
   SuppliersController,
   SyncController,
 } from './inventory.controller.js';
+import { StockEventCache } from './event-cache.js';
 import { InventoryService } from './inventory.service.js';
 
 /**
@@ -22,7 +23,7 @@ import { InventoryService } from './inventory.service.js';
     CatalogueController,
     StockController,
   ],
-  providers: [InventoryService],
+  providers: [InventoryService, StockEventCache],
   exports: [InventoryService],
 })
 export class InventoryModule {}

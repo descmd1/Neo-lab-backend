@@ -10,6 +10,12 @@ export class ErrorDetailDto {
 
   @ApiProperty({ example: 'quantity must be a positive number' })
   message!: string;
+
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description: 'Only with rule `duplicate_name`: the product that already has the name.',
+  })
+  existingProductId?: string;
 }
 
 export class ErrorResponseDto {

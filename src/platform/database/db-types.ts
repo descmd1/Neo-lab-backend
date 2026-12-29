@@ -52,6 +52,8 @@ export interface AppUserTable {
   email: string | null;
   phone: string | null;
   password_hash: string;
+  /** D-085: compared against only; see migration 0019 */
+  temporary_password_hash: string | null;
   status: Generated<'active' | 'deactivated'>;
   deactivated_at: Date | string | null;
   created_at: CreatedAt;
@@ -521,7 +523,28 @@ export interface AuditLogTable {
   created_at: Date;
 }
 
+export interface DeviceDiscardRecordTable {
+  id: Generated<string>;
+  business_id: string;
+  record_id: string;
+  actor_user_id: string;
+  affected_user_id: string;
+  device_id: string;
+  received_at: Date;
+  expires_at: Date;
+  /** jsonb: written as a JSON string */
+  counts: ColumnType<unknown, string, never>;
+  items: ColumnType<unknown, string, never>;
+}
+
+/** Written by a trigger; the application has no privilege on it (0018). */
+export interface BusinessDirectoryTable {
+  business_id: string;
+}
+
 export interface DB {
+  business_directory: BusinessDirectoryTable;
+  device_discard_record: DeviceDiscardRecordTable;
   currency: CurrencyTable;
   business: BusinessTable;
   app_user: AppUserTable;

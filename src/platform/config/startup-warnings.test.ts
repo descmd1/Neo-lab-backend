@@ -11,7 +11,7 @@ const deployed = (appEnv: 'staging' | 'production', extra: Record<string, string
   parseConfig({
     APP_ENV: appEnv,
     DATABASE_URL: `postgres://runtime:${DB_PASSWORD_CANARY}@db.example.com:5432/afro_${appEnv}`,
-    DATABASE_SSL: 'require',
+    DATABASE_SSL: 'verify-full',
     AUTH_JWT_SECRET: JWT,
     CORS_ORIGINS: 'https://app.example.com',
     ...extra,
@@ -54,6 +54,14 @@ describe('startupWarnings', () => {
     expect(
       startupWarnings(deployed('production', { TRUST_PROXY: 'true' })).map((w) => w.code),
     ).toEqual(['OPERATOR_MFA_KEY_UNSET']);
+  });
+
+  it('advises a proxy hop count and never TRUST_PROXY=true', () => {
+    const message = startupWarnings(deployed('production')).find(
+      (w) => w.code === 'TRUST_PROXY_DISABLED',
+    )?.message;
+    expect(message).toContain('number of trusted proxy hops (1 to 10)');
+    expect(message).not.toMatch(/TRUST_PROXY=true/i);
   });
 
   it('is silent when both are set correctly', () => {

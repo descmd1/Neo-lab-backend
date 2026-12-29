@@ -84,7 +84,9 @@ export class ProductCatalogueController {
       '`status: duplicate_name`. `reorderLevelBase` is an exact decimal string (a JSON number is refused).',
   })
   @ApiBody(OBJECT_BODY)
-  @ApiOkResponse({ description: '{ results: { templateKey, id, status, unitIds }[] }' })
+  @ApiOkResponse({
+    description: '{ results: { templateKey, id, status, unitIds, existingProductId? }[] }',
+  })
   @ApiErrors(400, 409)
   async fromCatalogue(
     @CurrentAuth() auth: AuthContext,
@@ -115,7 +117,7 @@ export class ProductCatalogueController {
   @RequirePermission('record.archive')
   @ApiOperation({ summary: 'Bring an archived product back' })
   @ApiNoContentResponse({ description: 'Restored (or was not archived).' })
-  @ApiErrors(400, 404)
+  @ApiErrors(400, 404, 409)
   async restore(
     @CurrentAuth() auth: AuthContext,
     @Param('id', new ParseUUIDPipe()) id: string,

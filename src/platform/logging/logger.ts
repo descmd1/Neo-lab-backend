@@ -8,6 +8,7 @@ export const REDACT_PATHS = [
   'res.headers["set-cookie"]',
   '*.password',
   '*.password_hash',
+  '*.temporary_password_hash',
   '*.passwordHash',
   '*.token',
   '*.refreshToken',

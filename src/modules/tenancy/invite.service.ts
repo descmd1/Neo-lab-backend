@@ -192,7 +192,7 @@ export class InviteService {
       const now = this.clock.now();
       const invite = await trx
         .selectFrom('invite')
-        .select(['id', 'role', 'expires_at', 'accepted_at', 'revoked_at'])
+        .select(['id', 'role', 'expires_at', 'accepted_at', 'revoked_at', 'created_by'])
         .where('token_hash', '=', parsed.hash)
         .forUpdate() // two people redeeming the same code cannot both win
         .executeTakeFirst();
@@ -201,6 +201,15 @@ export class InviteService {
       }
       if (invite.accepted_at !== null) throw new ApiException('code_used');
       if (invite.expires_at <= now) throw new ApiException('code_expired');
+      // the issuer must still be allowed to invite this role (covers codes issued before D-078)
+      const issuer = await trx
+        .selectFrom('app_user')
+        .select(['role', 'status'])
+        .where('id', '=', invite.created_by)
+        .executeTakeFirst();
+      if (issuer?.status !== 'active' || !authorizeInvite(issuer.role, invite.role).allowed) {
+        throw new ApiException('invalid_code');
+      }
 
       // a duplicate email/phone raises a unique violation, which rolls back everything here and
       // leaves the invite unspent so the person can retry with another identifier

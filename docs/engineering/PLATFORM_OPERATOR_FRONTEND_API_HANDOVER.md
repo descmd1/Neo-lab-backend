@@ -50,7 +50,7 @@ disabled); **429** `rate_limited` (progressive delay; show "wait and try again")
 
 - `password_change_required` (first sign-in with a temporary password): `POST /platform/operator/auth/password/change` with the pending token and
   `{ currentPassword, newPassword }` -> **204**. (Later, from the dashboard with an ACTIVE session, the same endpoint also needs `code` (the current 6-digit authenticator code) or `recoveryCode`; without one the answer is 400, a wrong one 400 `invalid_code`.) This ends every session: **sign in again** with the new password. Password rules are the same as business passwords (min 10 characters, not common,
-  not similar to the email); 400 `validation_failed` with `details[]` on failure; 401 for a wrong current password.
+  not similar to the email); 400 `validation_failed` with `details[]` on failure; 400 `validation_failed` (`details[].field` = `currentPassword`) for a wrong current password: **keep the session** (D-078; this was 401 before).
 - `mfa_enrolment_required`: `POST /platform/operator/auth/mfa/enrol` (pending token, no body) -> **200** `{ secret: string, otpauthUri: string }`. Show a QR code of `otpauthUri` (and the `secret`
   for manual entry). Then `POST /platform/operator/auth/mfa/enrol/confirm` `{ code: "123456" }` -> **200** `{ status: 'active', sessionToken, expiresAt, idleExpiresAt, recoveryCodes: string[10] }`.
   **Show the recovery codes once** and make the operator save them; they cannot be retrieved again. 400 `invalid_code` for a wrong code (retry allowed).

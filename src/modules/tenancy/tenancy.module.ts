@@ -1,5 +1,9 @@
 import { AuditLogController } from './audit-log.controller.js';
+import { GoogleAuthController } from './google-auth.controller.js';
+import { GoogleAuthService } from './google-auth.service.js';
 import { AuditLogService } from './audit-log.service.js';
+import { DeviceRecordRetention } from './device-record-retention.js';
+import { DeviceRecordService } from './device-record.service.js';
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module.js';
 import { InviteService } from './invite.service.js';
@@ -23,9 +27,13 @@ import {
     InviteController,
     StaffController,
     AuditLogController,
+    GoogleAuthController,
   ],
   providers: [
+    GoogleAuthService,
     AuditLogService,
+    DeviceRecordService,
+    DeviceRecordRetention,
     OnboardingService,
     InviteService,
     StaffService,

@@ -29,7 +29,7 @@ const ASSIGNABLE_ROLES = ['manager', 'attendant'] as const;
 const STAFF_STATUSES = ['active', 'deactivated'] as const;
 
 @ValidatorConstraint({ name: 'isIanaTimezone', async: false })
-class IsIanaTimezone implements ValidatorConstraintInterface {
+export class IsIanaTimezone implements ValidatorConstraintInterface {
   validate(value: unknown): boolean {
     return typeof value === 'string' && isValidTimezone(value);
   }

@@ -5,6 +5,7 @@ import { AuditService } from './audit.service.js';
 import { AuthController } from './auth.controller.js';
 import { AuthService } from './auth.service.js';
 import { CostRedactionInterceptor } from './cost-redaction.interceptor.js';
+import { GoogleIdTokenVerifier } from './google-id-token.js';
 import { OperatorSessionService } from './operator-session.service.js';
 import { PasswordService } from './password.service.js';
 import { RateLimitService } from './rate-limit.service.js';
@@ -25,6 +26,7 @@ import { TokenService } from './token.service.js';
     OperatorSessionService,
     AuditService,
     RateLimitService,
+    GoogleIdTokenVerifier,
     { provide: APP_GUARD, useClass: AccessGuard },
     { provide: APP_INTERCEPTOR, useClass: CostRedactionInterceptor },
   ],
@@ -34,6 +36,7 @@ import { TokenService } from './token.service.js';
     OperatorSessionService,
     AuditService,
     RateLimitService,
+    GoogleIdTokenVerifier,
   ],
 })
 export class AuthModule {}

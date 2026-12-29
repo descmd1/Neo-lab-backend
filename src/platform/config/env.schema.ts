@@ -29,6 +29,11 @@ const baseSchema = z.object({
   DATABASE_URL: databaseUrl,
   DATABASE_POOL_MAX: intFromString(1, 100).default(10),
   DATABASE_SSL: z.enum(['disable', 'require', 'verify-full']).optional(),
+  // PEM of the authority that signs the database certificate, if it is not a public one
+  DATABASE_SSL_CA: z
+    .string()
+    .includes('BEGIN CERTIFICATE', { error: 'must be PEM text' })
+    .optional(),
   DATABASE_CONNECT_TIMEOUT_MS: intFromString(100, 60_000).default(5000),
   READINESS_TIMEOUT_MS: intFromString(100, 30_000).default(2000),
   CORS_ORIGINS: z.string().default(''),
@@ -58,6 +63,11 @@ const baseSchema = z.object({
   ALERTS_INTERVAL_SECONDS: intFromString(10, 86_400).default(300),
   // --- authentication (D-011 / D-030) ---
   AUTH_JWT_SECRET: z.string().optional(),
+  // --- Sign in with Google (D-091) ---
+  // OAuth client id(s) from Google Cloud, comma separated. Unset = Google sign-in answers 503.
+  GOOGLE_CLIENT_IDS: z.string().default(''),
+  // where Google's signing keys are read; only tests change it (refused in staging and production)
+  GOOGLE_JWKS_URL: z.url().optional(),
   // --- Platform Operator web sessions (D-071) ---
   // 32 random bytes, base64. Encrypts operators' TOTP secrets. Unset = operator login answers 503.
   OPERATOR_MFA_KEY: z.string().optional(),
@@ -74,6 +84,11 @@ const baseSchema = z.object({
   AUTH_MAX_FAILED_LOGINS: intFromString(1, 100).default(5),
   AUTH_MAX_FAILED_LOGINS_PER_ACCOUNT: intFromString(1, 10_000).default(50),
   AUTH_MAX_ATTEMPTS_PER_IP: intFromString(1, 10_000).default(30),
+  // records of discarded changes accepted in any 24 hours (D-079)
+  // stock events kept in memory across all businesses (D-081); 0 turns the cache off
+  STOCK_CACHE_MAX_EVENTS: intFromString(0, 2_000_000).default(100_000),
+  DEVICE_RECORDS_PER_USER_DAILY: intFromString(1, 1000).default(40),
+  DEVICE_RECORDS_PER_DEVICE_DAILY: intFromString(1, 1000).default(20),
   AUTH_REGISTRATION_INVITE_TTL_DAYS: intFromString(1, 90).default(14),
   AUTH_ATTEMPT_WINDOW_SECONDS: intFromString(1, 86_400).default(900),
   AUTH_ARGON2_MEMORY_KIB: intFromString(8, 1_048_576).default(19_456),
@@ -92,11 +107,15 @@ export interface AppConfig {
     name: string;
     poolMax: number;
     ssl: 'disable' | 'require' | 'verify-full';
+    /** PEM text; unset means the system's certificate authorities */
+    sslCa?: string;
     connectTimeoutMs: number;
   };
   readinessTimeoutMs: number;
   corsOrigins: string[];
   bodyLimitBytes: number;
+  stockCacheMaxEvents: number;
+  deviceRecords: { perUserDaily: number; perDeviceDaily: number };
   /** false = socket address; a number = trusted proxy hops; true = trust every hop (not allowed when deployed) */
   trustProxy: boolean | number;
   apiDocsEnabled: boolean;
@@ -141,7 +160,16 @@ export interface AuthConfig {
   registrationInviteTtlDays: number;
   attemptWindowSeconds: number;
   argon2: { memoryKiB: number; passes: number; parallelism: number };
+  google: GoogleConfig;
 }
+
+export interface GoogleConfig {
+  /** accepted audiences (OAuth client ids); empty = Google sign-in is not set up (503) */
+  clientIds: string[];
+  jwksUrl: string;
+}
+
+export const GOOGLE_JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
 
 /** OWASP minimums for Argon2id (19 MiB, 2 passes, 1 lane); enforced in staging and production. */
 export const ARGON2_MIN = { memoryKiB: 19_456, passes: 2 } as const;
@@ -202,8 +230,17 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
   if (productionLike) {
     if (e.DATABASE_SSL === undefined) {
       problems.push('DATABASE_SSL: required in staging and production');
-    } else if (e.DATABASE_SSL === 'disable') {
-      problems.push('DATABASE_SSL: must not be "disable" in staging and production');
+    } else if (e.DATABASE_SSL !== 'verify-full') {
+      problems.push(
+        'DATABASE_SSL: must be "verify-full" in staging and production ("disable" and "require" do not check the server certificate)',
+      );
+    }
+    // the driver lets these URL parameters replace the TLS settings above
+    // Names are checked as the driver reads them (percent-decoded), not as they are written.
+    if ([...url.searchParams.keys()].some((name) => name.toLowerCase().startsWith('ssl'))) {
+      problems.push(
+        'DATABASE_URL: must not set sslmode or other ssl parameters in staging and production; use DATABASE_SSL and DATABASE_SSL_CA',
+      );
     }
     if (/test/i.test(dbName)) {
       problems.push('DATABASE_URL: staging/production must not point at a database named "test"');
@@ -248,6 +285,16 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
       'AUTH_MAX_FAILED_LOGINS_PER_ACCOUNT: must not be lower than AUTH_MAX_FAILED_LOGINS',
     );
   }
+  const googleClientIds = e.GOOGLE_CLIENT_IDS.split(',')
+    .map((id) => id.trim())
+    .filter((id) => id !== '');
+  if (googleClientIds.some((id) => !/^[\w.-]+$/.test(id))) {
+    problems.push('GOOGLE_CLIENT_IDS: each id must look like 1234-abc.apps.googleusercontent.com');
+  }
+  if (productionLike && e.GOOGLE_JWKS_URL !== undefined) {
+    problems.push('GOOGLE_JWKS_URL: not allowed in staging and production');
+  }
+
   const mediaStorage = e.MEDIA_STORAGE ?? (productionLike ? 'none' : 'local');
   if (mediaStorage === 'local' && productionLike && e.MEDIA_LOCAL_DIR === undefined) {
     problems.push('MEDIA_LOCAL_DIR: required in staging and production when MEDIA_STORAGE=local');
@@ -274,11 +321,17 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
       name: dbName,
       poolMax: e.DATABASE_POOL_MAX,
       ssl: e.DATABASE_SSL ?? 'disable',
+      ...(e.DATABASE_SSL_CA === undefined ? {} : { sslCa: e.DATABASE_SSL_CA }),
       connectTimeoutMs: e.DATABASE_CONNECT_TIMEOUT_MS,
     },
     readinessTimeoutMs: e.READINESS_TIMEOUT_MS,
     corsOrigins,
     bodyLimitBytes: e.BODY_LIMIT_BYTES,
+    stockCacheMaxEvents: e.STOCK_CACHE_MAX_EVENTS,
+    deviceRecords: {
+      perUserDaily: e.DEVICE_RECORDS_PER_USER_DAILY,
+      perDeviceDaily: e.DEVICE_RECORDS_PER_DEVICE_DAILY,
+    },
     trustProxy: e.TRUST_PROXY,
     apiDocsEnabled:
       e.ENABLE_API_DOCS === undefined ? !productionLike : e.ENABLE_API_DOCS === 'true',
@@ -317,6 +370,7 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
         passes: e.AUTH_ARGON2_PASSES,
         parallelism: e.AUTH_ARGON2_PARALLELISM,
       },
+      google: { clientIds: googleClientIds, jwksUrl: e.GOOGLE_JWKS_URL ?? GOOGLE_JWKS_URL },
     },
   };
 }

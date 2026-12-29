@@ -510,7 +510,8 @@ describe('conflict listing and resolution', () => {
     expect(rows.map((r) => r.type)).toEqual(['sale', 'sale_void']);
 
     const q = await product(s.owner, 'Beans');
-    await push(s.owner, [sale(q, 1)]);
+    // dated by the application's clock, not the machine's: tests run for longer than 30 seconds
+    await push(s.owner, [sale(q, 1, new Date(api.clock.now().getTime() - 30_000).toISOString())]);
     const next = (await flags(s.owner, 'open'))[0];
     const adjusted = await req('POST', `/sync/conflicts/${next?.id}/resolve`, s.owner, {
       action: 'adjust',

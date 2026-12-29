@@ -1,5 +1,9 @@
 import type { Logger } from 'pino';
-import type { JobSummary } from './modules/alerts/alerts.job.js';
+
+import { isPgError } from './platform/http/errors.js';
+
+/** How often the 90-day cleanup of discard details runs (D-079). */
+export const RETENTION_INTERVAL_MS = 60 * 60 * 1000;
 
 /**
  * Runs `job` every `intervalMs`, never two passes at once in this process, and stops cleanly. A
@@ -12,9 +16,11 @@ export class AlertsScheduler {
   private stopped = false;
 
   constructor(
-    private readonly job: { runOnce(): Promise<JobSummary> },
+    private readonly job: { runOnce(): Promise<unknown> },
     private readonly intervalMs: number,
     private readonly logger: Pick<Logger, 'info' | 'error'>,
+    /** names the job in the log events */
+    private readonly name = 'alerts',
   ) {}
 
   start(): void {
@@ -35,11 +41,24 @@ export class AlertsScheduler {
   private async pass(): Promise<void> {
     try {
       const summary = await this.job.runOnce();
-      this.logger.info({ event: 'alerts_job_done', summary }, 'alerts pass finished');
+      const failed = (summary as { failed?: number } | undefined)?.failed ?? 0;
+      if (failed > 0) {
+        this.logger.error(
+          { event: `${this.name}_job_incomplete`, summary },
+          `${this.name} pass failed for ${failed} businesses`,
+        );
+      } else {
+        this.logger.info({ event: `${this.name}_job_done`, summary }, `${this.name} pass finished`);
+      }
     } catch (err) {
       this.logger.error(
-        { event: 'alerts_job_failed', error: err instanceof Error ? err.name : 'unknown' },
-        'alerts pass failed',
+        {
+          event: `${this.name}_job_failed`,
+          error: err instanceof Error ? err.name : 'unknown',
+          // the SQLSTATE says why (42501 is missing permission) without any data
+          code: isPgError(err) ? err.code : undefined,
+        },
+        `${this.name} pass failed`,
       );
     }
   }

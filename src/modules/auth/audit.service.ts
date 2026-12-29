@@ -42,7 +42,10 @@ export type AuditAction =
   | 'count.review_identity_denied'
   | 'count.review_idempotency_conflict'
   | 'count.review_confirm_denied'
-  | 'count.review_return_denied';
+  | 'count.review_return_denied'
+  | 'device.changes_discarded'
+  | 'device.discard_details_viewed'
+  | 'device.discard_details_denied';
 
 /** Ids, role names and flags only. Never a password, token, code, email or phone number. */
 export type AuditMetadata = Record<string, string | number | boolean | null>;

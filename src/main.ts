@@ -1,4 +1,6 @@
+import { AlertsScheduler, RETENTION_INTERVAL_MS } from './alerts-scheduler.js';
 import { createApp } from './bootstrap.js';
+import { DeviceRecordRetention } from './modules/tenancy/device-record-retention.js';
 import { ConfigError, describeConfig, parseConfig } from './platform/config/env.schema.js';
 import { assertDeploymentRequirements } from './platform/config/deployment-requirements.js';
 import { logStartupWarnings } from './platform/config/startup-warnings.js';
@@ -20,6 +22,17 @@ async function main(): Promise<void> {
   logStartupWarnings(logger, config); // advice only (staging and production); never prevents startup
   const app = await createApp(config, { logger });
   await app.listen({ host: config.host, port: config.port });
+  // the API cleans up too, so discard details expire even where no worker is running (D-079)
+  const retention = new AlertsScheduler(
+    app.get(DeviceRecordRetention),
+    RETENTION_INTERVAL_MS,
+    logger,
+    'device_retention',
+  );
+  retention.start();
+  const stopRetention = (): void => void retention.stop();
+  process.once('SIGTERM', stopRetention);
+  process.once('SIGINT', stopRetention);
   logger.info({ config: describeConfig(config) }, 'server started');
 }
 

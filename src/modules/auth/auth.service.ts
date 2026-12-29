@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { sql } from 'kysely';
 import { CLOCK, type Clock } from '../../platform/clock.js';
-import { Database } from '../../platform/database/database.js';
+import { Database, type Tx } from '../../platform/database/database.js';
 import { ApiException } from '../../platform/http/errors.js';
 import type { AuthContext } from './auth-context.js';
 import { AuditService } from './audit.service.js';
@@ -14,10 +15,36 @@ import {
 } from './dto/session.dto.js';
 import { normalizeIdentifier } from './identifiers.js';
 import { assertPasswordPolicy, PasswordService } from './password.service.js';
+import { lookalikeForm } from './password-lookalike.js';
 import { RateLimitService } from './rate-limit.service.js';
+import { authorizeResetCode } from './rbac/staff-policy.js';
 import { SessionService } from './session.service.js';
 
 type FailureReason = 'unknown_identifier' | 'bad_password';
+
+/** Set alongside a new password: the old row still holds the temporary hash if none was kept. */
+const keepTemporaryHash = sql<
+  string | null
+>`COALESCE(temporary_password_hash, CASE WHEN must_change_password THEN password_hash END)`;
+
+/** 400, not 401: the session is valid, only the typed password is wrong (D-077). */
+const currentPasswordIncorrect = (): ApiException =>
+  new ApiException('validation_failed', 'The current password is not correct.', [
+    {
+      field: 'currentPassword',
+      rule: 'incorrect',
+      message: 'The current password is not correct.',
+    },
+  ]);
+
+const temporaryPasswordReused = (): ApiException =>
+  new ApiException('validation_failed', 'Choose a password different from the temporary one.', [
+    {
+      field: 'newPassword',
+      rule: 'sameAsCurrent',
+      message: 'Choose a password different from the temporary one.',
+    },
+  ]);
 
 /**
  * Credential flows: sign in, refresh, sign out, change password, reset password with a code.
@@ -40,8 +67,17 @@ export class AuthService {
   async login(dto: LoginDto, ip: string): Promise<SessionResponseDto> {
     const identifier = normalizeIdentifier(dto.identifier);
     const subjectKey = hashCode(identifier);
-    this.rate.assertSignInAllowed('login', subjectKey, ip);
+    return this.rate.attempt('login', subjectKey, ip, () =>
+      this.signIn(dto, identifier, subjectKey, ip),
+    );
+  }
 
+  private async signIn(
+    dto: LoginDto,
+    identifier: string,
+    subjectKey: string,
+    ip: string,
+  ): Promise<SessionResponseDto> {
     // 1. find the business and user for this identifier (the SECURITY DEFINER lookup)
     const found = await this.db.resolveLogin(identifier);
     // 2. read the credentials through ordinary row-level security, scoped to that business
@@ -76,8 +112,18 @@ export class AuthService {
     const upgradedHash = this.passwords.needsRehash(user.password_hash)
       ? await this.passwords.hash(dto.password)
       : undefined;
-    const issued = await this.db.withBusiness(user.business_id, async (trx) => {
-      if (upgradedHash !== undefined) {
+    const outcome = await this.db.withBusiness(user.business_id, async (trx) => {
+      // The password was checked outside this transaction. Look again with the row locked: a reset
+      // or deactivation has either committed (and is seen here) or waits for this session to exist
+      // and then revokes it.
+      const current = await this.lockCredentials(trx, user.id);
+      const unchanged = current.password_hash === user.password_hash;
+      // a changed hash is not always a changed password: a concurrent sign-in may have rehashed it
+      if (!unchanged && !(await this.passwords.verify(dto.password, current.password_hash))) {
+        return { kind: 'bad_password' as const };
+      }
+      if (current.status !== 'active') return { kind: 'deactivated' as const };
+      if (upgradedHash !== undefined && unchanged) {
         await trx
           .updateTable('app_user')
           .set({ password_hash: upgradedHash })
@@ -98,14 +144,35 @@ export class AuthService {
         outcome: 'success',
         metadata: { via: identifier.includes('@') ? 'email' : 'phone' },
       });
-      return session;
+      return { kind: 'ok' as const, session, current };
     });
+    if (outcome.kind === 'bad_password') {
+      await this.recordFailedSignIn(user.business_id, user.id, 'bad_password');
+      return this.fail('bad_password', subjectKey, ip);
+    }
+    if (outcome.kind === 'deactivated') {
+      await this.recordFailedSignIn(user.business_id, user.id, 'deactivated');
+      throw new ApiException('account_deactivated');
+    }
     this.rate.clearSignInFailures('login', subjectKey, ip);
-    return toSessionResponse(issued, {
+    return toSessionResponse(outcome.session, {
       id: user.id,
-      displayName: user.display_name,
-      role: user.role,
+      displayName: outcome.current.display_name,
+      role: outcome.current.role,
     });
+  }
+
+  /**
+   * Locks the person's row until the transaction ends, against password and status changes. NO KEY
+   * UPDATE: rows that only reference the person (audit entries, devices) are not held up.
+   */
+  private lockCredentials(trx: Tx, userId: string) {
+    return trx
+      .selectFrom('app_user')
+      .select(['role', 'display_name', 'password_hash', 'status'])
+      .where('id', '=', userId)
+      .forNoKeyUpdate()
+      .executeTakeFirstOrThrow();
   }
 
   async refresh(refreshToken: string, ip: string): Promise<RefreshResponseDto> {
@@ -120,28 +187,62 @@ export class AuthService {
 
   /** Changes the caller's own password and signs every other device out. */
   async changePassword(auth: AuthContext, dto: ChangePasswordDto): Promise<void> {
-    this.rate.assertSignInAllowed('password', auth.userId, '-');
+    await this.rate.attempt('password', auth.userId, '-', () =>
+      this.applyPasswordChange(auth, dto),
+    );
+  }
+
+  private async applyPasswordChange(auth: AuthContext, dto: ChangePasswordDto): Promise<void> {
     const user = await this.db.withBusiness(auth.businessId, (trx) =>
       trx
         .selectFrom('app_user')
-        .select(['password_hash', 'email', 'phone', 'display_name'])
+        .select([
+          'password_hash',
+          'temporary_password_hash',
+          'email',
+          'phone',
+          'display_name',
+          'must_change_password',
+        ])
         .where('id', '=', auth.userId)
         .executeTakeFirstOrThrow(),
     );
     if (!(await this.passwords.verify(dto.currentPassword, user.password_hash))) {
       this.rate.recordSignInFailure('password', auth.userId, '-');
-      throw new ApiException('invalid_credentials');
+      throw currentPasswordIncorrect();
     }
     assertPasswordPolicy('newPassword', dto.newPassword, [
       user.email ?? '',
       user.phone ?? '',
       user.display_name,
     ]);
+    // D-085: the temporary password is refused for good. While it is still the current one,
+    // comparing the two inputs also covers accounts created before it was remembered.
+    if (
+      (user.must_change_password &&
+        lookalikeForm(dto.newPassword) === lookalikeForm(dto.currentPassword)) ||
+      (await this.isTemporaryPassword(dto.newPassword, user))
+    ) {
+      throw temporaryPasswordReused();
+    }
     const hash = await this.passwords.hash(dto.newPassword);
     await this.db.withBusiness(auth.businessId, async (trx) => {
+      // as for sign-in: a reset or deactivation since the check above must win
+      const current = await this.lockCredentials(trx, auth.userId);
+      if (
+        current.password_hash !== user.password_hash &&
+        !(await this.passwords.verify(dto.currentPassword, current.password_hash))
+      ) {
+        throw currentPasswordIncorrect();
+      }
+      if (current.status !== 'active') throw new ApiException('account_deactivated');
       await trx
         .updateTable('app_user')
-        .set({ password_hash: hash, must_change_password: false })
+        .set({
+          password_hash: hash,
+          temporary_password_hash: keepTemporaryHash,
+          must_change_password: false,
+        })
         .where('id', '=', auth.userId)
         .execute();
       await this.sessions.revokeUserSessions(trx, auth.userId, 'password_changed', auth.sessionId);
@@ -164,32 +265,73 @@ export class AuthService {
 
     await this.db.withBusiness(parsed.businessId, async (trx) => {
       const now = this.clock.now();
+      // The person first, then the code: deactivating takes them in that order, and the opposite order
+      // here would deadlock with it. The code is read again under its own lock below.
+      const owner = await trx
+        .selectFrom('password_reset')
+        .select('user_id')
+        .where('token_hash', '=', parsed.hash)
+        .executeTakeFirst();
+      if (owner === undefined) throw new ApiException('invalid_code');
+      await trx
+        .selectFrom('app_user')
+        .select('id')
+        .where('id', '=', owner.user_id)
+        .forNoKeyUpdate()
+        .execute();
       const reset = await trx
         .selectFrom('password_reset')
-        .select(['id', 'user_id', 'expires_at', 'used_at'])
+        .select(['id', 'user_id', 'expires_at', 'used_at', 'created_by'])
         .where('token_hash', '=', parsed.hash)
         .forUpdate()
         .executeTakeFirst();
       if (reset === undefined) throw new ApiException('invalid_code');
-      if (reset.used_at !== null) throw new ApiException('code_used');
-      if (reset.expires_at <= now) throw new ApiException('code_expired');
 
       const user = await trx
         .selectFrom('app_user')
-        .select(['id', 'email', 'phone', 'display_name', 'status'])
+        .select([
+          'id',
+          'email',
+          'phone',
+          'display_name',
+          'status',
+          'role',
+          'password_hash',
+          'temporary_password_hash',
+          'must_change_password',
+        ])
         .where('id', '=', reset.user_id)
         .executeTakeFirstOrThrow();
+      // asked first: deactivating spends the person's codes, and they are still told why (D-078)
       if (user.status !== 'active') throw new ApiException('account_deactivated');
+      if (reset.used_at !== null) throw new ApiException('code_used');
+      if (reset.expires_at <= now) throw new ApiException('code_expired');
+      // a code is only as good as its issuer's authority NOW (operator recovery codes have no user issuer)
+      if (reset.created_by !== null) {
+        const issuer = await trx
+          .selectFrom('app_user')
+          .select(['id', 'role', 'status'])
+          .where('id', '=', reset.created_by)
+          .executeTakeFirst();
+        if (
+          issuer?.status !== 'active' ||
+          !authorizeResetCode(issuer, { id: user.id, role: user.role }).allowed
+        ) {
+          throw new ApiException('invalid_code');
+        }
+      }
       assertPasswordPolicy('newPassword', dto.newPassword, [
         user.email ?? '',
         user.phone ?? '',
         user.display_name,
       ]);
+      if (await this.isTemporaryPassword(dto.newPassword, user)) throw temporaryPasswordReused();
 
       await trx
         .updateTable('app_user')
         .set({
           password_hash: await this.passwords.hash(dto.newPassword),
+          temporary_password_hash: keepTemporaryHash,
           must_change_password: false,
         })
         .where('id', '=', user.id)
@@ -211,6 +353,27 @@ export class AuthService {
         outcome: 'success',
       });
     });
+  }
+
+  /**
+   * Whether this is the password an owner or admin chose for the person, as typed or as it looks.
+   * An account created before the hash was kept has it in `password_hash` until first replaced.
+   */
+  private async isTemporaryPassword(
+    candidate: string,
+    user: {
+      password_hash: string;
+      temporary_password_hash: string | null;
+      must_change_password: boolean;
+    },
+  ): Promise<boolean> {
+    const reference =
+      user.temporary_password_hash ?? (user.must_change_password ? user.password_hash : null);
+    if (reference === null) return false;
+    for (const spelling of new Set([candidate.normalize('NFKC'), lookalikeForm(candidate)])) {
+      if (await this.passwords.verify(spelling, reference)) return true;
+    }
+    return false;
   }
 
   /** Never throws: a failed audit write must not change what the person is told. */

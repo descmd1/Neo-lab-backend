@@ -4,6 +4,7 @@ import { CLOCK, type Clock } from '../../platform/clock.js';
 import { APP_CONFIG, type AppConfig } from '../../platform/config/config.js';
 import { Database, type Tx } from '../../platform/database/database.js';
 import type { OperatorStage } from '../../platform/http/access.js';
+import { ApiException } from '../../platform/http/errors.js';
 
 /**
  * Platform Operator web sessions (D-071). Completely separate from business sessions: a different token
@@ -89,7 +90,7 @@ export class OperatorSessionService {
   async promote(trx: Tx, sessionId: string, stage: OperatorStage): Promise<IssuedOperatorToken> {
     const token = newToken();
     const life = this.lifetimes(stage);
-    await trx
+    const moved = await trx
       .updateTable('operator_session')
       .set({
         token_hash: hashToken(token),
@@ -101,7 +102,9 @@ export class OperatorSessionService {
       })
       .where('id', '=', sessionId)
       .where('revoked_at', 'is', null)
-      .execute();
+      .executeTakeFirst();
+    // signed out in the meantime: undo the step rather than hand out a token that does not work
+    if (moved.numUpdatedRows === 0n) throw new ApiException('unauthenticated');
     return { token, ...life };
   }
 

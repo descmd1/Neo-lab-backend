@@ -1,7 +1,8 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { ClientBase } from 'pg';
 import { generateCode } from '../modules/auth/codes.js';
 import { isEmail, normalizeEmail } from '../modules/auth/identifiers.js';
+import { newOperatorTemporaryPassword } from '../modules/auth/operator-temporary-password.js';
 import { generateRegistrationCode } from '../modules/tenancy/registration-code.js';
 import {
   canonicalJson,
@@ -328,6 +329,12 @@ export async function disableOperator(
   // Disabling fails safe (fewer people can act; recoveries wait), so one operator may do it, for
   // a lost or compromised key. Re-enabling does not exist; a new key goes through two operators.
   await inTransaction(ctx.client, async () => {
+    // D-088: wait for a dashboard sign-in under way, so that its session is ended below too
+    await ctx.client.query(
+      `SELECT 1 FROM operator_credential c JOIN operator_account a ON a.id = c.operator_id
+        WHERE a.handle = $1 FOR UPDATE OF c`,
+      [input.handle],
+    );
     const res = await ctx.client.query<{ id: string; fingerprint: string }>(
       `UPDATE operator_account SET status = 'disabled', disabled_at = $2
         WHERE handle = $1 AND status = 'active' RETURNING id, fingerprint`,
@@ -368,7 +375,7 @@ export async function setOperatorCredentials(
   const email = normalizeEmail(requireText('email', input.email, 254));
   if (!isEmail(email)) throw new OperatorError('email is not a valid email address.');
   if (ctx.hashPassword === undefined) throw new OperatorError('Password hashing is not available.');
-  const temporaryPassword = `Tmp-${randomBytes(15).toString('base64url')}`;
+  const temporaryPassword = newOperatorTemporaryPassword();
   const hash = await ctx.hashPassword(temporaryPassword);
   const now = ctx.now();
   return inTransaction(ctx.client, async () => {
@@ -996,7 +1003,7 @@ export async function claimCredentialReset(
 ): Promise<{ temporaryPassword: string; requestedBy: string; approvedBy: string }> {
   const actor = await authenticate(ctx);
   if (ctx.hashPassword === undefined) throw new OperatorError('Password hashing is not available.');
-  const temporaryPassword = `Tmp-${randomBytes(15).toString('base64url')}`;
+  const temporaryPassword = newOperatorTemporaryPassword();
   const hash = await ctx.hashPassword(temporaryPassword);
   const supplied = input.email === undefined ? undefined : normalizeEmail(input.email);
   if (supplied !== undefined && !isEmail(supplied))

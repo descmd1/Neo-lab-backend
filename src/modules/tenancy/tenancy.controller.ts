@@ -56,9 +56,10 @@ export class OnboardingController {
   @Post('register')
   @Public()
   @ApiOperation({
-    summary: 'Create a business and its owner account (invite-only)',
+    summary: 'Create a business and its owner account (open sign-up)',
     description:
-      'Needs a registration code issued by the platform operator. The owner signs up with an ' +
+      'Open to anyone (D-073). A registration code is optional; one that is given must match the ' +
+      'email address and is spent. The owner signs up with an ' +
       'email address and password, and chooses the business currency and time zone. The ' +
       'currency cannot be changed once there is stock history. Each business has exactly one owner.',
   })
@@ -172,8 +173,12 @@ export class StaffController {
   })
   @ApiCreatedResponse({ type: StaffMemberDto })
   @ApiErrors(400, 403, 409, 429)
-  create(@CurrentAuth() auth: AuthContext, @Body() dto: CreateStaffDto): Promise<StaffMemberDto> {
-    return this.staff.create(auth, dto);
+  create(
+    @CurrentAuth() auth: AuthContext,
+    @Body() dto: CreateStaffDto,
+    @Ip() ip: string,
+  ): Promise<StaffMemberDto> {
+    return this.staff.create(auth, dto, ip);
   }
 
   @Patch(':id')

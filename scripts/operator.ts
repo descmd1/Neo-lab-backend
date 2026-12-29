@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import pg from 'pg';
+import { databaseSsl } from '../src/platform/database/ssl.js';
 import { ConfigError, parseConfig } from '../src/platform/config/env.schema.js';
 import { PasswordService } from '../src/modules/auth/password.service.js';
 import {
@@ -200,10 +201,7 @@ async function main(): Promise<void> {
 
   const client = new pg.Client({
     connectionString: config.database.url,
-    ssl:
-      config.database.ssl === 'disable'
-        ? false
-        : { rejectUnauthorized: config.database.ssl === 'verify-full' },
+    ssl: databaseSsl(config.database),
   });
   await client.connect();
   const ctx: OperatorContext = {

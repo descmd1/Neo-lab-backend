@@ -18,3 +18,7 @@ coverage/
 *.p12
 *.pfx
 secrets/
+
+# Database dumps and local backups can hold real data; never commit them
+backups/
+*.dump

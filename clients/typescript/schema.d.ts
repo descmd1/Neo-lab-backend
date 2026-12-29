@@ -59,6 +59,46 @@ export interface paths {
     readonly patch?: never;
     readonly trace?: never;
   };
+  readonly '/audit/device-records': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * Record a phone's unsent changes that were thrown away
+     * @description Body DeviceAuditRecord. The signed-in user must be `byUserId` and `businessId` their business; only an owner or manager may record someone else's changes (`ofUserId`). At most 500 items and 128 KiB; `kind` is a known change type, `id` a UUID, `productName` is dropped when the server knows the product and otherwise stored cut to 80 characters. The audit log keeps a summary; the items are kept 90 days. Once per record id: the same id with other content is 409 `idempotency_conflict`. Limited per user and per device per 24 hours (429).
+     */
+    readonly post: operations['AuditLogController_record'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/audit/device-records/{recordId}': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    /**
+     * The items of one record of discarded changes (owner and manager)
+     * @description Available for 90 days after the record was received, then 404. Every successful read and every refused one is written to the audit log.
+     */
+    readonly get: operations['AuditLogController_discardDetails'];
+    readonly put?: never;
+    readonly post?: never;
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
   readonly '/auth/accept-invite': {
     readonly parameters: {
       readonly query?: never;
@@ -93,6 +133,46 @@ export interface paths {
      * @description Signs every other device out. This device stays signed in.
      */
     readonly post: operations['AuthController_changePassword'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/auth/google': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * Sign in with Google
+     * @description Signs in the account whose email matches the verified email in the Google ID token (D-091). 404 not_found when no account uses that email: offer POST /auth/google/register. A person who still had a temporary password no longer needs to choose one; the temporary password stops working. 503 when Google sign-in is not set up on this server.
+     */
+    readonly post: operations['GoogleAuthController_signIn'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/auth/google/register': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * Create a business with a Google account
+     * @description Open sign-up (D-073) with Google (D-091): creates the business and its Owner, named and emailed from the Google account. The owner has no password and signs in with Google. 409 when an account already uses that email.
+     */
+    readonly post: operations['GoogleAuthController_register'];
     readonly delete?: never;
     readonly options?: never;
     readonly head?: never;
@@ -166,8 +246,8 @@ export interface paths {
     readonly get?: never;
     readonly put?: never;
     /**
-     * Create a business and its owner account (invite-only)
-     * @description Needs a registration code issued by the platform operator. The owner signs up with an email address and password, and chooses the business currency and time zone. The currency cannot be changed once there is stock history. Each business has exactly one owner.
+     * Create a business and its owner account (open sign-up)
+     * @description Open to anyone (D-073). A registration code is optional; one that is given must match the email address and is spent. The owner signs up with an email address and password, and chooses the business currency and time zone. The currency cannot be changed once there is stock history. Each business has exactly one owner.
      */
     readonly post: operations['OnboardingController_register'];
     readonly delete?: never;
@@ -640,6 +720,26 @@ export interface paths {
     readonly patch?: never;
     readonly trace?: never;
   };
+  readonly '/products/bulk': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * Create several products with their units in one request
+     * @description Body { products } with 1 to 100 products, each with client-generated product and unit ids. Invalid input is refused as a whole (400, nothing created). A product whose name, SKU or barcode is already taken is left out and listed in `rejected`; the others are created. Sending the same ids again changes nothing and lists them in `created`.
+     */
+    readonly post: operations['ProductsController_createMany'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
   readonly '/products/from-catalogue': {
     readonly parameters: {
       readonly query?: never;
@@ -668,7 +768,10 @@ export interface paths {
       readonly cookie?: never;
     };
     readonly get?: never;
-    /** Create or update a purchase order */
+    /**
+     * Create or update a purchase order
+     * @description A new order is `draft` or `sent`. `draft` → `sent` → `received`; a draft or sent order can be `cancelled`; nothing goes back, and a received or cancelled order cannot be changed (409 with `details[0].rule` `invalid_status_transition`, `order_closed` or `supplier_fixed`). A sent or received order needs a line; each line names a product of the business and one of its units, once (400).
+     */
     readonly put: operations['SuppliersController_purchaseOrder'];
     readonly post?: never;
     readonly delete?: never;
@@ -842,7 +945,7 @@ export interface paths {
     };
     /**
      * Sales, movers, waste and reorder figures for a date range
-     * @description from and to are local calendar days (YYYY-MM-DD) in the business time zone, both included; at most 366 days. Money figures are exact (integer minor units, cumulative half-up rounding per delivery batch, D-005) and cover only what has a recorded cost: see the coverage fields. Owner and Manager only.
+     * @description from and to are local calendar days (YYYY-MM-DD) in the business time zone, both included; at most 366 days. Also carries grossProfitMinor, marginPct, wasteValueMinor and stockValueMinor at the top level. grossProfitMinor and marginPct cover costed sales only and are absent when no figure can be given (see margin.coverageBps). wasteValueMinor is the known cost of spoilage, downward adjustments and count shortfalls. Money figures are exact (integer minor units, cumulative half-up rounding per delivery batch, D-005) and cover only what has a recorded cost: see the coverage fields. Owner and Manager only.
      */
     readonly get: operations['ReportsController_summary'];
     readonly put?: never;
@@ -1058,7 +1161,7 @@ export interface paths {
     };
     /**
      * Every stock movement of one product, in replay order
-     * @description Owner and Manager get the full history. An Attendant gets a restricted operational history: only sales, voids, deliveries and spoilage, without adjustments, counts or variance, without user, device, sequence, note or flag details, and without any cost. Deliveries, sales, voids, spoilage, adjustments and counts with the server-computed change, the FEFO batch allocations of each removal, and for a count the expected stock and variance at its replay position. Quantities are exact decimal strings in base units. Cost fields are removed for roles without cost.view.
+     * @description Owner and Manager get the full history. An Attendant gets a restricted operational history: only sales, voids, deliveries and spoilage, without adjustments, counts or variance, without user, device, sequence, note or flag details, and without any cost. Deliveries, sales, voids, spoilage, adjustments and counts with the server-computed change, the FEFO batch allocations of each removal, and for a count the expected stock and variance at its replay position. Quantities are exact decimal strings in base units. Cost fields are removed for roles without cost.view. Without `limit` every movement is returned. With `limit` only the newest that many are, oldest first; send the first `eventId` received as `before` for the ones older than it.
      */
     readonly get: operations['StockController_movements'];
     readonly put?: never;
@@ -1427,6 +1530,11 @@ export interface components {
     };
     readonly ErrorDetailDto: {
       /**
+       * Format: uuid
+       * @description Only with rule `duplicate_name`: the product that already has the name.
+       */
+      readonly existingProductId?: string;
+      /**
        * @description Dotted path of the invalid field.
        * @example items.0.quantity
        */
@@ -1479,6 +1587,37 @@ export interface components {
        * @example 3f1d6a1e-9f0b-4a54-b7a2-0c8c2f6a9d11
        */
       readonly requestId: string;
+    };
+    readonly GoogleRegisterDto: {
+      /** @example Mama Put Foods */
+      readonly businessName: string;
+      /** @enum {string} */
+      readonly currency: 'NGN' | 'GHS' | 'GBP' | 'USD' | 'EUR';
+      /**
+       * Format: uuid
+       * @description The deviceId returned by an earlier sign-in on this device, to keep one device.
+       */
+      readonly deviceId?: string;
+      /** @example Shop phone */
+      readonly deviceLabel?: string;
+      /** @description The ID token (credential) Google Identity Services gave the browser. It is checked against Google’s keys, this server’s client id and expiry, and must carry a verified email. */
+      readonly idToken: string;
+      /**
+       * @description IANA zone; expiry and daily logic use it.
+       * @example Africa/Lagos
+       */
+      readonly timezone: string;
+    };
+    readonly GoogleSignInDto: {
+      /**
+       * Format: uuid
+       * @description The deviceId returned by an earlier sign-in on this device, to keep one device.
+       */
+      readonly deviceId?: string;
+      /** @example Shop phone */
+      readonly deviceLabel?: string;
+      /** @description The ID token (credential) Google Identity Services gave the browser. It is checked against Google’s keys, this server’s client id and expiry, and must carry a verified email. */
+      readonly idToken: string;
     };
     readonly InviteCreatedDto: {
       /** @description Shown once. Share it with the person (for example on WhatsApp). */
@@ -2034,6 +2173,147 @@ export interface operations {
       };
     };
   };
+  readonly AuditLogController_record: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': {
+          readonly [key: string]: unknown;
+        };
+      };
+    };
+    readonly responses: {
+      readonly 204: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not allowed. */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Conflicts with existing data. */
+      readonly 409: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Error. */
+      readonly 413: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Too many attempts. Wait and try again. */
+      readonly 429: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly AuditLogController_discardDetails: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path: {
+        readonly recordId: string;
+      };
+      readonly cookie?: never;
+    };
+    readonly requestBody?: never;
+    readonly responses: {
+      /** @description { recordId, receivedAt, expiresAt, actor, affected, deviceId, counts, items: { kind, id, productId?, currentName?, productName?, quantity?, unitId?, unitName?, occurredAt? }[] } */
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /**
+       * @description Not signed in, or the credentials are wrong.
+       *
+       *     Missing, invalid or expired access token, or the session was ended.
+       */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /**
+       * @description Not allowed.
+       *
+       *     Signed in, but the role does not allow this.
+       */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not found (also returned for records that belong to another business). */
+      readonly 404: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
   readonly OnboardingController_acceptInvite: {
     readonly parameters: {
       readonly query?: never;
@@ -2137,6 +2417,151 @@ export interface operations {
       };
       /** @description Too many attempts. Wait and try again. */
       readonly 429: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly GoogleAuthController_signIn: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': components['schemas']['GoogleSignInDto'];
+      };
+    };
+    readonly responses: {
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['SessionResponseDto'];
+        };
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not signed in, or the credentials are wrong. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not allowed. */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not found (also returned for records that belong to another business). */
+      readonly 404: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Too many attempts. Wait and try again. */
+      readonly 429: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Error. */
+      readonly 503: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly GoogleAuthController_register: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': components['schemas']['GoogleRegisterDto'];
+      };
+    };
+    readonly responses: {
+      readonly 201: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['RegisterResponseDto'];
+        };
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not signed in, or the credentials are wrong. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Conflicts with existing data. */
+      readonly 409: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Too many attempts. Wait and try again. */
+      readonly 429: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Error. */
+      readonly 503: {
         headers: {
           readonly [name: string]: unknown;
         };
@@ -3534,6 +3959,15 @@ export interface operations {
           readonly 'application/json': components['schemas']['ErrorResponseDto'];
         };
       };
+      /** @description Conflicts with existing data. */
+      readonly 409: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
     };
   };
   readonly ProductsController_update: {
@@ -3929,6 +4363,15 @@ export interface operations {
           readonly 'application/json': components['schemas']['ErrorResponseDto'];
         };
       };
+      /** @description Conflicts with existing data. */
+      readonly 409: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
     };
   };
   readonly ProductCatalogueController_units: {
@@ -4050,6 +4493,75 @@ export interface operations {
       };
     };
   };
+  readonly ProductsController_createMany: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': {
+          readonly [key: string]: unknown;
+        };
+      };
+    };
+    readonly responses: {
+      /** @description { created: id[], rejected: { id, code, message, existingProductId? }[] } */
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content?: never;
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Missing, invalid or expired access token, or the session was ended. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Signed in, but the role does not allow this. */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Conflicts with existing data. */
+      readonly 409: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Refers to something that does not exist, or breaks a rule. */
+      readonly 422: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
   readonly ProductCatalogueController_fromCatalogue: {
     readonly parameters: {
       readonly query?: never;
@@ -4065,7 +4577,7 @@ export interface operations {
       };
     };
     readonly responses: {
-      /** @description { results: { templateKey, id, status, unitIds }[] } */
+      /** @description { results: { templateKey, id, status, unitIds, existingProductId? }[] } */
       readonly 200: {
         headers: {
           readonly [name: string]: unknown;
@@ -5205,7 +5717,12 @@ export interface operations {
   };
   readonly StockController_movements: {
     readonly parameters: {
-      readonly query?: never;
+      readonly query?: {
+        /** @description eventId of a movement of this product */
+        readonly before?: unknown;
+        /** @description 1 to 500 */
+        readonly limit?: unknown;
+      };
       readonly header?: never;
       readonly path: {
         readonly productId: string;

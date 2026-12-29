@@ -474,20 +474,52 @@ describe('weekly summary', () => {
 });
 
 describe('legacy summary', () => {
-  it('keeps its route and shape, adds exact margin with coverage, and none of the old float fields', async () => {
+  it('keeps its route and shape, adds exact margin with coverage, and the flat figures the PWA reads', async () => {
     const r = await get<Record<string, unknown>>('/reports/summary?from=2029-12-31&to=2030-01-06');
     expect(r.salesMinor).toBe(14800);
-    for (const k of [
-      'costOfSalesMinor',
-      'grossProfitMinor',
-      'marginPct',
-      'wasteValueMinor',
-      'stockValueMinor',
-    ])
-      expect(r, k).not.toHaveProperty(k);
+    expect(r).not.toHaveProperty('costOfSalesMinor');
+    // D-077, worked by hand: margin 14800 - 22000; waste 1 kg damaged + 2 kg correction at 1000 a kg
+    expect(r.grossProfitMinor).toBe(-7200);
+    expect(r.marginPct).toBe(-48.65);
+    expect(r.wasteValueMinor).toBe(3000);
+    expect(r.stockValueMinor).toBe(109000);
     expect(r.margin).toMatchObject({ grossMarginMinor: -7200, coverageBps: 10000, complete: true });
     expect(r.stockValue).toEqual({ valueMinor: 109000, complete: false });
     expect(r.withheld).toEqual([]);
+  });
+});
+
+describe('summary flat figures (D-077)', () => {
+  const url = '/reports/summary?from=2029-12-31&to=2030-01-06';
+  const FLAT = ['grossProfitMinor', 'marginPct', 'wasteValueMinor', 'stockValueMinor'];
+
+  it('gives the Manager what the Owner gets, and refuses the Attendant with no figure at all', async () => {
+    const owner = await get<Record<string, unknown>>(url, fx.s.owner);
+    const manager = await get<Record<string, unknown>>(url, fx.s.manager);
+    for (const k of FLAT) {
+      expect(typeof owner[k], k).toBe('number');
+      expect(manager[k], k).toBe(owner[k]);
+    }
+    const denied = await req('GET', url, fx.s.attendant);
+    expect(denied.statusCode).toBe(403);
+    expect(denied.body).not.toMatch(/Minor|marginPct|grossProfit/);
+  });
+
+  it('reports a real zero when nothing was sold, and no percentage', async () => {
+    const r = await get<Record<string, unknown>>('/reports/summary?from=2030-02-01&to=2030-02-07');
+    expect(r.grossProfitMinor).toBe(0);
+    expect(r.wasteValueMinor).toBe(0);
+    expect(r).not.toHaveProperty('marginPct');
+  });
+
+  it('gives no profit figure, rather than zero, when no sale has a known cost', async () => {
+    const s = await shop();
+    const p = await product(s.owner, 'Uncosted', 0);
+    await pushEvents(s.owner, [sale(p, 1, 500, '2030-01-02T10:00:00.000Z')]);
+    const r = await get<Record<string, unknown>>(url, s.owner);
+    expect(r.salesMinor).toBe(500);
+    expect(r).not.toHaveProperty('grossProfitMinor');
+    expect(r).not.toHaveProperty('marginPct');
   });
 });
 

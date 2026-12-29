@@ -7,6 +7,7 @@ import type { AuthContext } from '../auth/auth-context.js';
 import { AuditService } from '../auth/audit.service.js';
 import { generateCode } from '../auth/codes.js';
 import { assertPasswordPolicy, PasswordService } from '../auth/password.service.js';
+import { RateLimitService } from '../auth/rate-limit.service.js';
 import {
   authorizeInvite,
   authorizeResetCode,
@@ -19,6 +20,7 @@ import type {
   StaffMemberDto,
   UpdateStaffDto,
 } from './dto/tenancy.dto.js';
+import { lookalikeForm } from '../auth/password-lookalike.js';
 import { loadActor, recordDenial } from './staff-support.js';
 
 const HOUR_MS = 3_600_000;
@@ -75,6 +77,7 @@ export class StaffService {
     private readonly sessions: SessionService,
     private readonly audit: AuditService,
     private readonly passwords: PasswordService,
+    private readonly rate: RateLimitService,
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
@@ -97,7 +100,7 @@ export class StaffService {
    * add attendants, only the owner adds managers. The role comes from the request but is checked here;
    * a duplicate email or phone answers 409 (the login lookup is unique across businesses).
    */
-  async create(auth: AuthContext, dto: CreateStaffDto): Promise<StaffMemberDto> {
+  async create(auth: AuthContext, dto: CreateStaffDto, ip: string): Promise<StaffMemberDto> {
     if (dto.email === undefined && dto.phone === undefined) {
       throw new ApiException('validation_failed', undefined, [
         {
@@ -113,7 +116,13 @@ export class StaffService {
       dto.phone ?? '',
       dto.displayName,
     ]);
+    // D-078: each attempt says whether an email or phone is taken, so attempts are bounded both for
+    // the business and for the address. A refused weak password above costs nothing.
+    this.rate.hitIp('staff-create', ip);
+    this.rate.hitIp('staff-create-business', auth.businessId);
     const passwordHash = await this.passwords.hash(dto.temporaryPassword);
+    // D-085: kept so the person can never make it their own password
+    const temporaryHash = await this.passwords.hash(lookalikeForm(dto.temporaryPassword));
     const outcome = await this.db.withBusiness(auth.businessId, async (trx) => {
       const actor = await loadActor(trx, auth);
       const decision = authorizeInvite(actor.role, dto.role);
@@ -139,6 +148,7 @@ export class StaffService {
           email: dto.email ?? null,
           phone: dto.phone ?? null,
           password_hash: passwordHash,
+          temporary_password_hash: temporaryHash,
           must_change_password: true,
         })
         .returning(STAFF_COLUMNS)
@@ -218,6 +228,36 @@ export class StaffService {
               .executeTakeFirstOrThrow();
       // a deactivated person is signed out of every device immediately
       if (deactivating) await this.sessions.revokeUserSessions(trx, target.id, 'user_deactivated');
+      // D-078: codes must not outlive the authority that issued them
+      const losesAuthority =
+        deactivating || (target.role === 'manager' && updated.role === 'attendant');
+      let revokedInvites = 0;
+      let spentResetCodes = 0;
+      if (losesAuthority) {
+        const invites = await trx
+          .updateTable('invite')
+          .set({ revoked_at: now })
+          .where('created_by', '=', target.id)
+          .where('accepted_at', 'is', null)
+          .where('revoked_at', 'is', null)
+          .returning('id')
+          .execute();
+        revokedInvites = invites.length;
+        const codes = await trx
+          .updateTable('password_reset')
+          .set({ used_at: now })
+          .where((eb) =>
+            eb.or([
+              eb('created_by', '=', target.id),
+              // a deactivated person's own open code must not come back with a reactivation
+              ...(deactivating ? [eb('user_id', '=', target.id)] : []),
+            ]),
+          )
+          .where('used_at', 'is', null)
+          .returning('id')
+          .execute();
+        spentResetCodes = codes.length;
+      }
 
       await this.audit.record(trx, {
         businessId: auth.businessId,
@@ -231,6 +271,7 @@ export class StaffService {
           fromStatus: target.status,
           toStatus: updated.status,
           renamed: dto.displayName !== undefined && dto.displayName !== target.display_name,
+          ...(losesAuthority ? { revokedInvites, spentResetCodes } : {}),
         },
       });
       return { kind: 'ok' as const, member: toMember(updated) };

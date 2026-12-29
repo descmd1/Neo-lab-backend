@@ -12,6 +12,7 @@ import { APP_CONFIG, type AppConfig } from './platform/config/config.js';
 import { Database } from './platform/database/database.js';
 import { HealthController } from './platform/health/health.controller.js';
 import { ReadinessService } from './platform/health/readiness.service.js';
+import { DeviceRecordRetention } from './modules/tenancy/device-record-retention.js';
 
 @Global()
 @Module({})
@@ -68,6 +69,7 @@ export class WorkerModule {
     return {
       module: WorkerModule,
       imports: [PlatformModule.forRoot(config, clock, push), AlertsModule],
+      providers: [DeviceRecordRetention],
     };
   }
 }

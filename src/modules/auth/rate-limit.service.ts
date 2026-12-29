@@ -44,6 +44,8 @@ export class RateLimitService {
   private readonly limiter: AttemptLimiter;
   private readonly known: AttemptLimiter;
   private readonly windowMs: number;
+  /** attempts admitted and not yet decided, per counter key (D-078) */
+  private readonly pending = new Map<string, number>();
 
   constructor(
     @Inject(APP_CONFIG) private readonly config: AppConfig,
@@ -63,10 +65,15 @@ export class RateLimitService {
     this.limiter.record(key);
   }
 
-  /** Throws 429 if this attempt must wait. Does not count the attempt. `ip` '-' means "no address". */
+  /**
+   * Throws 429 if this attempt must wait. Does not count the attempt. `ip` '-' means "no address".
+   * Attempts still being checked count as if they will fail, so parallel requests cannot all pass
+   * before the first failure is recorded.
+   */
   assertSignInAllowed(scope: string, subjectKey: string, ip: string): void {
     const a = this.config.auth;
-    if (ip !== '-' && this.limiter.isLimited(`${scope}:failip:${ip}`, a.maxAttemptsPerIp)) {
+    const ipKey = `${scope}:failip:${ip}`;
+    if (ip !== '-' && this.limiter.count(ipKey) + this.inFlight(ipKey) >= a.maxAttemptsPerIp) {
       throw new ApiException('rate_limited');
     }
     if (this.mustWait(`${scope}:fail:${subjectKey}:${ip}`, a.maxFailedLogins)) {
@@ -75,6 +82,31 @@ export class RateLimitService {
     const familiar = this.known.isLimited(`${scope}:known:${subjectKey}:${ip}`, 1);
     if (!familiar && this.mustWait(`${scope}:fail:${subjectKey}`, a.maxFailedLoginsPerAccount)) {
       throw new ApiException('rate_limited');
+    }
+  }
+
+  /**
+   * Checks the limits and reserves a place for one secret check, in one synchronous step, then runs
+   * it. Record a failure inside `run`; the reservation is dropped when `run` settles.
+   */
+  async attempt<T>(
+    scope: string,
+    subjectKey: string,
+    ip: string,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    this.assertSignInAllowed(scope, subjectKey, ip);
+    const keys = [`${scope}:fail:${subjectKey}:${ip}`, `${scope}:fail:${subjectKey}`];
+    if (ip !== '-') keys.push(`${scope}:failip:${ip}`);
+    for (const k of keys) this.pending.set(k, this.inFlight(k) + 1);
+    try {
+      return await run();
+    } finally {
+      for (const k of keys) {
+        const left = this.inFlight(k) - 1;
+        if (left > 0) this.pending.set(k, left);
+        else this.pending.delete(k);
+      }
     }
   }
 
@@ -94,11 +126,20 @@ export class RateLimitService {
     this.known.record(`${scope}:known:${subjectKey}:${ip}`);
   }
 
+  private inFlight(key: string): number {
+    return this.pending.get(key) ?? 0;
+  }
+
   private mustWait(key: string, limit: number): boolean {
     const failures = this.limiter.count(key);
+    const pending = this.inFlight(key);
+    // below the limit: no more may be in progress than failures remain
+    if (failures < limit) return failures + pending >= limit;
+    // past the limit one attempt at a time is admitted, and only after the delay
+    if (pending > 0) return true;
     const last = this.limiter.lastEventAt(key);
     if (last === undefined) return false;
     const delay = delayAfterFailures(failures, limit, this.windowMs);
-    return delay > 0 && this.clock.now().getTime() < last + delay;
+    return this.clock.now().getTime() < last + delay;
   }
 }

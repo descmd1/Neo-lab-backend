@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { Writable } from 'node:stream';
 import { Logger } from '@nestjs/common';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from '../../src/bootstrap.js';
 import { AlertsJob } from '../../src/modules/alerts/alerts.job.js';
 import { addDays } from '../../src/modules/inventory/domain/dates.js';
@@ -42,6 +42,12 @@ beforeAll(async () => {
 });
 afterAll(async () => {
   await api.close();
+});
+// A worker pass visits every business in this directory. Without this, each test also processed all
+// the businesses left by the tests before it, grew slower as the file went on and, on a loaded
+// machine, ran past its time limit (its loop then moved the shared clock under the next test).
+beforeEach(async () => {
+  await ownerQuery('DELETE FROM business_directory');
 });
 
 type Method = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -949,6 +955,11 @@ describe('database protection', () => {
 });
 
 describe('the worker process', () => {
+  it('passes over only the businesses of the test that runs it', async () => {
+    await shop();
+    expect((await job.runOnce()).businesses).toBe(1);
+  });
+
   it('boots from its own module, finds every business and runs one idempotent pass', async () => {
     const { NestFactory } = await import('@nestjs/core');
     const { WorkerModule } = await import('../../src/app.module.js');

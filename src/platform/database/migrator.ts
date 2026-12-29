@@ -242,7 +242,12 @@ export async function grantRuntimeRole(client: ClientBase, role: string): Promis
     // identity (0003): the audit trail is append-only; login_identity is reachable only through
     // the SECURITY DEFINER function auth_resolve_login, never directly
     ['audit_log', 'UPDATE, DELETE, TRUNCATE'],
+    // discard details (0017): never changed; DELETE stays for the cleanup job, and a trigger
+    // refuses it until the row has expired
+    ['device_discard_record', 'UPDATE, TRUNCATE'],
     ['login_identity', 'ALL'],
+    // business ids for the scheduled jobs (0018): read only through alerts_list_businesses()
+    ['business_directory', 'ALL'],
     // operator access (0004): the application can read a registration code's state and mark it
     // used (column grants below) but never create, extend or delete one; the operator audit is
     // not reachable from the application at all

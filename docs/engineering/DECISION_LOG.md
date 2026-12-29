@@ -738,7 +738,7 @@ _Options and consequences._
 
 ### D-076 Production security hardening: start-up requirements, proxy address, response caching, cost-redaction safety net (2026-12-21)
 
-**Status.** Approved by the owner on 2026-12-21 (the hardening stage and its start-up error for `OPERATOR_MFA_KEY`). Implemented on `feature/production-security-hardening`; **not yet pushed or merged, not deployed.** Closes D-P9-3 (Cache-Control).
+**Status.** Approved by the owner on 2026-12-21 (the hardening stage and its start-up error for `OPERATOR_MFA_KEY`). Implemented on `feature/production-security-hardening`; pushed and open as pull request #13, **not merged, not deployed** (status 2026-12-26). Closes D-P9-3 (Cache-Control).
 
 **1. Start-up requirements (staging and production, API process only).** The API refuses to start (exit code 1, a message naming each variable and rule, never a value) unless: `OPERATOR_MFA_KEY` is set (an invalid one was already refused everywhere); `TRUST_PROXY` is set explicitly; `API_INSTANCE_COUNT` is `1`. Development and test are unaffected. The checks live in `src/platform/config/deployment-requirements.ts` and are called from `src/main.ts` only, because `parseConfig` is shared by the worker, the migration script and the operator CLI, which must not need API-only settings. The `OPERATOR_MFA_KEY_UNSET` start-up warning of D-075 can no longer fire in the API (the API will not start); the `TRUST_PROXY_DISABLED` warning stays for a deliberate `TRUST_PROXY=false`.
 
@@ -753,3 +753,137 @@ _Options and consequences._
 **6. Role, audit and forced-password tests (no behaviour change).** PR #11 and #12 were reviewed and found correct; tests were added for the temporary-password restriction on every protected route (and after a token refresh), and for audit-log tenant isolation, role limits and the absence of a write route. No permission was changed.
 
 **Still open / not done.** D-018 (hosting; the proxy hop count and where `OPERATOR_MFA_KEY` is stored), a shared rate limiter, the worker is still not started by the Docker image, no prod photo storage, D-013.
+
+### D-077 Release-blocker fixes found by end-to-end testing with the PWA (2026-12-26)
+
+**Status.** Approved by the owner on 2026-12-26. Implemented on `feature/release-blocker-fixes`, on top of D-076; pushed and open as pull request #14 (stacked on #13), **not merged, not deployed** (status 2026-12-26). The last sentence of item 2 and the operator sentence of item 3 are superseded by D-078.
+
+1. **`GET /reports/summary`** again carries `grossProfitMinor`, `marginPct`, `wasteValueMinor` and `stockValueMinor`. D-067 removed them while costing was inexact; they are now copies of the exact D-068 figures, and every existing field is unchanged. `grossProfitMinor` and `marginPct` cover **costed sales only** (`margin.coverageBps` says how much that is). They are left out, never sent as 0, when there is no figure: `grossProfitMinor` when there were sales but none is costed, `marginPct` when there is no costed revenue. `wasteValueMinor` has the weekly report's meaning (spoilage, downward adjustments, count shortfalls). `costOfSalesMinor` was not restored.
+2. **`POST /products/bulk`** (the PWA's `products.createMany`): 1 to 100 products in one transaction. Invalid input refuses the whole request. A taken name (not archived, any letter case), SKU or barcode leaves that product out and lists it in `rejected`. An id the business already has counts as created, so no mutation receipt is kept. Bulk adds of one business are serialised; `POST /products` and `from-catalogue` do not take that lock, and product names are not unique in the database.
+3. **Wrong current password** on `POST /auth/change-password` is `400 validation_failed` (field `currentPassword`), not `401`: the session is valid, and the PWA discards a session on 401. The check and its attempt counter are unchanged. The Platform Operator password change still answers 401.
+4. **`TRUST_PROXY_DISABLED` warning** now advises a confirmed hop count instead of `true`.
+
+**Not done, by decision:** `GET /activity`, `POST /audit/device-records`, invite-only sign-up, refresh-token reuse behaviour. Sign-up stays open for the pilot; registration codes do not control access.
+
+### D-078 Backend completion: throttling, code revocation, device records, idempotency, names, sale totals (2026-12-26)
+
+**Status.** Approved by the owner on 2026-12-26. Implemented on `feature/final-backend-completion`, on top of D-077; not committed, pushed, merged or deployed. No migration.
+
+1. **Throttling under parallel requests.** A password or authenticator check reserves a place before it runs (`RateLimitService.attempt`), so checks still in progress count against the limits. A parallel burst gets no more tries than a sequence. In memory, like the counters (one API instance, D-030/D-044).
+2. **Temporary passwords.** The forced first change, and a reset code used while the change is still required, refuse the temporary password itself (400, `newPassword`, rule `sameAsCurrent`).
+3. **Codes follow authority.** Deactivating a person, or demoting a Manager, revokes the unused invites and spends the reset codes they issued; deactivation also spends the person's own open reset code. Redemption checks the issuer again, so older codes are covered. Operator-issued Owner recovery codes have no user issuer and are not affected.
+4. **Staff creation** (`POST /staff`) is limited per business and per address (`AUTH_MAX_ATTEMPTS_PER_IP`, default 30 per 15 minutes), counting refused duplicates.
+5. **`POST /audit/device-records`** exists. What it stores was redesigned before review: see D-079. The audit metadata rule (scalars, no personal information) has no exception.
+6. **Operator password change** answers a wrong current password with 400 (`currentPassword`), not 401.
+7. **Idempotency keys** remember a hash of the request. The same key with different content, or another kind of change, is 409. Receipts written earlier hold only the kind and are compared on that.
+8. **Product names** are unique among a business's live products (any letter case) on create, bulk add, starter-catalogue add, rename and restore, serialised by a per-business lock. Twins already stored stay. There is no unique index. **Consequence:** two offline phones that create the same name now get 409 on the second; the current PWA then removes that product locally, and sales it queued against it are refused and shown on its Sync screen.
+9. **Sale totals** (D-005): a new sale whose `totalMinor` differs from `unitPriceMinor x qty` by more than half a minor unit is rejected (`bad_payload`). The unit price as charged is still stored as sent, so discounts are unchanged.
+10. **Refresh tokens:** reuse detection is unchanged; see `REFRESH_TOKEN_LOST_RESPONSE.md`.
+
+**Deferred for the pilot (owner's decision):** `GET /activity` and push notifications. Frontend consequences are in `FRONTEND_HANDOVER.md`.
+
+### D-079 Structured name conflicts; privacy and storage of discarded-change records (2026-12-26)
+
+**Status.** Approved by the owner on 2026-12-26. Implemented on `feature/final-backend-completion`; not committed, pushed, merged or deployed. Migration `0017_device_discard_records`.
+
+1. **Duplicate names** (create, rename, restore) answer 409 `conflict`, message "A product with this name already exists.", with `details[0]` = `field: name`, `rule: duplicate_name`, `existingProductId`. Bulk and starter-catalogue rejections carry `existingProductId` too. The id is looked up under row-level security, so it is always a product of the caller's business. Reusing an `Idempotency-Key` for other content is now `idempotency_conflict`.
+2. **Summary and details are separate.** `audit_log` gets scalars only (record id, server device id, total, item count, counts by type). Items go to `device_discard_record`: forced row-level security, composite tenant keys, never updated, not deletable before expiry.
+3. **Retention:** details 90 days, cleaned hourly by the API and the worker. A pilot policy for these records only, separate from D-013: `DEVICE_DISCARD_RETENTION.md`.
+4. **Data minimisation:** fixed item types; UUID ids; no name for a product the server knows (matched by id, else by name); otherwise a name of at most 80 characters; no people's names, roles, client device id or client clock.
+5. **Limits:** 200 items; 128 KiB; 40 records per person and 20 per device in any 24 hours, counted in the database. The device is the one of the signed-in session. A new sign-in without a `deviceId` creates a new device, so the per-person limit is the one that bounds abuse, and a phone shared by two people counts as two devices.
+6. **Reading** (`GET /audit/device-records/{recordId}`) needs `report.view` (Owner, Manager); reads and refusals are audited.
+
+### D-080 Scheduled jobs under an ordinary database owner (2026-12-26)
+
+**Status.** Approved by the owner on 2026-12-26. Implemented on `feature/final-backend-completion`; not committed, pushed, merged or deployed. Migration `0018_business_directory`.
+
+1. **Fault.** `alerts_list_businesses()` (0011) read `business`, whose forced row-level security binds its owner. Under a migration role that is neither superuser nor `BYPASSRLS` it returned no rows without an error, so no alert was created and no discard detail was deleted.
+2. **Fix.** An ids-only `business_directory`, kept by a trigger, as `login_identity` (D-034): row-level security enabled, not forced, no policy; no runtime privilege. The function reads it and raises if row-level security would hide it. No tenant policy changes and no role gains an attribute.
+3. **Visibility.** A pass that fails is logged as an error with the SQLSTATE; a pass with failed businesses is `_job_incomplete`, not `_job_done`.
+
+### D-081 Stock history: cached log and movement pages (2026-12-26)
+
+Stock is still never stored: it is replayed from the whole log. Truncating or windowing the replay would give wrong balances (FEFO and counts depend on everything before them), so reads are made cheaper instead.
+
+- The converted log, and the replay of it, are kept in memory per business (`event-cache.ts`). `stock_event` is append-only and `seq` is allocated under a row lock, so each use asks for `count(*)` and `max(seq)` and fetches only what is newer; anything that does not add up reloads all. A transaction that has written never stores. Bounded by `STOCK_CACHE_MAX_EVENTS` (default 100,000 across businesses; 0 turns it off), least recently used first out.
+- `GET /stock/:productId/movements` takes optional `limit` (1 to 500) and `before` (an `eventId`). Without them the response is what it was.
+- Measured locally, one process, 50 products: at 80,000 events `GET /sync/pull` went from 2.4 s to 0.2 s and `GET /stock` from 2.3 s to 0.6 s; a push of one sale from 2.2 s to 1.4 s; the first read after a restart is still about 3 s.
+- **Still grows with history:** writes replay the log (to check for conflicts), the first read after a restart, a business larger than the cache, and the worker's alerts. The lasting fix is stored balance snapshots, which need their own design (backdated events change the past). Revisit at about 50,000 events in one business.
+- A change to stored events made by hand by the database owner is not noticed until the process restarts.
+
+### D-082 Purchase orders: references and status rules (2026-12-26)
+
+- A new order is `draft` or `sent`. `draft` → `sent` → `received`; a draft or sent order can be `cancelled`. Nothing goes back. A received or cancelled order accepts only an identical repeat. The supplier of a sent order is fixed. Refusals are `409 conflict` with `details[0].rule`.
+- A sent or received order needs a line; a line names a product of the business and one of its units, once (`400 validation_failed`). Archived products are allowed.
+- `receivedAt` is set by the server if missing, then kept. Saves of one order are serialised by an advisory lock.
+- No migration: the rules are in the service. Rows saved before this are not rewritten; a legacy row that breaks a rule can still be cancelled.
+- A partly received order is recorded as `received` with `receivedQty` below `qty`; there is no separate partial state.
+
+### D-083 Database TLS must verify the server (2026-12-26)
+
+Staging and production accept only `DATABASE_SSL=verify-full`, and refuse `ssl*` parameters in `DATABASE_URL` (the driver lets them override the setting). `DATABASE_SSL_CA` (PEM) is for a private authority. `require`, which encrypted without checking the certificate, remains for local use. **A deployment configured with `require` stops at start-up until changed.**
+
+### D-084 Discard-record cleanup uses the database clock (2026-12-26)
+
+The cleanup selected rows by the application clock while the delete guard uses the database's, so an application clock running ahead made a business's whole delete fail. Both the cleanup and the read filter now use `now()`. A locked business is skipped after 5 seconds, logged (`device_retention_business_failed`) and retried on the next pass; others continue. Retention stays 90 days.
+
+### D-085 Sign-in and password changes are rechecked under lock; the temporary password is remembered (2026-12-27)
+
+**Status.** Implemented on `feature/final-backend-completion`; not committed, pushed or deployed. Migration `0019_temporary_password`.
+
+1. Sign-in and password change verify the password outside a transaction (hashing is slow), then lock the person's row (`FOR NO KEY UPDATE`) and check hash and status again before writing. A reset or deactivation either committed first and is seen, or waits and then revokes the new session.
+2. **Temporary password.** One Argon2id hash per directly created account, of the password as it looks (NFKC, invisible characters and outer spaces removed, the short look-alike list). It is compared against and never used to sign in. **Retention:** one hash for the life of the account; there is no other password history. Passwords that merely resemble it (inner spaces, capitals, extra text) are allowed.
+3. **Accounts that already replaced their temporary password before 0019** cannot be protected: the old hash is gone. Accounts still on it are covered. For those, a temporary password that was itself given with outer spaces or look-alike characters is matched only as it was typed or folded.
+   **Invisible** means: default-ignorable characters, control characters and the annotation marks U+FFF9 to U+FFFB are removed, and the empty braille cell U+2800 counts as a space (like other outer white space it is trimmed; inside, it makes a different password). An added accent is visible and makes a different password. This changes only the comparison: the chosen password is still accepted and hashed as typed.
+4. **Not covered here:** operator accounts (their temporary password is D-089, their sign-in race D-088), and look-alikes outside the list.
+
+### D-086 A conflict adjustment holds when a phone's clock ran ahead (2026-12-27)
+
+Resolving a stock conflict with `adjust` records a count dated now. A count replaces what is dated before it, so events a fast phone dated later were still subtracted afterwards (7 became 6). When any event of the product is dated at or after the server's time, the difference to the manager's figure is now recorded as an `adjustment` (reason `correction`), placed after any count of the product; it is relative, so later correct sales are not swallowed. Otherwise a count is recorded as before. Replay order (D-057) is unchanged, so **a count made on a phone whose clock is ahead still replaces sales dated before it**.
+
+### D-087 Larger and longer discarded-change records (2026-12-27)
+
+The app can lose nothing but never deliver its record when the server refuses it. A record may now hold 500 items (was 200; migration `0020_discard_items`), and a long `productName` is matched against the catalogue in full and then stored cut to 80 characters instead of refused. The 128 KiB request limit, the 256 KiB stored limit and the daily limits are unchanged. Amends D-079 points 4 and 5.
+
+### D-088 An operator credential change cannot be outrun by a sign-in (2026-12-27)
+
+Operator sign-in checked the password in one transaction and created the session in another. A credential reset or disable landing between them left a session that had just been issued from the old password; after a reset that could be a session allowed to set up a new authenticator. A password change could likewise overwrite a reset made while it was hashing.
+
+**Now.** Everything that creates, promotes or changes a credential takes the `operator_credential` row lock first and re-reads under it: sign-in re-checks the hash and account status before creating the session, and password change, enrolment and second-factor checks require the caller's session to be still live. `revokeAll` and the offline disable command take the same lock. A promotion that finds no live session answers 401. No migration.
+
+**Proof.** `test/integration/operator-signin-race.test.ts`: 9 tests, all fail without the change.
+
+### D-089 An operator's temporary password is refused under any spelling (2026-12-27)
+
+**Status.** Implemented on `feature/final-backend-completion`; not deployed. No migration.
+
+The forced operator password change refused only a byte-identical password, so adding a space kept the temporary one. Operator temporary passwords are only ever generated by the command line (`Tmp-` and 20 characters), so a new password that has this form once outer spaces, invisible characters and the short look-alike list (D-085) are removed is refused, at the forced change and at every later one.
+
+**Why the form and not a stored hash, as for business users.** Nothing extra is stored, it covers accounts that replaced their temporary password before this change, and it also refuses temporary passwords from earlier resets. **Cost:** nobody can choose a password of exactly that form. Capitals, inner spaces and added text are still allowed. The chosen password is hashed as typed (NFKC only), and MFA is unchanged.
+
+**Proof.** `test/integration/operator-temporary-password.test.ts` and `src/modules/auth/operator-temporary-password.test.ts`.
+
+### D-090 A deadlock is a retry, and a taken code names itself (2026-12-28)
+
+**Status.** Implemented on `feature/final-backend-completion`; not deployed. No migration.
+
+1. PostgreSQL `40P01` and `40001` answer 503 `service_unavailable` instead of 409 `conflict`. The transaction is rolled back whole, so sending the request again is safe, and the app treats a 409 as a final refusal (a whole sync batch was parked). There are no server-side retries. The lock orders that allow a deadlock (resolving a flag, changing a stored photo, renaming a category) are unchanged.
+2. `POST /products` refuses a taken code or barcode with `details` rule `duplicate_sku` or `duplicate_barcode`, checked after the name, for a new id only. Deleted products keep their codes. The unique indexes remain the guard for races, which answer 409 without details.
+
+**Proof.** `test/integration/transient-failures.test.ts` and `test/integration/product-codes.test.ts`.
+
+### D-091 Sign in with Google (2026-12-29)
+
+**Status.** Implemented on `feat/google-signin` (built on `feature/final-backend-completion`); not deployed. No migration. Owner's decisions (2026-12-29): an unknown Google email may create a business; a verified Google email signs into the existing account with that email (owner, admin or staff).
+
+**Routes.** `POST /auth/google` `{ idToken, deviceId?, deviceLabel? }` answers the normal session, or 404 `not_found` (details rule `noAccount`) when no account uses the email. `POST /auth/google/register` `{ idToken, businessName, currency, timezone, … }` creates the business and its Owner, named and emailed from Google, and answers like `POST /auth/register`. Both are public, rate limited per address, and answer 503 while `GOOGLE_CLIENT_IDS` is unset.
+
+**Verification.** `jose` checks the ID token against Google's published keys (RS256 only), the issuer (`accounts.google.com`), the audience (one of `GOOGLE_CLIENT_IDS`), expiry (60 s tolerance) and `email_verified: true`. Nothing in the token is used before that. Google's key server being unreachable answers 503, not 401.
+
+**Linking by email, not by Google account id.** The verified email is the link, the same identifier a password sign-in uses; no Google id is stored, so nothing new is kept about the person. **Cost:** an account whose email moves to another Google account follows the email. Phone-only accounts cannot use Google.
+
+**Temporary passwords.** A person signing in with Google while they still have a temporary password does not choose one: the temporary password is retired (its hash kept in `temporary_password_hash`, as D-085) and replaced by a random hash nobody knows, so the password the owner sent stops working. Owners created with Google also get a random hash: they have no password, and a reset code (staff) or an operator reset (owners) gives them one.
+
+**Audit.** `auth.signed_in` and `business.registered` carry `via: 'google'`; a deactivated account's attempt is `auth.sign_in_failed` (`reason: 'deactivated'`).
+
+**Proof.** `test/integration/google-auth.test.ts` (13 tests: sign-up, linking, temporary passwords, deactivated accounts, and refused tokens: unverified email, wrong audience, wrong issuer, expired, unknown key, garbage) and `src/platform/config/env.schema.test.ts`.

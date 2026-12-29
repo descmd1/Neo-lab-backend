@@ -32,6 +32,7 @@ import {
 import type { AuthContext } from '../auth/auth-context.js';
 import type {
   Batch,
+  BulkCreateResult,
   CatalogueTemplate,
   Conflict,
   CostHistoryPoint,
@@ -56,7 +57,9 @@ import {
   pullQuerySchema,
   costHistoryQuerySchema,
   parseOrThrow,
+  productBulkSchema,
   productCreateSchema,
+  movementsQuerySchema,
   productPatchSchema,
   purchaseOrderSchema,
   pushEventsSchema,
@@ -171,6 +174,26 @@ export class ProductsController {
     await this.inventory.createProduct(auth, key, { ...input, id: id ?? '' });
   }
 
+  @Post('bulk')
+  @HttpCode(200)
+  @RequirePermission('catalogue.write')
+  @ApiOperation({
+    summary: 'Create several products with their units in one request',
+    description:
+      'Body { products } with 1 to 100 products, each with client-generated product and unit ids. ' +
+      'Invalid input is refused as a whole (400, nothing created). A product whose name, SKU or barcode ' +
+      'is already taken is left out and listed in `rejected`; the others are created. Sending the same ids ' +
+      'again changes nothing and lists them in `created`.',
+  })
+  @ApiBody(OBJECT_BODY)
+  @ApiOkResponse({
+    description: '{ created: id[], rejected: { id, code, message, existingProductId? }[] }',
+  })
+  @ApiErrors(400, 409, 422)
+  createMany(@CurrentAuth() auth: AuthContext, @Body() body: unknown): Promise<BulkCreateResult> {
+    return this.inventory.createProducts(auth, parseOrThrow(productBulkSchema, body));
+  }
+
   @Patch(':id')
   @HttpCode(204)
   @RequirePermission('catalogue.write')
@@ -194,7 +217,7 @@ export class ProductsController {
   @IDEMPOTENCY
   @ApiOperation({ summary: 'Delete (archive) a product; its history is kept' })
   @ApiNoContentResponse({ description: 'Archived.' })
-  @ApiErrors(400, 404)
+  @ApiErrors(400, 404, 409)
   async remove(
     @CurrentAuth() auth: AuthContext,
     @Headers('idempotency-key') key: string | undefined,
@@ -383,15 +406,28 @@ export class StockController {
       'details, and without any cost. ' +
       'Deliveries, sales, voids, spoilage, adjustments and counts with the server-computed change, the FEFO batch ' +
       'allocations of each removal, and for a count the expected stock and variance at its replay position. ' +
-      'Quantities are exact decimal strings in base units. Cost fields are removed for roles without cost.view.',
+      'Quantities are exact decimal strings in base units. Cost fields are removed for roles without cost.view. ' +
+      'Without `limit` every movement is returned. With `limit` only the newest that many are, oldest first; ' +
+      'send the first `eventId` received as `before` for the ones older than it.',
+  })
+  @ApiQuery({ name: 'limit', required: false, description: '1 to 500' })
+  @ApiQuery({
+    name: 'before',
+    required: false,
+    description: 'eventId of a movement of this product',
   })
   @ApiOkResponse({ description: 'StockMovement[]' })
   @ApiErrors(400, 404)
   movements(
     @CurrentAuth() auth: AuthContext,
     @Param('productId', new ParseUUIDPipe()) productId: string,
+    @Query() query: unknown,
   ): Promise<StockMovement[]> {
-    return this.inventory.stockMovements(auth, productId);
+    return this.inventory.stockMovements(
+      auth,
+      productId,
+      parseOrThrow(movementsQuerySchema, query),
+    );
   }
 
   @Post(':productId/batches/:batchId/approve-expired')
@@ -473,7 +509,15 @@ export class SuppliersController {
   @HttpCode(204)
   @RequirePermission('catalogue.write')
   @IDEMPOTENCY
-  @ApiOperation({ summary: 'Create or update a purchase order' })
+  @ApiOperation({
+    summary: 'Create or update a purchase order',
+    description:
+      'A new order is `draft` or `sent`. `draft` → `sent` → `received`; a draft or sent order can be ' +
+      '`cancelled`; nothing goes back, and a received or cancelled order cannot be changed (409 with ' +
+      '`details[0].rule` `invalid_status_transition`, `order_closed` or `supplier_fixed`). A sent or ' +
+      'received order needs a line; each line names a product of the business and one of its units, ' +
+      'once (400).',
+  })
   @ApiBody(OBJECT_BODY)
   @ApiNoContentResponse({ description: 'Saved.' })
   @ApiErrors(400, 409, 422)
