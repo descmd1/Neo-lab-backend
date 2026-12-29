@@ -449,6 +449,75 @@
         ],
         "type": "object"
       },
+      "GoogleRegisterDto": {
+        "properties": {
+          "businessName": {
+            "example": "Mama Put Foods",
+            "maxLength": 200,
+            "type": "string"
+          },
+          "currency": {
+            "enum": [
+              "NGN",
+              "GHS",
+              "GBP",
+              "USD",
+              "EUR"
+            ],
+            "type": "string"
+          },
+          "deviceId": {
+            "description": "The deviceId returned by an earlier sign-in on this device, to keep one device.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "deviceLabel": {
+            "example": "Shop phone",
+            "maxLength": 100,
+            "type": "string"
+          },
+          "idToken": {
+            "description": "The ID token (credential) Google Identity Services gave the browser. It is checked against Google’s keys, this server’s client id and expiry, and must carry a verified email.",
+            "maxLength": 8192,
+            "type": "string"
+          },
+          "timezone": {
+            "description": "IANA zone; expiry and daily logic use it.",
+            "example": "Africa/Lagos",
+            "type": "string"
+          }
+        },
+        "required": [
+          "idToken",
+          "businessName",
+          "currency",
+          "timezone"
+        ],
+        "type": "object"
+      },
+      "GoogleSignInDto": {
+        "properties": {
+          "deviceId": {
+            "description": "The deviceId returned by an earlier sign-in on this device, to keep one device.",
+            "format": "uuid",
+            "type": "string"
+          },
+          "deviceLabel": {
+            "example": "Shop phone",
+            "maxLength": 100,
+            "type": "string"
+          },
+          "idToken": {
+            "description": "The ID token (credential) Google Identity Services gave the browser. It is checked against Google’s keys, this server’s client id and expiry, and must carry a verified email.",
+            "maxLength": 8192,
+            "type": "string"
+          }
+        },
+        "required": [
+          "idToken"
+        ],
+        "type": "object"
+      },
       "InviteCreatedDto": {
         "properties": {
           "code": {
@@ -1940,6 +2009,182 @@
           }
         ],
         "summary": "Change your own password",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/google": {
+      "post": {
+        "description": "Signs in the account whose email matches the verified email in the Google ID token (D-091). 404 not_found when no account uses that email: offer POST /auth/google/register. A person who still had a temporary password no longer needs to choose one; the temporary password stops working. 503 when Google sign-in is not set up on this server.",
+        "operationId": "GoogleAuthController_signIn",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GoogleSignInDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponseDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not signed in, or the credentials are wrong."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not allowed."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not found (also returned for records that belong to another business)."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Too many attempts. Wait and try again."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "summary": "Sign in with Google",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/google/register": {
+      "post": {
+        "description": "Open sign-up (D-073) with Google (D-091): creates the business and its Owner, named and emailed from the Google account. The owner has no password and signs in with Google. 409 when an account already uses that email.",
+        "operationId": "GoogleAuthController_register",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GoogleRegisterDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RegisterResponseDto"
+                }
+              }
+            },
+            "description": ""
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "The request was not valid (see `code` and `details`)."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Not signed in, or the credentials are wrong."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Conflicts with existing data."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Too many attempts. Wait and try again."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponseDto"
+                }
+              }
+            },
+            "description": "Error."
+          }
+        },
+        "summary": "Create a business with a Google account",
         "tags": [
           "auth"
         ]

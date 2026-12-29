@@ -341,3 +341,35 @@ describe('TLS parameters in DATABASE_URL', () => {
     expect(c.database.ssl).toBe('disable');
   });
 });
+
+describe('Sign in with Google settings (D-091)', () => {
+  it('is off when GOOGLE_CLIENT_IDS is unset, and reads Google’s published keys', () => {
+    const c = parseConfig(DEV);
+    expect(c.auth.google).toEqual({
+      clientIds: [],
+      jwksUrl: 'https://www.googleapis.com/oauth2/v3/certs',
+    });
+  });
+
+  it('accepts one or more client ids, comma separated', () => {
+    const c = parseConfig({
+      ...DEV,
+      GOOGLE_CLIENT_IDS: ' 1-a.apps.googleusercontent.com , 2-b.apps.googleusercontent.com ',
+    });
+    expect(c.auth.google.clientIds).toEqual([
+      '1-a.apps.googleusercontent.com',
+      '2-b.apps.googleusercontent.com',
+    ]);
+  });
+
+  it('refuses a malformed client id', () => {
+    expect(problems({ ...DEV, GOOGLE_CLIENT_IDS: 'has space.apps' }).join()).toMatch(
+      /^GOOGLE_CLIENT_IDS:/,
+    );
+  });
+
+  it('refuses another key address in staging and production', () => {
+    const env = { ...PROD, GOOGLE_JWKS_URL: 'https://keys.example/certs' };
+    expect(problems(env).join('\n')).toMatch(/GOOGLE_JWKS_URL: not allowed/);
+  });
+});

@@ -353,6 +353,8 @@ function plan(b: Shop): Record<string, Spec> {
     ),
     'POST /auth/accept-invite': pub('a code identifies the business'),
     'POST /auth/reset-password': pub('a code identifies the user'),
+    'POST /auth/google': pub('a verified Google email identifies the user'),
+    'POST /auth/google/register': pub('creates its own business'),
     'POST /auth/change-password': own('/auth/change-password', 'acts on the caller only', {
       currentPassword: 'x',
       newPassword: 'y',

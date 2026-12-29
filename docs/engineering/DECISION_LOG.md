@@ -871,3 +871,19 @@ The forced operator password change refused only a byte-identical password, so a
 2. `POST /products` refuses a taken code or barcode with `details` rule `duplicate_sku` or `duplicate_barcode`, checked after the name, for a new id only. Deleted products keep their codes. The unique indexes remain the guard for races, which answer 409 without details.
 
 **Proof.** `test/integration/transient-failures.test.ts` and `test/integration/product-codes.test.ts`.
+
+### D-091 Sign in with Google (2026-12-29)
+
+**Status.** Implemented on `feat/google-signin` (built on `feature/final-backend-completion`); not deployed. No migration. Owner's decisions (2026-12-29): an unknown Google email may create a business; a verified Google email signs into the existing account with that email (owner, admin or staff).
+
+**Routes.** `POST /auth/google` `{ idToken, deviceId?, deviceLabel? }` answers the normal session, or 404 `not_found` (details rule `noAccount`) when no account uses the email. `POST /auth/google/register` `{ idToken, businessName, currency, timezone, … }` creates the business and its Owner, named and emailed from Google, and answers like `POST /auth/register`. Both are public, rate limited per address, and answer 503 while `GOOGLE_CLIENT_IDS` is unset.
+
+**Verification.** `jose` checks the ID token against Google's published keys (RS256 only), the issuer (`accounts.google.com`), the audience (one of `GOOGLE_CLIENT_IDS`), expiry (60 s tolerance) and `email_verified: true`. Nothing in the token is used before that. Google's key server being unreachable answers 503, not 401.
+
+**Linking by email, not by Google account id.** The verified email is the link, the same identifier a password sign-in uses; no Google id is stored, so nothing new is kept about the person. **Cost:** an account whose email moves to another Google account follows the email. Phone-only accounts cannot use Google.
+
+**Temporary passwords.** A person signing in with Google while they still have a temporary password does not choose one: the temporary password is retired (its hash kept in `temporary_password_hash`, as D-085) and replaced by a random hash nobody knows, so the password the owner sent stops working. Owners created with Google also get a random hash: they have no password, and a reset code (staff) or an operator reset (owners) gives them one.
+
+**Audit.** `auth.signed_in` and `business.registered` carry `via: 'google'`; a deactivated account's attempt is `auth.sign_in_failed` (`reason: 'deactivated'`).
+
+**Proof.** `test/integration/google-auth.test.ts` (13 tests: sign-up, linking, temporary passwords, deactivated accounts, and refused tokens: unverified email, wrong audience, wrong issuer, expired, unknown key, garbage) and `src/platform/config/env.schema.test.ts`.
