@@ -138,25 +138,92 @@ describe('CORS', () => {
 });
 
 /**
- * Cache-Control. DECISION D-P9-3 IS OPEN: whether to send `Cache-Control: no-store` on sign-in,
- * refresh, registration, invite and reset responses (and possibly all authenticated JSON) has not
- * been decided, so no production code was changed. These tests PIN TODAY'S BEHAVIOUR so that any
- * later change is deliberate. If D-P9-3 is approved, change the expectations below in the same
- * commit as the code.
+ * Cache-Control (D-076, closing D-P9-3). Every response is `no-store` unless the route chose its own value; the
+ * health probes and the API documentation (public, nothing private) are left alone. These tests used to pin the
+ * absence of the header; they now pin its presence, so a response cannot start being cached by accident.
  */
-describe('Cache-Control (current behaviour, decision D-P9-3 open)', () => {
-  it('token-bearing and authenticated JSON responses carry no Cache-Control header today', async () => {
+describe('Cache-Control: no-store on sensitive responses', () => {
+  it('sign-in, refresh, registration and the authenticated JSON carry no-store', async () => {
     const login = await prod.login(email);
     expect(login.statusCode).toBe(200);
-    expect(login.json<{ refreshToken?: string }>().refreshToken).toBeDefined();
-    expect(login.headers['cache-control']).toBeUndefined();
+    const refreshToken = login.json<{ refreshToken: string }>().refreshToken;
+    expect(login.headers['cache-control']).toBe('no-store');
     const me = await prod.call('GET', '/me', { token });
-    expect(me.headers['cache-control']).toBeUndefined();
+    expect(me.statusCode).toBe(200);
+    expect(me.headers['cache-control']).toBe('no-store');
+    const refreshed = await prod.call('POST', '/auth/refresh', { body: { refreshToken } });
+    expect(refreshed.statusCode, refreshed.body).toBe(200);
+    expect(refreshed.headers['cache-control']).toBe('no-store');
+    const reg = await prod.call('POST', '/auth/register', { body: { nothing: true } });
+    expect(reg.statusCode).toBe(400);
+    expect(reg.headers['cache-control']).toBe('no-store');
   });
 
-  it('the CSV export is already no-store', async () => {
+  it('registration that succeeds, staff accounts and the audit log are no-store', async () => {
+    const t = await prod.register();
+    const owner = t.owner.accessToken;
+    const audit = await prod.call('GET', '/audit', { token: owner });
+    expect(audit.statusCode, audit.body).toBe(200);
+    expect(audit.headers['cache-control']).toBe('no-store');
+    const staff = await prod.call('GET', '/staff', { token: owner });
+    expect(staff.headers['cache-control']).toBe('no-store');
+  });
+
+  it('error responses (401, 403, 404, 400) are no-store too', async () => {
+    const t = await prod.register();
+    const attendant = await prod.addStaff(t.owner.accessToken, 'attendant');
+    for (const r of [
+      await prod.call('GET', '/me'), // 401 from the guard
+      await prod.call('GET', '/no-such-route'), // 404
+      await prod.call('GET', '/audit', { token: attendant.accessToken }), // 403
+      await prod.call('POST', '/auth/login', { body: {} }), // 400
+    ]) {
+      expect(r.headers['cache-control'], String(r.statusCode)).toBe('no-store');
+    }
+  });
+
+  it('the CSV export stays no-store', async () => {
     const res = await prod.call('GET', '/reports/export.csv?kind=stock', { token });
     expect(res.statusCode, res.body).toBe(200);
     expect(res.headers['cache-control']).toBe('no-store');
+  });
+
+  it('operator responses stay no-store, and a route that sets its own value keeps it (the private photo)', async () => {
+    const op = await prod.call('GET', '/platform/operator/invitations');
+    expect(op.headers['cache-control']).toBe('no-store');
+    // the photo route's own 'private, no-cache' is asserted end to end in catalogue.test.ts; here the rule itself
+    const { isPublicUncachedPath } = await import('../../src/bootstrap.js');
+    expect(isPublicUncachedPath('/products/abc/photo')).toBe(false);
+  });
+
+  it('the health probes are not forced to no-store (public, nothing private)', async () => {
+    for (const url of ['/health', '/ready']) {
+      const r = await prod.call('GET', url);
+      expect(r.headers['cache-control'], url).toBeUndefined();
+    }
+  });
+
+  it('the API documentation (public) is not forced to no-store when it is on', async () => {
+    const spec = await dev.call('GET', '/openapi.json');
+    expect(spec.statusCode).toBe(200);
+    expect(spec.headers['cache-control']).toBeUndefined();
+  });
+
+  it('the exemption is exact: lookalike paths are no-store', async () => {
+    const { isPublicUncachedPath } = await import('../../src/bootstrap.js');
+    for (const p of ['/health', '/ready', '/openapi.json', '/docs', '/docs/x', '/health?x=1']) {
+      expect(isPublicUncachedPath(p), p).toBe(true);
+    }
+    for (const p of [
+      '/healthz',
+      '/health/extra',
+      '/readyx',
+      '/me',
+      '/openapi.jsonx',
+      '/docsx',
+      '/',
+    ]) {
+      expect(isPublicUncachedPath(p), p).toBe(false);
+    }
   });
 });

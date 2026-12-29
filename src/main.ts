@@ -1,5 +1,6 @@
 import { createApp } from './bootstrap.js';
 import { ConfigError, describeConfig, parseConfig } from './platform/config/env.schema.js';
+import { assertDeploymentRequirements } from './platform/config/deployment-requirements.js';
 import { logStartupWarnings } from './platform/config/startup-warnings.js';
 import { createRootLogger } from './platform/logging/logger.js';
 
@@ -7,6 +8,8 @@ async function main(): Promise<void> {
   let config;
   try {
     config = parseConfig(process.env);
+    // API process only (the worker and the CLI tools share parseConfig but do not serve clients)
+    assertDeploymentRequirements(config, process.env);
   } catch (err) {
     // ConfigError messages name variables and rules only, never values
     process.stderr.write(`${err instanceof ConfigError ? err.message : 'Invalid configuration'}\n`);

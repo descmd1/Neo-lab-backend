@@ -33,10 +33,18 @@ const baseSchema = z.object({
   READINESS_TIMEOUT_MS: intFromString(100, 30_000).default(2000),
   CORS_ORIGINS: z.string().default(''),
   BODY_LIMIT_BYTES: intFromString(1024, 50 * 1024 * 1024).default(1024 * 1024),
+  // 'false' (default): use the socket address. A whole number 1-10: the number of trusted reverse proxies in front
+  // of the API (the client address is read that many hops from the right of X-Forwarded-For, so a client cannot
+  // forge it). 'true' trusts every hop and so lets a client choose its own address; allowed outside
+  // staging/production only (see deployment-requirements.ts).
   TRUST_PROXY: z
-    .enum(['true', 'false'])
+    .string()
+    .regex(
+      /^(true|false|[1-9]|10)$/,
+      "must be 'false', a number of proxy hops from 1 to 10, or 'true'",
+    )
     .default('false')
-    .transform((v) => v === 'true'),
+    .transform((v): boolean | number => (v === 'true' ? true : v === 'false' ? false : Number(v))),
   ENABLE_API_DOCS: z.enum(['true', 'false']).optional(),
   MIGRATIONS_DIR: z.string().min(1).optional(),
   // product photos (D-016): 'local' = files under MEDIA_LOCAL_DIR, 'none' = photo endpoints answer 503
@@ -89,7 +97,8 @@ export interface AppConfig {
   readinessTimeoutMs: number;
   corsOrigins: string[];
   bodyLimitBytes: number;
-  trustProxy: boolean;
+  /** false = socket address; a number = trusted proxy hops; true = trust every hop (not allowed when deployed) */
+  trustProxy: boolean | number;
   apiDocsEnabled: boolean;
   migrationsDir: string | undefined;
   media: MediaConfig;

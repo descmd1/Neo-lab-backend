@@ -316,3 +316,110 @@ describe('cost-field name gap detector (Attendant, every reachable GET route)', 
     expect(found).toEqual({});
   });
 });
+
+/**
+ * Write responses (D-076). The read routes above are covered by name; an Attendant can also WRITE (sales, spoilage,
+ * a finished count for review), and a write response must not hand back cost or margin either. Each write below is
+ * made by an Attendant against a shop whose stock carries a recorded cost, and every key of the response is checked
+ * against the full cost list.
+ */
+describe('write responses to an Attendant carry no cost or margin', () => {
+  let f: Rich;
+  beforeAll(async () => {
+    f = await richShop();
+  });
+
+  it('POST /sync/events: a sale, a spoilage record, and a refused delivery', async () => {
+    const spoil = {
+      id: randomUUID(),
+      type: 'spoilage',
+      productId: f.rice.id,
+      occurredAt: at(5),
+      payload: { unitId: f.rice.kg, qty: 1, qtyBase: 1, reason: 'spoiled' },
+    };
+    const res = await req('POST', '/sync/events', f.s.attendant, {
+      events: [sale(f.rice, 1), spoil, stockIn(f.beans, 2, 400, f.supplierA, 4)],
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    const body = res.json<{ accepted: unknown[]; rejected: unknown[] }>();
+    // the sale and the spoilage were taken; the delivery (and its cost) is not an Attendant's to record
+    expect(body.accepted.length).toBeGreaterThanOrEqual(2);
+    expect(body.rejected.length).toBeGreaterThanOrEqual(1);
+    expect(costKeysIn(body)).toEqual([]);
+    expect(res.body).not.toMatch(/totalCostMinor|costPerBase|marginMinor|grossMargin/);
+    // re-sending the same events (an idempotent retry) answers the same way
+    const again = await req('POST', '/sync/events', f.s.attendant, { events: [spoil] });
+    expect(again.statusCode, again.body).toBe(200);
+    expect(costKeysIn(again.json())).toEqual([]);
+  });
+
+  it('POST /stock/counts: a finished count sent for review', async () => {
+    const t = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+    const attendantId = (await req('GET', '/me', f.s.attendant)).json<{ user: { id: string } }>()
+      .user.id;
+    const res = await req('POST', '/stock/counts', f.s.attendant, {
+      id: randomUUID(),
+      businessId: f.s.businessId,
+      countedByUserId: attendantId,
+      deviceId: 'phone-1',
+      scope: 'partial',
+      startedAt: t(40),
+      submittedAt: t(10),
+      lines: [
+        {
+          productId: f.rice.id,
+          unitId: f.rice.kg,
+          countedQty: '6',
+          countedBase: '6',
+          expectedBase: '17',
+          countedAt: t(30),
+        },
+      ],
+    });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(costKeysIn(res.json())).toEqual([]);
+  });
+
+  it('GET /reports/*: refused to an Attendant with no figures, and still complete for a Manager', async () => {
+    const day = new Date().toISOString().slice(0, 10);
+    for (const kind of ['margin', 'sales', 'stock-value', 'waste', 'summary', 'movers']) {
+      const q = kind === 'stock-value' ? '' : `?from=${day}&to=${day}`;
+      const denied = await req('GET', `/reports/${kind}${q}`, f.s.attendant);
+      expect(denied.statusCode, kind).toBe(403);
+      expect(costKeysIn(denied.json()), kind).toEqual([]);
+    }
+    // the redactor must not strip the real figures for a role that may see them
+    const margin = await req('GET', `/reports/margin?from=${day}&to=${day}`, f.s.manager);
+    expect(margin.statusCode, margin.body).toBe(200);
+    const keys = keysOf(margin.json());
+    for (const name of [
+      'costOfGoodsSoldMinor',
+      'grossMarginMinor',
+      'costedSalesMinor',
+      'uncostedSalesMinor',
+      'coverageBps',
+    ]) {
+      expect(keys.has(name), name).toBe(true);
+    }
+  });
+
+  it('the redactor itself removes each costing-report name at any depth (the net under the guard)', async () => {
+    const { stripCostFields } =
+      await import('../../src/modules/auth/cost-redaction.interceptor.js');
+    const report = {
+      salesMinor: 9,
+      nested: [
+        {
+          costOfGoodsSoldMinor: 1,
+          grossMarginMinor: 2,
+          grossMarginBps: 3,
+          costedSalesMinor: 4,
+          uncostedSalesMinor: 5,
+          coverageBps: 6,
+          keep: 'x',
+        },
+      ],
+    };
+    expect(stripCostFields(report)).toEqual({ salesMinor: 9, nested: [{ keep: 'x' }] });
+  });
+});

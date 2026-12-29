@@ -455,3 +455,79 @@ describe('cost, margin and value are never shown to attendants (D-012)', () => {
     expect(after.json<{ costMinor?: number }>().costMinor).toBeUndefined();
   });
 });
+
+/**
+ * D-073 / D-076: an account an owner or admin created with a temporary password can do NOTHING except read /me and
+ * change that password, whatever its role. The sweep walks the same request table as the matrix above, so a route
+ * added later is covered automatically (the table is already required to list every protected route).
+ */
+describe('a temporary password opens only /me and change-password', () => {
+  const OPEN = ['GET /me', 'POST /auth/change-password'];
+  const TEMP = 'temporary pass word 4821';
+  let tempToken: string;
+  let tempRefresh: string;
+  beforeAll(async () => {
+    const email = `temp-${randomUUID().slice(0, 8)}@example.test`;
+    const made = await api.call('POST', '/staff', {
+      token: tokens.owner ?? '',
+      body: { role: 'manager', displayName: 'Temp Manager', email, temporaryPassword: TEMP },
+    });
+    expect(made.statusCode, made.body).toBe(201);
+    const login = await api.login(email, TEMP);
+    expect(login.statusCode, login.body).toBe(200);
+    const s = login.json<{ accessToken: string; refreshToken: string }>();
+    tempToken = s.accessToken;
+    tempRefresh = s.refreshToken;
+  });
+
+  it('every other protected route answers 403 password_change_required, with no data', async () => {
+    const keys = Object.keys(REQUESTS).filter((k) => !OPEN.includes(k));
+    expect(keys.length).toBeGreaterThan(50);
+    for (const key of keys) {
+      const [method] = key.split(' ') as [string];
+      const req = REQUESTS[key];
+      const res = await api.call(method as 'GET', req?.url ?? '', {
+        token: tempToken,
+        ...(req?.body === undefined ? {} : { body: req.body }),
+      });
+      expect(res.statusCode, key).toBe(403);
+      expect(res.json<{ code: string }>().code, key).toBe('password_change_required');
+    }
+  });
+
+  it('the two open routes are exactly the intended pair', async () => {
+    const me = await api.call('GET', '/me', { token: tempToken });
+    expect(me.statusCode).toBe(200);
+    // an open route that is not intended to be open would show here: only these two may differ from the sweep above
+    expect(OPEN).toEqual(['GET /me', 'POST /auth/change-password']);
+  });
+
+  it('refreshing the session does not lift the restriction', async () => {
+    const refreshed = await api.call('POST', '/auth/refresh', {
+      body: { refreshToken: tempRefresh },
+    });
+    expect(refreshed.statusCode, refreshed.body).toBe(200);
+    const next = refreshed.json<{ accessToken: string }>().accessToken;
+    for (const url of ['/audit', '/sync/pull', '/staff']) {
+      const res = await api.call('GET', url, { token: next });
+      expect(res.statusCode, url).toBe(403);
+      expect(res.json<{ code: string }>().code, url).toBe('password_change_required');
+    }
+  });
+
+  it('a temporary-password admin cannot create accounts or read the audit log', async () => {
+    const created = await api.call('POST', '/staff', {
+      token: tempToken,
+      body: {
+        role: 'attendant',
+        displayName: 'Sneaky',
+        email: `sneaky-${randomUUID().slice(0, 8)}@example.test`,
+        temporaryPassword: 'another temporary pass 55',
+      },
+    });
+    expect(created.statusCode).toBe(403);
+    expect(created.json<{ code: string }>().code).toBe('password_change_required');
+    const audit = await api.call('GET', '/audit', { token: tempToken });
+    expect(audit.statusCode).toBe(403);
+  });
+});

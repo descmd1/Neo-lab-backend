@@ -180,3 +180,137 @@ describe('who can read it', () => {
     ).toBe(400);
   });
 });
+
+/**
+ * D-076: tenant isolation and role limits of the audit log, under real traffic in two businesses at once. The database
+ * row-level-security tests (isolation.test.ts) prove the tables; this proves the endpoint: every query shape, every
+ * category and page size, and an attempt to name another business all return only the caller's own rows.
+ */
+describe('the audit log never crosses a business boundary', () => {
+  const TEMP = 'temporary pass word 4821';
+
+  async function activity(owner: Tenant, tag: string) {
+    const manager = await api.addStaff(owner.owner.accessToken, 'manager');
+    const attendant = await api.addStaff(owner.owner.accessToken, 'attendant');
+    // staff created directly (audited), a manager refused when adding a manager (denied, audited), a failed sign-in
+    const created = await api.call('POST', '/staff', {
+      token: owner.owner.accessToken,
+      body: {
+        role: 'attendant',
+        displayName: `Person ${tag}`,
+        email: uniqueEmail(tag),
+        temporaryPassword: TEMP,
+      },
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const denied = await api.call('POST', '/staff', {
+      token: manager.accessToken,
+      body: {
+        role: 'manager',
+        displayName: `Denied ${tag}`,
+        email: uniqueEmail(tag),
+        temporaryPassword: TEMP,
+      },
+    });
+    expect(denied.statusCode).toBe(403);
+    expect((await api.login(owner.email, 'not the password at all', ip())).statusCode).toBe(401);
+    return { manager, attendant, person: created.json<{ id: string }>().id };
+  }
+
+  async function everything(token: string): Promise<Entry[]> {
+    const out: Entry[] = [];
+    for (let page = 1; ; page++) {
+      const p = await audit(token, `?pageSize=100&page=${page}`);
+      out.push(...p.entries);
+      if (out.length >= p.total || p.entries.length === 0) return out;
+    }
+  }
+
+  it('each business sees its own rows only, whatever the query', async () => {
+    const a = await api.register();
+    const b = await api.register();
+    const actA = await activity(a, 'alpha');
+    const actB = await activity(b, 'bravo');
+
+    const rowsA = await everything(a.owner.accessToken);
+    const rowsB = await everything(b.owner.accessToken);
+    expect(rowsA.length).toBeGreaterThan(3);
+    expect(rowsB.length).toBeGreaterThan(3);
+    const idsA = new Set(rowsA.map((e) => e.id));
+    expect(rowsB.some((e) => idsA.has(e.id))).toBe(false);
+
+    // nothing of B's people appears anywhere in A's rows, and the other way round
+    const textA = JSON.stringify(rowsA);
+    const textB = JSON.stringify(rowsB);
+    for (const id of [actB.manager.user.id, actB.attendant.user.id, actB.person]) {
+      expect(textA).not.toContain(id);
+    }
+    for (const id of [actA.manager.user.id, actA.attendant.user.id, actA.person]) {
+      expect(textB).not.toContain(id);
+    }
+    expect(textA).not.toContain('bravo');
+    expect(textB).not.toContain('alpha');
+
+    // every category filter stays inside the business, for the Owner and for an admin
+    for (const token of [a.owner.accessToken, actA.manager.accessToken]) {
+      for (const category of ['access', 'staff']) {
+        const page = await audit(token, `?category=${category}&pageSize=100`);
+        expect(page.entries.every((e) => !textB.includes(e.id))).toBe(true);
+      }
+    }
+    // the manager's refused attempt to add a manager is in A's log only
+    expect(rowsA.some((e) => e.outcome === 'denied')).toBe(true);
+    expect(rowsB.some((e) => e.outcome === 'denied' && e.actor?.id === actA.manager.user.id)).toBe(
+      false,
+    );
+  });
+
+  it('naming another business in the query changes nothing', async () => {
+    const a = await api.register();
+    const b = await api.register();
+    await activity(b, 'charlie');
+    const own = await audit(a.owner.accessToken, '?pageSize=100');
+    for (const q of [
+      `?businessId=${b.businessId}`,
+      `?business_id=${b.businessId}&pageSize=100`,
+      `?actorId=${b.owner.user.id}`,
+    ]) {
+      const res = await api.call('GET', `/audit${q}`, { token: a.owner.accessToken });
+      if (res.statusCode === 200) {
+        const page = res.json<Page>();
+        expect(JSON.stringify(page.entries), q).not.toContain(b.businessId);
+        expect(JSON.stringify(page.entries), q).not.toContain(b.owner.user.id);
+        expect(page.total, q).toBe(own.total);
+      } else {
+        expect(res.statusCode, q).toBe(400); // an unknown parameter is refused, which is also safe
+      }
+    }
+  });
+
+  it('an attendant, and a manager demoted to attendant, are refused without any rows in the body', async () => {
+    const a = await api.register();
+    await activity(a, 'delta');
+    const attendant = await api.addStaff(a.owner.accessToken, 'attendant');
+    const refused = await api.call('GET', '/audit', { token: attendant.accessToken });
+    expect(refused.statusCode).toBe(403);
+    expect(refused.body).not.toContain('entries');
+
+    const m = await api.addStaff(a.owner.accessToken, 'manager');
+    expect((await api.call('GET', '/audit', { token: m.accessToken })).statusCode).toBe(200);
+    await api.call('PATCH', `/staff/${m.user.id}`, {
+      token: a.owner.accessToken,
+      body: { role: 'attendant' },
+    });
+    const after = await api.call('GET', '/audit', { token: m.accessToken });
+    expect(after.statusCode).toBe(403);
+    expect(after.body).not.toContain('entries');
+  });
+
+  it('the log cannot be edited through the API: there is no write route for it', async () => {
+    const a = await api.register();
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
+      const res = await api.call(method, '/audit', { token: a.owner.accessToken, body: {} });
+      expect([404, 405], method).toContain(res.statusCode);
+    }
+  });
+});

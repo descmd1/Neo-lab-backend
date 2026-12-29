@@ -12,9 +12,22 @@ import type { AppConfig } from './platform/config/config.js';
 import { AllExceptionsFilter } from './platform/http/all-exceptions.filter.js';
 import { REQUEST_ID_HEADER, resolveRequestId } from './platform/http/request-id.js';
 import { mountApiDocs } from './platform/http/openapi.js';
+import { trustProxyOption } from './platform/http/trust-proxy.js';
 import { createValidationPipe } from './platform/http/validation.js';
 import { createRootLogger, NestPinoLogger } from './platform/logging/logger.js';
 import { requestContext } from './platform/logging/request-context.js';
+
+/** Paths that hold nothing private and are not forced to no-store: health probes and the public API documentation. */
+export function isPublicUncachedPath(url: string): boolean {
+  const path = url.split('?')[0] ?? '';
+  return (
+    path === '/health' ||
+    path === '/ready' ||
+    path === '/openapi.json' ||
+    path === '/docs' ||
+    path.startsWith('/docs/')
+  );
+}
 
 export interface CreateAppOptions {
   /** inject a logger (tests capture output); defaults to a pino logger at config.logLevel */
@@ -37,7 +50,7 @@ export async function createApp(
     logController: new LogController({ disableRequestLogging: true }),
     genReqId: (req: IncomingMessage) => resolveRequestId(req.headers[REQUEST_ID_HEADER]),
     bodyLimit: config.bodyLimitBytes,
-    trustProxy: config.trustProxy,
+    trustProxy: trustProxyOption(config.trustProxy),
   });
 
   const app = await NestFactory.create<NestFastifyApplication>(
@@ -71,10 +84,15 @@ export async function createApp(
     // every log line written while this request is in flight carries its correlation id
     requestContext.run({ requestId: req.id }, done);
   });
-  // Platform Operator responses carry tokens, secrets and one-time codes. They are never cached, and that includes
-  // error responses produced before a handler runs (a 401 from the guard, a 429), so it is set here for the whole prefix.
+  // Responses are never stored by a browser or a shared cache unless a route says otherwise (D-076). The API returns
+  // tokens, one-time codes, personal data and one business's stock and money, and that includes error responses
+  // produced before a handler runs (a 401 from the guard, a 429). A route that sets its own Cache-Control keeps it
+  // (the private product photo, the CSV export, the operator interceptor). The health probes and the API documentation
+  // carry no business or personal data and are left as they were.
   fastify.addHook('onSend', (req, reply, payload, done) => {
-    if (req.url.startsWith('/platform/operator')) void reply.header('Cache-Control', 'no-store');
+    if (!reply.hasHeader('cache-control') && !isPublicUncachedPath(req.url)) {
+      void reply.header('Cache-Control', 'no-store');
+    }
     done(null, payload);
   });
   fastify.addHook('onResponse', (req, reply, done) => {
