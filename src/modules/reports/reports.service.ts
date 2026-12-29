@@ -473,7 +473,7 @@ export class ReportsService {
     });
   }
 
-  /** `GET /reports/summary`: the shape the PWA knew, minus every cost-based figure. */
+  /** `GET /reports/summary`: the shape the PWA knew, with exact cost figures (D-068, D-077). */
   async summary(auth: AuthContext, from: string, to: string): Promise<ReportSummary> {
     return this.db.withBusiness(auth.businessId, async (trx) => {
       const p = await this.period(trx, auth.businessId, from, to);
@@ -483,6 +483,10 @@ export class ReportsService {
       const pos = await this.inventory.stockPositions(trx, auth.businessId);
       const { top, slow } = this.moversFrom(figs, pos, 5);
       const waste = this.wasteGroups(pos, this.spec(p, from, to));
+      const margin = this.marginReport(pos, p, from, to);
+      const stockValue = this.stockValue(pos, p.currency);
+      // unknown is not zero: with sales but no costed sale there is no profit figure to give
+      const marginKnown = margin.costedSalesCount > 0 || margin.salesCount === 0;
       const legacy = (v: ProductFigureView) => ({
         productId: v.productId,
         name: v.name,
@@ -514,11 +518,12 @@ export class ReportsService {
           reorderLevelBase: Number(x.reorderLevelBase),
           baseUnitName: x.baseUnitName,
         })),
-        margin: this.marginReport(pos, p, from, to),
-        stockValue: (() => {
-          const v = this.stockValue(pos, p.currency);
-          return { valueMinor: v.valueMinor, complete: v.complete };
-        })(),
+        margin,
+        stockValue: { valueMinor: stockValue.valueMinor, complete: stockValue.complete },
+        ...(marginKnown ? { grossProfitMinor: margin.grossMarginMinor } : {}),
+        ...(margin.grossMarginBps === null ? {} : { marginPct: margin.grossMarginBps / 100 }),
+        wasteValueMinor: waste.reduce((t, g) => t + g.valueMinor, 0),
+        stockValueMinor: stockValue.valueMinor,
         withheld: [],
         generatedAt: this.clock.now().toISOString(),
       };

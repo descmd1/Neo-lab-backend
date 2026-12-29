@@ -232,6 +232,15 @@ export type StockEvent =
 
 export type StockEventType = StockEvent['type'];
 
+/** Why `POST /products/bulk` left a product out. */
+export type BulkRejectCode = 'duplicate_name' | 'duplicate_sku' | 'duplicate_barcode';
+
+export interface BulkCreateResult {
+  /** ids that now exist in this business, including ones that already did */
+  created: string[];
+  rejected: { id: string; code: BulkRejectCode; message: string }[];
+}
+
 export interface PushEventsResponse {
   accepted: string[];
   duplicates: string[];

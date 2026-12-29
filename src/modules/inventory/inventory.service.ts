@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { Inject, Injectable } from '@nestjs/common';
-import { sql } from 'kysely';
+import { sql, type RawBuilder } from 'kysely';
 import { CLOCK, type Clock } from '../../platform/clock.js';
 import { Database, type Tx } from '../../platform/database/database.js';
 import { ApiException, isPgError } from '../../platform/http/errors.js';
@@ -10,6 +10,8 @@ import { AuditService, type AuditAction, type AuditMetadata } from '../auth/audi
 import { can, type Permission } from '../auth/rbac/permissions.js';
 import type {
   Batch,
+  BulkCreateResult,
+  BulkRejectCode,
   Conflict,
   ConflictResolution,
   CostHistoryPoint,
@@ -58,6 +60,7 @@ import {
   stockEventSchema,
   type CountReviewRequestInput,
   type ParsedStockEvent,
+  type ProductBulkInput,
   type ProductCreateInput,
   type ProductPatchInput,
   type PurchaseOrderInput,
@@ -2061,6 +2064,71 @@ export class InventoryService {
       const created = await this.insertProduct(trx, auth.businessId, input);
       return created ? { action: 'product.created', metadata: { productId: input.id } } : null;
     });
+  }
+
+  /**
+   * Creates several products in ONE transaction (D-077, the PWA's `products.createMany`).
+   *
+   * - A product whose id this business already has counts as created, so a retry changes nothing.
+   *   This is why no mutation receipt is kept: the answer is worked out again from what is stored.
+   * - A product whose name, SKU or barcode is already taken is left out and reported in `rejected`.
+   * - Anything else that fails rolls the whole request back.
+   */
+  async createProducts(auth: AuthContext, input: ProductBulkInput): Promise<BulkCreateResult> {
+    return this.db.withBusiness(auth.businessId, async (trx) => {
+      // two bulk adds for one business run one after the other, so both cannot pass the name check
+      await sql`SELECT pg_advisory_xact_lock(hashtextextended(${`products.bulk:${auth.businessId}`}, 0))`.execute(
+        trx,
+      );
+      const result: BulkCreateResult = { created: [], rejected: [] };
+      for (const product of input.products) {
+        const clash = await this.productClash(trx, product);
+        if (clash !== undefined) {
+          result.rejected.push({ id: product.id, ...clash });
+          continue;
+        }
+        if (await this.insertProduct(trx, auth.businessId, product)) {
+          await this.audit.record(trx, {
+            businessId: auth.businessId,
+            actorUserId: auth.userId,
+            action: 'product.created',
+            outcome: 'success',
+            metadata: { productId: product.id },
+          });
+        }
+        result.created.push(product.id);
+      }
+      return result;
+    });
+  }
+
+  /** Why a NEW product cannot be added; undefined when it can, or when this id already exists. */
+  private async productClash(
+    trx: Tx,
+    product: ProductBulkInput['products'][number],
+  ): Promise<{ code: BulkRejectCode; message: string } | undefined> {
+    const taken = async (condition: RawBuilder<boolean>): Promise<boolean> =>
+      (await trx
+        .selectFrom('product')
+        .select('id')
+        .where(condition)
+        .limit(1)
+        .executeTakeFirst()) !== undefined;
+    if (await taken(sql<boolean>`id = ${product.id}`)) return undefined;
+    if (await taken(sql<boolean>`lower(name) = lower(${product.name}) AND archived_at IS NULL`))
+      return {
+        code: 'duplicate_name',
+        message: `A product called "${product.name}" already exists.`,
+      };
+    // SKU and barcode are unique including archived products
+    if (product.sku && (await taken(sql<boolean>`sku = ${product.sku}`)))
+      return { code: 'duplicate_sku', message: `The code of "${product.name}" is already used.` };
+    if (product.barcode && (await taken(sql<boolean>`barcode = ${product.barcode}`)))
+      return {
+        code: 'duplicate_barcode',
+        message: `The barcode of "${product.name}" is already used.`,
+      };
+    return undefined;
   }
 
   /**
