@@ -139,6 +139,46 @@ export interface paths {
     readonly patch?: never;
     readonly trace?: never;
   };
+  readonly '/auth/google': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * Sign in with Google
+     * @description Signs in the account whose email matches the verified email in the Google ID token (D-091). 404 not_found when no account uses that email: offer POST /auth/google/register. A person who still had a temporary password no longer needs to choose one; the temporary password stops working. 503 when Google sign-in is not set up on this server.
+     */
+    readonly post: operations['GoogleAuthController_signIn'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
+  readonly '/auth/google/register': {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly get?: never;
+    readonly put?: never;
+    /**
+     * Create a business with a Google account
+     * @description Open sign-up (D-073) with Google (D-091): creates the business and its Owner, named and emailed from the Google account. The owner has no password and signs in with Google. 409 when an account already uses that email.
+     */
+    readonly post: operations['GoogleAuthController_register'];
+    readonly delete?: never;
+    readonly options?: never;
+    readonly head?: never;
+    readonly patch?: never;
+    readonly trace?: never;
+  };
   readonly '/auth/login': {
     readonly parameters: {
       readonly query?: never;
@@ -1548,6 +1588,37 @@ export interface components {
        */
       readonly requestId: string;
     };
+    readonly GoogleRegisterDto: {
+      /** @example Mama Put Foods */
+      readonly businessName: string;
+      /** @enum {string} */
+      readonly currency: 'NGN' | 'GHS' | 'GBP' | 'USD' | 'EUR';
+      /**
+       * Format: uuid
+       * @description The deviceId returned by an earlier sign-in on this device, to keep one device.
+       */
+      readonly deviceId?: string;
+      /** @example Shop phone */
+      readonly deviceLabel?: string;
+      /** @description The ID token (credential) Google Identity Services gave the browser. It is checked against Google’s keys, this server’s client id and expiry, and must carry a verified email. */
+      readonly idToken: string;
+      /**
+       * @description IANA zone; expiry and daily logic use it.
+       * @example Africa/Lagos
+       */
+      readonly timezone: string;
+    };
+    readonly GoogleSignInDto: {
+      /**
+       * Format: uuid
+       * @description The deviceId returned by an earlier sign-in on this device, to keep one device.
+       */
+      readonly deviceId?: string;
+      /** @example Shop phone */
+      readonly deviceLabel?: string;
+      /** @description The ID token (credential) Google Identity Services gave the browser. It is checked against Google’s keys, this server’s client id and expiry, and must carry a verified email. */
+      readonly idToken: string;
+    };
     readonly InviteCreatedDto: {
       /** @description Shown once. Share it with the person (for example on WhatsApp). */
       readonly code: string;
@@ -2346,6 +2417,151 @@ export interface operations {
       };
       /** @description Too many attempts. Wait and try again. */
       readonly 429: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly GoogleAuthController_signIn: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': components['schemas']['GoogleSignInDto'];
+      };
+    };
+    readonly responses: {
+      readonly 200: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['SessionResponseDto'];
+        };
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not signed in, or the credentials are wrong. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not allowed. */
+      readonly 403: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not found (also returned for records that belong to another business). */
+      readonly 404: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Too many attempts. Wait and try again. */
+      readonly 429: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Error. */
+      readonly 503: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+    };
+  };
+  readonly GoogleAuthController_register: {
+    readonly parameters: {
+      readonly query?: never;
+      readonly header?: never;
+      readonly path?: never;
+      readonly cookie?: never;
+    };
+    readonly requestBody: {
+      readonly content: {
+        readonly 'application/json': components['schemas']['GoogleRegisterDto'];
+      };
+    };
+    readonly responses: {
+      readonly 201: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['RegisterResponseDto'];
+        };
+      };
+      /** @description The request was not valid (see `code` and `details`). */
+      readonly 400: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Not signed in, or the credentials are wrong. */
+      readonly 401: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Conflicts with existing data. */
+      readonly 409: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Too many attempts. Wait and try again. */
+      readonly 429: {
+        headers: {
+          readonly [name: string]: unknown;
+        };
+        content: {
+          readonly 'application/json': components['schemas']['ErrorResponseDto'];
+        };
+      };
+      /** @description Error. */
+      readonly 503: {
         headers: {
           readonly [name: string]: unknown;
         };

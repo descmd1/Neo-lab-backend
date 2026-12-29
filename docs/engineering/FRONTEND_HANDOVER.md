@@ -171,6 +171,15 @@ No frontend change is needed: the URL, query (`page`, `pageSize`, `category`), b
 
 `POST /auth/change-password` and `POST /auth/reset-password` now answer 400 (`newPassword`, `sameAsCurrent`) if the new password is the temporary one an owner or admin gave that person, at any later time. Show the message; no new field or code.
 
+## Sign in with Google (D-091)
+
+Use Google Identity Services in the browser; send its `credential` (an ID token) as `idToken`.
+
+1. `POST /auth/google` `{ idToken, deviceId?, deviceLabel? }`: 200 is the normal session (same as `POST /auth/login`). 404 `not_found` (details rule `noAccount`) means no account uses that Google email: ask for business name, currency and time zone, then
+2. `POST /auth/google/register` `{ idToken, businessName, currency, timezone, deviceId?, deviceLabel? }`: 201, same body as `POST /auth/register`. 409 if the email already has an account.
+
+401 `invalid_credentials`: the token was refused (expired, unverified email, another app's client id); ask the person to try again. 403 `account_deactivated`. 503: Google sign-in is not set up on this server, or Google could not be reached. The ID token lasts about an hour, so keep it in memory only while the business form is open. A person who signs in with Google never gets `mustChangePassword`, even if they had a temporary password.
+
 ## Known frontend issues (found in the audit; none fixed by the backend)
 
 - A 429 on refresh during sync is treated as permanent; it should be retried later (see 5).

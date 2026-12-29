@@ -63,6 +63,11 @@ const baseSchema = z.object({
   ALERTS_INTERVAL_SECONDS: intFromString(10, 86_400).default(300),
   // --- authentication (D-011 / D-030) ---
   AUTH_JWT_SECRET: z.string().optional(),
+  // --- Sign in with Google (D-091) ---
+  // OAuth client id(s) from Google Cloud, comma separated. Unset = Google sign-in answers 503.
+  GOOGLE_CLIENT_IDS: z.string().default(''),
+  // where Google's signing keys are read; only tests change it (refused in staging and production)
+  GOOGLE_JWKS_URL: z.url().optional(),
   // --- Platform Operator web sessions (D-071) ---
   // 32 random bytes, base64. Encrypts operators' TOTP secrets. Unset = operator login answers 503.
   OPERATOR_MFA_KEY: z.string().optional(),
@@ -155,7 +160,16 @@ export interface AuthConfig {
   registrationInviteTtlDays: number;
   attemptWindowSeconds: number;
   argon2: { memoryKiB: number; passes: number; parallelism: number };
+  google: GoogleConfig;
 }
+
+export interface GoogleConfig {
+  /** accepted audiences (OAuth client ids); empty = Google sign-in is not set up (503) */
+  clientIds: string[];
+  jwksUrl: string;
+}
+
+export const GOOGLE_JWKS_URL = 'https://www.googleapis.com/oauth2/v3/certs';
 
 /** OWASP minimums for Argon2id (19 MiB, 2 passes, 1 lane); enforced in staging and production. */
 export const ARGON2_MIN = { memoryKiB: 19_456, passes: 2 } as const;
@@ -271,6 +285,16 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
       'AUTH_MAX_FAILED_LOGINS_PER_ACCOUNT: must not be lower than AUTH_MAX_FAILED_LOGINS',
     );
   }
+  const googleClientIds = e.GOOGLE_CLIENT_IDS.split(',')
+    .map((id) => id.trim())
+    .filter((id) => id !== '');
+  if (googleClientIds.some((id) => !/^[\w.-]+$/.test(id))) {
+    problems.push('GOOGLE_CLIENT_IDS: each id must look like 1234-abc.apps.googleusercontent.com');
+  }
+  if (productionLike && e.GOOGLE_JWKS_URL !== undefined) {
+    problems.push('GOOGLE_JWKS_URL: not allowed in staging and production');
+  }
+
   const mediaStorage = e.MEDIA_STORAGE ?? (productionLike ? 'none' : 'local');
   if (mediaStorage === 'local' && productionLike && e.MEDIA_LOCAL_DIR === undefined) {
     problems.push('MEDIA_LOCAL_DIR: required in staging and production when MEDIA_STORAGE=local');
@@ -346,6 +370,7 @@ export function parseConfig(env: Record<string, string | undefined>): AppConfig 
         passes: e.AUTH_ARGON2_PASSES,
         parallelism: e.AUTH_ARGON2_PARALLELISM,
       },
+      google: { clientIds: googleClientIds, jwksUrl: e.GOOGLE_JWKS_URL ?? GOOGLE_JWKS_URL },
     },
   };
 }

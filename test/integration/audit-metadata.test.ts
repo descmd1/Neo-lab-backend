@@ -31,7 +31,7 @@ const CANARY = {
 
 /** allowed metadata keys per action (an action with no metadata maps to an empty list) */
 const ALLOWED: Record<string, string[]> = {
-  'business.registered': ['currency', 'registrationInviteId', 'openSignUp'],
+  'business.registered': ['currency', 'registrationInviteId', 'openSignUp', 'via'],
   'device.changes_discarded': ['recordId', 'deviceId', 'total', 'itemCount', 'count:sale'],
   'device.discard_details_viewed': ['recordId'],
   'device.discard_details_denied': ['permission', 'role', 'resourceType', 'resourceId', 'deviceId'],

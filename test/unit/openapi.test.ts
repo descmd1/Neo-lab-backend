@@ -50,6 +50,8 @@ describe('OpenAPI document and generated client', () => {
       '/audit/device-records/{recordId}',
       '/auth/accept-invite',
       '/auth/change-password',
+      '/auth/google',
+      '/auth/google/register',
       '/auth/login',
       '/auth/logout',
       '/auth/refresh',

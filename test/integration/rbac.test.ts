@@ -140,6 +140,8 @@ const EXPECTED_ACCESS: Record<string, AccessRequirement> = {
   'POST /auth/register': { kind: 'public' },
   'POST /auth/accept-invite': { kind: 'public' },
   'POST /auth/reset-password': { kind: 'public' },
+  'POST /auth/google': { kind: 'public' },
+  'POST /auth/google/register': { kind: 'public' },
   'POST /auth/change-password': { kind: 'authenticated' },
   'GET /me': { kind: 'authenticated' },
   'GET /staff': { kind: 'permission', permission: 'staff.manage_attendants' },
@@ -311,6 +313,8 @@ describe('every route declares who may call it (default deny)', () => {
     expect(publicRoutes).toEqual(
       [
         'POST /auth/accept-invite',
+        'POST /auth/google',
+        'POST /auth/google/register',
         'POST /auth/login',
         'POST /auth/logout',
         'POST /auth/refresh',
